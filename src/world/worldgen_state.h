@@ -60,6 +60,13 @@ public:
   const WgPositionalFactory& root_random() const {
     return root_;
   }
+  // `RandomState.random` when the settings preset sets `legacy_random_source`:
+  // `new LegacyRandomSource(seed).forkPositional()`, which consumes one long.
+  // Only populated when `build_legacy_noises` is set; the Nether surface uses
+  // it for `surfaceDepth` and the clay-band stream.
+  const WgLegacyPositionalFactory& legacy_root_random() const {
+    return legacy_root_;
+  }
   const WgPositionalFactory& aquifer_random() const {
     return aquifer_random_;
   }
@@ -75,6 +82,7 @@ public:
 
 private:
   WgPositionalFactory root_;
+  WgLegacyPositionalFactory legacy_root_;
   WgPositionalFactory aquifer_random_;
   WgPositionalFactory ore_random_;
   std::vector<WgNormalNoise> noises_;

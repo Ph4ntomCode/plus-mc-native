@@ -475,15 +475,23 @@ struct SurfaceContext {
   }
 
   int32_t compute_surface_depth(int32_t x, int32_t z) const {
-    const double noise_value = state.noise(noises.surface).get_value(x, 0.0, z);
-    return static_cast<int32_t>(noise_value * 2.75 + 3.0 +
-                                noise_random.at(x, 0, z).next_double() * 0.25);
+    const double noise_value =
+        state.noise(noises.surface, chunk.use_legacy_random).get_value(x, 0.0, z);
+    // `SurfaceSystem`'s `noiseRandom` is `RandomState.random`: the modern
+    // positional factory, or `LegacyRandomSource(seed).forkPositional()` when
+    // the settings set `legacy_random_source` (the Nether). The legacy fork is
+    // a different sequence, and it decides `surfaceDepth`'s 0.25 jitter.
+    const double random_value = chunk.use_legacy_random
+                                    ? state.legacy_root_random().at(x, 0, z).next_double()
+                                    : noise_random.at(x, 0, z).next_double();
+    return static_cast<int32_t>(noise_value * 2.75 + 3.0 + random_value * 0.25);
   }
 
   double secondary() {
     if (secondary_last != last_update_xz) {
       secondary_last = last_update_xz;
-      secondary_value = state.noise(noises.surface_secondary).get_value(block_x, 0.0, block_z);
+      secondary_value = state.noise(noises.surface_secondary, chunk.use_legacy_random)
+                            .get_value(block_x, 0.0, block_z);
     }
     return secondary_value;
   }
@@ -1240,9 +1248,10 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
                                  rule_state(nylium)))));
   };
 
-  // The nether-wastes branch nests its own floor-depth pair under the shared
-  // floor gate: the soul-sand layer is the surface-depth pass, the gravel layer
-  // the bare-floor pass.
+  // The nether-wastes branch is a top-level sibling of the floor gate (item 6
+  // of `SurfaceRuleData.nether()`'s sequence): its own stone-depth pair is the
+  // gate, the soul-sand layer the surface-depth pass and the gravel layer the
+  // bare-floor pass.
   const auto nether_wastes = [&] {
     return rule_seq(
         rule_if(under_floor(),
@@ -1267,8 +1276,7 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
                         forest("minecraft:warped_forest", WgSurfaceBlock::kWarpedWartBlock,
                                WgSurfaceBlock::kWarpedNylium),
                         forest("minecraft:crimson_forest", WgSurfaceBlock::kNetherWartBlock,
-                               WgSurfaceBlock::kCrimsonNylium),
-                        rule_if(biome({"minecraft:nether_wastes"}), nether_wastes()));
+                               WgSurfaceBlock::kCrimsonNylium));
 
   return rule_seq(
       rule_if(cond_vertical_gradient_legacy(seed, "minecraft:bedrock_floor", above_bottom(0),
@@ -1287,7 +1295,9 @@ RulePtr build_nether_rules(const WgRandomState& state, int64_t seed) {
                                                 rule_state(WgSurfaceBlock::kSoulSand)),
                                         rule_state(WgSurfaceBlock::kSoulSoil))),
                        rule_if(under_floor(), soul_floor()))),
-      rule_if(on_floor(), std::move(floor)), rule_state(WgSurfaceBlock::kNetherrack));
+      rule_if(on_floor(), std::move(floor)),
+      rule_if(biome({"minecraft:nether_wastes"}), nether_wastes()),
+      rule_state(WgSurfaceBlock::kNetherrack));
 }
 
 // ---- `SurfaceSystem`'s own tables and column helpers ----------------------

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -1898,16 +1899,35 @@ int world_surface_height(const Chunk& chunk, int lx, int lz) {
 // `CountOnEveryLayerPlacement.findOnGroundYPosition`: from the column's motion
 // blocking height, walk down and count solid-below/empty-above transitions
 // (bedrock excluded), returning the empty cell above the `layer`-th one.
-int ground_y_for_layer(const Chunk& chunk, int wx, int wz, int start_y, int layer) {
+int ground_y_for_layer(const Chunk& chunk, int wx, int wz, int start_y, int layer,
+                       const char* tag) {
+  static const bool trace = std::getenv("PLUSMC_LAYER_TRACE") != nullptr;
+  // `PLUSMC_LAYER_CENTRE_ONLY` answers the scan from the centre column alone.
+  // Every scan coordinate is already inside the centre chunk, so this is a
+  // no-op for real callers; it measures whether the region lookup could be the
+  // source of a border contact.
+  static const bool centre_only = std::getenv("PLUSMC_LAYER_CENTRE_ONLY") != nullptr;
+  const auto read = [&](int y) {
+    if (!centre_only)
+      return block_at(chunk, wx, y, wz);
+    const int lx = wx - chunk.x * 16;
+    const int lz = wz - chunk.z * 16;
+    if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16)
+      return BlockStateKey{"minecraft:air", ""};
+    return chunk.block_state_at(lx, y, lz);
+  };
   const int min_y = chunk_min_y(chunk);
   const auto empty = [](const BlockStateKey& s) {
     return is_air_name(s.name) || s.name == "minecraft:water" || s.name == "minecraft:lava";
   };
-  BlockStateKey state = block_at(chunk, wx, start_y, wz);
+  BlockStateKey state = read(start_y);
   int seen = 0;
   for (int y = start_y; y >= min_y + 1; --y) {
-    const BlockStateKey below = block_at(chunk, wx, y - 1, wz);
+    const BlockStateKey below = read(y - 1);
     if (!empty(below) && empty(state) && below.name != "minecraft:bedrock") {
+      if (trace)
+        std::fprintf(stderr, "CONTACT %s x=%d z=%d layer=%d y=%d below=%s above=%s\n", tag, wx, wz,
+                     layer, y, below.name.c_str(), state.name.c_str());
       if (seen == layer)
         return y;
       ++seen;
@@ -2058,7 +2078,9 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
     // columns and take the layer-th solid/empty transition in each; stop at the
     // first layer that produces no position. The old approximation drew one
     // random y, which almost never landed on a nylium ledge and left crimson
-    // fungi and vegetation with no positions at all.
+    // fungi and vegetation with no positions at all. `PLUSMC_LAYER_TRACE`
+    // prints every sample and the ground contact it resolves to.
+    static const bool layer_trace = std::getenv("PLUSMC_LAYER_TRACE") != nullptr;
     for (int layer = 0; layer < chunk_max_y(chunk) - chunk_min_y(chunk); ++layer) {
       const int n = sample_count(rng, m.i0, m.i1);
       bool found = false;
@@ -2069,7 +2091,10 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
         // `WORLD_SURFACE`.
         const int start_y =
             chunk.height_at(HeightmapType::MotionBlocking, x - chunk.x * 16, z - chunk.z * 16);
-        const int y = ground_y_for_layer(chunk, x, z, start_y, layer);
+        const int y = ground_y_for_layer(chunk, x, z, start_y, layer, placed_name);
+        if (layer_trace)
+          std::fprintf(stderr, "LAYER %s layer=%d k=%d x=%d z=%d start=%d y=%d found=%d\n",
+                       placed_name, layer, k, x, z, start_y, y, y != INT32_MAX ? 1 : 0);
         if (y == INT32_MAX)
           continue;
         out.push_back(Pos{x, y, z});
@@ -3340,25 +3365,37 @@ uint32_t place_vine_column(Chunk& chunk, WgRandom& rng, int x, int y, int z, int
                            bool twisting, int age_min, int age_max) {
   uint32_t placed = 0;
   int py = y;
-  for (int h = 0; h <= total_height; ++h) {
-    if (!is_air_key(block_at(chunk, x, py, z)))
-      break;
-    const bool last =
-        h == total_height || !is_air_key(block_at(chunk, x, py + (twisting ? 1 : -1), z));
-    if (last) {
-      placed += try_set(chunk, x, py, z,
-                        twisting ? "minecraft:twisting_vines" : "minecraft:weeping_vines",
-                        "age=" + std::to_string(between_inclusive(rng, age_min, age_max)), false)
-                    ? 1u
-                    : 0u;
-      break;
+  const int step = twisting ? 1 : -1;
+  // `WeepingVinesFeature.placeWeepingVinesColumn` (which `TwistingVinesFeature`
+  // also calls): `for (int i = 1; i <= height; ++i)`, and a non-empty cell does
+  // *not* end the column - the loop moves past it and keeps going. The head is
+  // placed on the last iteration or on the first empty cell whose next cell is
+  // blocked. Starting the port's loop at 0 both added one extra block and made
+  // a blocked cell stop the column, which is why weeping vines under a hat
+  // diverged.
+  // The two copies of the column routine differ in their first index: the
+  // weeping one loops `i = 0..height`, the twisting one `i = 1..height`.
+  const int start = twisting ? 1 : 0;
+  for (int i = start; i <= total_height; ++i) {
+    if (is_air_key(block_at(chunk, x, py, z))) {
+      const bool last = i == total_height || !is_air_key(block_at(chunk, x, py + step, z));
+      if (last) {
+        placed += try_set(chunk, x, py, z,
+                          twisting ? "minecraft:twisting_vines" : "minecraft:weeping_vines",
+                          "age=" + std::to_string(between_inclusive(rng, age_min, age_max)),
+                          false)
+                      ? 1u
+                      : 0u;
+        break;
+      }
+      placed +=
+          try_set(chunk, x, py, z,
+                  twisting ? "minecraft:twisting_vines_plant" : "minecraft:weeping_vines_plant", "",
+                  false)
+              ? 1u
+              : 0u;
     }
-    placed += try_set(chunk, x, py, z,
-                      twisting ? "minecraft:twisting_vines_plant" : "minecraft:weeping_vines_plant",
-                      "", false)
-                  ? 1u
-                  : 0u;
-    py += twisting ? 1 : -1;
+    py += step;
   }
   return placed;
 }
@@ -4408,8 +4445,29 @@ uint32_t place_weighted_selector(Chunk& chunk, const WgExtraConfig& cfg, WgRando
 // whose brim drops through the layer below it, with the weeping-vine tails.
 uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng, int x, int y,
                            int z) {
-  if (block_at(chunk, x, y - 1, z).name != cfg.ref2)
+  // `PLUSMC_FUNGUS_TRACE` prints one line per call. A call that places nothing
+  // leaves no trace in a block dump, and that is exactly where a shared feature
+  // stream can shift; `#n` is the call index in decoration order.
+  static const bool fungus_trace = std::getenv("PLUSMC_FUNGUS_TRACE") != nullptr;
+  static unsigned long long fungus_calls = 0;
+  const unsigned long long call = fungus_trace ? ++fungus_calls : 0;
+  // `PLUSMC_FUNGUS_TRACE_CELLS` logs every hat cell of the first
+  // `PLUSMC_FUNGUS_TRACE_LIMIT` calls (default 4) in decoration order, with
+  // the branch it took. Only the branch outcome is needed: decor costs one
+  // draw, a miss two, a hat three, a drop one, so the first cell whose
+  // outcome differs is where the shared stream leaves vanilla's.
+  static const bool cell_trace = std::getenv("PLUSMC_FUNGUS_TRACE_CELLS") != nullptr;
+  static const unsigned long long cell_limit = [] {
+    const char* text = std::getenv("PLUSMC_FUNGUS_TRACE_LIMIT");
+    return text != nullptr ? std::strtoull(text, nullptr, 10) : 4ull;
+  }();
+  const BlockStateKey below = block_at(chunk, x, y - 1, z);
+  if (below.name != cfg.ref2) {
+    if (fungus_trace)
+      std::fprintf(stderr, "FUNGUS #%llu x=%d y=%d z=%d cfg=%s base=%s skip=base\n", call, x, y,
+                   z, std::string(cfg.a.name).c_str(), below.name.c_str());
     return 0;
+  }
   // `HugeFungusFeature`: `Mth.nextInt(random, 4, 13)` (inclusive), then a
   // one-in-twelve chance to double the stem.
   const int base_height = between_inclusive(rng, 4, 13);
@@ -4419,6 +4477,11 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   if (!planted && y + height + 1 >= kMinY + kHeight)
     return 0;
   const bool huge = !planted && rng.next_float() < 0.06f;
+  if (fungus_trace)
+    std::fprintf(stderr,
+                 "FUNGUS #%llu x=%d y=%d z=%d cfg=%s base=ok base_h=%d dbl=%d height=%d huge=%d\n",
+                 call, x, y, z, std::string(cfg.a.name).c_str(), base_height, double_roll, height,
+                 huge ? 1 : 0);
   uint32_t placed = 0;
   // `HugeFungusFeature.isReplaceable(..., true)` for the stem is air *or* the
   // config's replaceable-block predicate; the hat passes `false`, so it is air
@@ -4449,6 +4512,9 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   const bool vines = std::string_view(cfg.b.name) == "minecraft:nether_wart_block";
   const int hat_height = std::min(rng.next_int(1 + height / 3) + 5, height);
   const int hat_start = height - hat_height;
+  if (fungus_trace)
+    std::fprintf(stderr, "FUNGUS #%llu HAT height=%d hat_h=%d hat_start=%d\n", call, height,
+                 hat_height, hat_start);
   const auto weeping = [&](int px, int py, int pz) {
     if (!is_air_key(block_at(chunk, px, py - 1, pz)))
       return 0u;
@@ -4470,11 +4536,23 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
         const bool inside = !edge_x && !edge_z && dy != height;
         const bool corner = edge_x && edge_z;
         const bool bottom = dy < hat_start + 3;
-        if (!replaceable_hat(x + dx, y + dy, z + dz))
+        const char* branch = bottom ? "bottom" : (inside ? "inside" : (corner ? "corner" : "edge"));
+        const auto log_cell = [&](const char* out) {
+          if (cell_trace && call <= cell_limit)
+            std::fprintf(
+                stderr, "HCELL #%llu dx=%d dy=%d dz=%d x=%d y=%d z=%d br=%s out=%s now=%s\n", call,
+                dx, dy, dz, x + dx, y + dy, z + dz, branch, out,
+                block_at(chunk, x + dx, y + dy, z + dz).name.c_str());
+        };
+        if (!replaceable_hat(x + dx, y + dy, z + dz)) {
+          log_cell("skip");
           continue;
+        }
         if (bottom) {
-          if (inside)
+          if (inside) {
+            log_cell("bottom_inside");
             continue;
+          }
           if (block_at(chunk, x + dx, y + dy - 1, z + dz).name == cfg.b.name) {
             placed += try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)
                           ? 1u
@@ -4486,6 +4564,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
             if (vines && rng.next_int(11) == 0)
               placed += weeping(x + dx, y + dy, z + dz);
           }
+          log_cell("drop");
           continue;
         }
         float decor_chance = 5.0e-4f;
@@ -4504,15 +4583,21 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
           if (try_set(chunk, x + dx, y + dy, z + dz, cfg.c.name, cfg.c.properties, false)) {
             ++placed;
           }
+          log_cell("decor");
         } else if (rng.next_float() < hat_chance) {
           if (try_set(chunk, x + dx, y + dy, z + dz, cfg.b.name, cfg.b.properties, false)) {
             ++placed;
           }
           if (rng.next_float() < vine_chance)
             placed += weeping(x + dx, y + dy, z + dz);
+          log_cell("hat");
+        } else {
+          log_cell("miss");
         }
       }
   }
+  if (fungus_trace)
+    std::fprintf(stderr, "FUNGUS #%llu DONE placed=%u\n", call, placed);
   return placed;
 }
 
@@ -5218,7 +5303,8 @@ uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRan
 }
 
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats, Chunk* const* region) {
+                              WgDecorationStats* stats, Chunk* const* region, uint32_t step_begin,
+                              uint32_t step_end) {
   const WgDensityTable& table = generator.table();
 
   // Install the optional 3x3 read/write region for the whole feature stage.
@@ -5290,7 +5376,7 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   const int32_t block_z = chunk.z * 16;
   const int64_t decoration_seed_value = decoration_seed(generator.seed(), block_x, block_z);
 
-  for (uint32_t step = 0; step < kSteps; ++step) {
+  for (uint32_t step = step_begin; step < kSteps && step < step_end; ++step) {
     if (stats != nullptr)
       stats->steps = step + 1;
     const std::vector<uint32_t>& step_order = order.steps[step];

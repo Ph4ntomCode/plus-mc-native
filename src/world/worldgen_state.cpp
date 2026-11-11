@@ -80,7 +80,8 @@ WgRandomState::WgRandomState(int64_t seed, bool build_legacy_noises) {
   if (!build_legacy_noises)
     return;
   WgLegacyRandom legacy_root(seed);
-  WgLegacyPositionalFactory legacy_factory(legacy_root.next_long());
+  legacy_root_ = WgLegacyPositionalFactory(legacy_root.next_long());
+  const WgLegacyPositionalFactory& legacy_factory = legacy_root_;
   legacy_noises_.resize(noises_.size());
   for (size_t i = 0; i < legacy_noises_.size(); ++i) {
     const WgNoiseParams& params = kWgNoiseParams[i];

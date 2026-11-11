@@ -22,6 +22,8 @@
 // outpost, trail ruins and ancient city. The dimension bridge applies the
 // bastion, nether fortress and end city in their own dimensions; the Nether arm
 // also runs the table-carried nether-cave carvers before decoration.
+#include <cstdlib>
+
 #include "world/generated_chunk.h"
 
 #include "world/light.h"
@@ -562,20 +564,122 @@ void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& genera
     }
   }
 
-  // Vanilla's region runs each source chunk's feature stage once. The centre
-  // goes first so its own features keep the same stream and result as before;
-  // the eight neighbours then run and their border writes land in the centre.
-  if (wg_decoration_stream(table.dimension) == WgDecorationStream::kLegacy)
-    decorate_generated_chunk_legacy(generator, region[4], stats);
-  else
-    decorate_generated_chunk(generator, region[4], stats, region_chunks);
-  for (int i = 0; i < 9; ++i) {
-    if (i == 4)
-      continue;
-    if (wg_decoration_stream(table.dimension) == WgDecorationStream::kLegacy)
+  // Vanilla's region runs each source chunk's feature stage once, in the order
+  // the chunks actually load: a neighbour generated before this chunk has
+  // already written its border blocks, and the centre's features see them.
+  // `PLUSMC_DECORATE_CENTRE_LAST` measures eight-neighbours-first;
+  // `PLUSMC_DECORATE_EDGES_FIRST` / `PLUSMC_DECORATE_CORNERS_FIRST` measure the
+  // two hybrids (edges-centre-corners, or the reverse).
+  // `PLUSMC_DECORATE_ORE_FIRST` runs each neighbour's ore/terrain steps (below
+  // the Nether's vegetal_decoration, step 9) before the centre and its
+  // vegetation steps after it. The default stays centre-first.
+  // `PLUSMC_DECORATE_MAP` overrides the order per centre chunk: a semicolon
+  // list of `order:cx,cz` entries (`centre`, `edges`, `corners`, `ore`,
+  // `last`), which is how a per-chunk order inferred from the border blocks is
+  // tested. A chunk with no entry keeps the global order.
+  static const bool centre_last = std::getenv("PLUSMC_DECORATE_CENTRE_LAST") != nullptr;
+  static const bool edges_first = std::getenv("PLUSMC_DECORATE_EDGES_FIRST") != nullptr;
+  static const bool corners_first = std::getenv("PLUSMC_DECORATE_CORNERS_FIRST") != nullptr;
+  static const bool ore_first = std::getenv("PLUSMC_DECORATE_ORE_FIRST") != nullptr;
+  const WgDecorationStream stream = wg_decoration_stream(table.dimension);
+  // Region indices: 1 north, 3 west, 5 east, 7 south; 0/2/6/8 are corners.
+  static constexpr int kEdges[4] = {1, 3, 5, 7};
+  static constexpr int kCorners[4] = {0, 2, 6, 8};
+  bool use_centre_last = centre_last;
+  bool use_edges = edges_first;
+  bool use_corners = corners_first;
+  bool use_ore = ore_first;
+  if (const char* order_map = std::getenv("PLUSMC_DECORATE_MAP")) {
+    const int centre_x = region[4].x, centre_z = region[4].z;
+    for (const char* item = order_map; *item != '\0';) {
+      const char* stop = item;
+      while (*stop != ';' && *stop != '\0')
+        ++stop;
+      const char* colon = nullptr;
+      const char* comma = nullptr;
+      for (const char* p = item; p < stop; ++p) {
+        if (*p == ':' && colon == nullptr)
+          colon = p;
+        else if (*p == ',' && colon != nullptr)
+          comma = p;
+      }
+      if (colon != nullptr && comma != nullptr) {
+        int mx = 0, mz = 0, sign = 1;
+        for (const char* p = colon + 1; p < comma; ++p) {
+          if (*p == '-')
+            sign = -1;
+          else if (*p >= '0' && *p <= '9')
+            mx = mx * 10 + (*p - '0');
+        }
+        mx *= sign;
+        sign = 1;
+        for (const char* p = comma + 1; p < stop; ++p) {
+          if (*p == '-')
+            sign = -1;
+          else if (*p >= '0' && *p <= '9')
+            mz = mz * 10 + (*p - '0');
+        }
+        mz *= sign;
+        if (mx == centre_x && mz == centre_z) {
+          const size_t len = static_cast<size_t>(colon - item);
+          use_centre_last = len == 4 && item[0] == 'l';
+          use_edges = len == 5 && item[0] == 'e';
+          use_corners = len == 7 && item[0] == 'c';
+          use_ore = len == 3 && item[0] == 'o';
+          break;
+        }
+      }
+      item = *stop == ';' ? stop + 1 : stop;
+    }
+  }
+  const auto decorate_source = [&](int i) {
+    if (stream == WgDecorationStream::kLegacy)
+      decorate_generated_chunk_legacy(generator, region[static_cast<size_t>(i)],
+                                     i == 4 ? stats : nullptr);
+    else
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)],
+                               i == 4 ? stats : nullptr, region_chunks);
+  };
+  const auto decorate_source_steps = [&](int i, uint32_t first, uint32_t last) {
+    if (stream == WgDecorationStream::kLegacy)
       decorate_generated_chunk_legacy(generator, region[static_cast<size_t>(i)], nullptr);
     else
-      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr, region_chunks);
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr, region_chunks,
+                               first, last);
+  };
+  if (use_centre_last) {
+    for (int i = 0; i < 9; ++i) {
+      if (i != 4)
+        decorate_source(i);
+    }
+    decorate_source(4);
+  } else if (use_edges) {
+    for (const int i : kEdges)
+      decorate_source(i);
+    decorate_source(4);
+    for (const int i : kCorners)
+      decorate_source(i);
+  } else if (use_corners) {
+    for (const int i : kCorners)
+      decorate_source(i);
+    decorate_source(4);
+    for (const int i : kEdges)
+      decorate_source(i);
+  } else if (use_ore) {
+    // Steps 0-8 are the ore/terrain steps of the Nether; 9-10 are vegetation.
+    for (int i = 0; i < 9; ++i)
+      if (i != 4)
+        decorate_source_steps(i, 0, 9);
+    decorate_source(4);
+    for (int i = 0; i < 9; ++i)
+      if (i != 4)
+        decorate_source_steps(i, 9, ~0u);
+  } else {
+    decorate_source(4);
+    for (int i = 0; i < 9; ++i) {
+      if (i != 4)
+        decorate_source(i);
+    }
   }
 
   settle_generated_leaf_distances(region[4]);
