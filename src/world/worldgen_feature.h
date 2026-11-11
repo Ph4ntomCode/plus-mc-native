@@ -169,13 +169,8 @@ struct WgDecorationStats {
 // Passing the region makes this call reproduce that; leaving it null keeps the
 // old single-chunk entry point. The caller owns the chunks and must settle leaf
 // distances itself when a region is supplied.
-// `step_begin`/`step_end` restrict the run to a half-open range of decoration
-// steps (Nether: the steps below 9 are ore/terrain, 9-10 are vegetation). A
-// split run still installs the region and keeps each step's own seeding; the
-// caller owns the order in which the pieces run.
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats = nullptr, Chunk* const* region = nullptr,
-                              uint32_t step_begin = 0, uint32_t step_end = ~0u);
+                              WgDecorationStats* stats = nullptr, Chunk* const* region = nullptr);
 
 // The served Overworld column's pre-`FeatureSorter` stream, kept byte-stable
 // for the pinned served-world parity. Dimension generation uses the region-aware

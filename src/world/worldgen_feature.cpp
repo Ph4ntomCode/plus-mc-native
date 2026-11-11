@@ -53,6 +53,26 @@ namespace mc::world {
 namespace {
 
 constexpr int kMinY = kWgMinY;
+
+bool worldgen_trace_enabled(const char* name) {
+#ifdef NDEBUG
+  (void)name;
+  return false;
+#else
+  return std::getenv(name) != nullptr;
+#endif
+}
+
+unsigned long long worldgen_trace_limit(const char* name, unsigned long long fallback) {
+#ifdef NDEBUG
+  (void)name;
+  (void)fallback;
+  return 0;
+#else
+  const char* text = std::getenv(name);
+  return text != nullptr ? std::strtoull(text, nullptr, 10) : fallback;
+#endif
+}
 constexpr int kHeight = kWgHeight;
 constexpr int kSteps = 11; // GenerationStep.Decoration values 0..10
 static_assert(kWgFeatureKindCount == kFeatureKindSlots,
@@ -595,10 +615,12 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
     }
   }
 
+  static const bool ore_trace_enabled = worldgen_trace_enabled("PLUSMC_ORE_TRACE");
+  static const bool ore_cell_trace_enabled = worldgen_trace_enabled("PLUSMC_ORE_CELLS");
   const bool ore_trace =
-      std::getenv("PLUSMC_ORE_TRACE") != nullptr &&
+      ore_trace_enabled &&
       std::strcmp(targets[cfg.target_offset].state.name, "minecraft:magma_block") == 0;
-  const bool ore_trace_cells = ore_trace && std::getenv("PLUSMC_ORE_CELLS") != nullptr;
+  const bool ore_trace_cells = ore_trace && ore_cell_trace_enabled;
   int trace_cand = 0, trace_out = 0, trace_notarget = 0, trace_set = 0, trace_fail = 0;
   const size_t tested_size =
       static_cast<size_t>(size_xz) * static_cast<size_t>(size_y) * static_cast<size_t>(size_xz);
@@ -1901,29 +1923,15 @@ int world_surface_height(const Chunk& chunk, int lx, int lz) {
 // (bedrock excluded), returning the empty cell above the `layer`-th one.
 int ground_y_for_layer(const Chunk& chunk, int wx, int wz, int start_y, int layer,
                        const char* tag) {
-  static const bool trace = std::getenv("PLUSMC_LAYER_TRACE") != nullptr;
-  // `PLUSMC_LAYER_CENTRE_ONLY` answers the scan from the centre column alone.
-  // Every scan coordinate is already inside the centre chunk, so this is a
-  // no-op for real callers; it measures whether the region lookup could be the
-  // source of a border contact.
-  static const bool centre_only = std::getenv("PLUSMC_LAYER_CENTRE_ONLY") != nullptr;
-  const auto read = [&](int y) {
-    if (!centre_only)
-      return block_at(chunk, wx, y, wz);
-    const int lx = wx - chunk.x * 16;
-    const int lz = wz - chunk.z * 16;
-    if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16)
-      return BlockStateKey{"minecraft:air", ""};
-    return chunk.block_state_at(lx, y, lz);
-  };
+  static const bool trace = worldgen_trace_enabled("PLUSMC_LAYER_TRACE");
   const int min_y = chunk_min_y(chunk);
   const auto empty = [](const BlockStateKey& s) {
     return is_air_name(s.name) || s.name == "minecraft:water" || s.name == "minecraft:lava";
   };
-  BlockStateKey state = read(start_y);
+  BlockStateKey state = block_at(chunk, wx, start_y, wz);
   int seen = 0;
   for (int y = start_y; y >= min_y + 1; --y) {
-    const BlockStateKey below = read(y - 1);
+    const BlockStateKey below = block_at(chunk, wx, y - 1, wz);
     if (!empty(below) && empty(state) && below.name != "minecraft:bedrock") {
       if (trace)
         std::fprintf(stderr, "CONTACT %s x=%d z=%d layer=%d y=%d below=%s above=%s\n", tag, wx, wz,
@@ -2080,7 +2088,7 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
     // random y, which almost never landed on a nylium ledge and left crimson
     // fungi and vegetation with no positions at all. `PLUSMC_LAYER_TRACE`
     // prints every sample and the ground contact it resolves to.
-    static const bool layer_trace = std::getenv("PLUSMC_LAYER_TRACE") != nullptr;
+    static const bool layer_trace = worldgen_trace_enabled("PLUSMC_LAYER_TRACE");
     for (int layer = 0; layer < chunk_max_y(chunk) - chunk_min_y(chunk); ++layer) {
       const int n = sample_count(rng, m.i0, m.i1);
       bool found = false;
@@ -4448,7 +4456,7 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   // `PLUSMC_FUNGUS_TRACE` prints one line per call. A call that places nothing
   // leaves no trace in a block dump, and that is exactly where a shared feature
   // stream can shift; `#n` is the call index in decoration order.
-  static const bool fungus_trace = std::getenv("PLUSMC_FUNGUS_TRACE") != nullptr;
+  static const bool fungus_trace = worldgen_trace_enabled("PLUSMC_FUNGUS_TRACE");
   static unsigned long long fungus_calls = 0;
   const unsigned long long call = fungus_trace ? ++fungus_calls : 0;
   // `PLUSMC_FUNGUS_TRACE_CELLS` logs every hat cell of the first
@@ -4456,11 +4464,9 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   // the branch it took. Only the branch outcome is needed: decor costs one
   // draw, a miss two, a hat three, a drop one, so the first cell whose
   // outcome differs is where the shared stream leaves vanilla's.
-  static const bool cell_trace = std::getenv("PLUSMC_FUNGUS_TRACE_CELLS") != nullptr;
-  static const unsigned long long cell_limit = [] {
-    const char* text = std::getenv("PLUSMC_FUNGUS_TRACE_LIMIT");
-    return text != nullptr ? std::strtoull(text, nullptr, 10) : 4ull;
-  }();
+  static const bool cell_trace = worldgen_trace_enabled("PLUSMC_FUNGUS_TRACE_CELLS");
+  static const unsigned long long cell_limit =
+      worldgen_trace_limit("PLUSMC_FUNGUS_TRACE_LIMIT", 4);
   const BlockStateKey below = block_at(chunk, x, y - 1, z);
   if (below.name != cfg.ref2) {
     if (fungus_trace)
@@ -5303,8 +5309,7 @@ uint32_t wg_place_placed_feature_at(Chunk& chunk, const char* placed_name, WgRan
 }
 
 void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chunk,
-                              WgDecorationStats* stats, Chunk* const* region, uint32_t step_begin,
-                              uint32_t step_end) {
+                              WgDecorationStats* stats, Chunk* const* region) {
   const WgDensityTable& table = generator.table();
 
   // Install the optional 3x3 read/write region for the whole feature stage.
@@ -5376,7 +5381,7 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   const int32_t block_z = chunk.z * 16;
   const int64_t decoration_seed_value = decoration_seed(generator.seed(), block_x, block_z);
 
-  for (uint32_t step = step_begin; step < kSteps && step < step_end; ++step) {
+  for (uint32_t step = 0; step < kSteps; ++step) {
     if (stats != nullptr)
       stats->steps = step + 1;
     const std::vector<uint32_t>& step_order = order.steps[step];
