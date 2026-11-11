@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 9 T1 slices 2-3: 1.21.11 login, configuration and play entry.
+"""Phase 9 T1 slices 2-5: 1.21.11 login, configuration and translated play.
 
 The server accepts protocol 774, emits 1.21.11's Login Success shape (UUID +
 name + properties, no 26.3 session id), serves 1.21.11's own registry listings
@@ -7,7 +7,8 @@ and tags, completes Finish Configuration, then enters Play with the 774 Join
 Game, the load-start game event, a full view-distance chunk batch and the
 initial player position. The chunk bodies use 1.21.11's advertised biome order
 and block-state ids; the first chunk's sections must contain real terrain, not
-air.
+air. The play checks cover the 46-slot player menu, placement/breaking, the
+translated item-entity stack, pickup, movement and chat/commands.
 
 Usage: t1_config_test.py /path/to/plusmc
 """
@@ -53,6 +54,17 @@ PLAY_SYSTEM_CHAT = 0x77
 PLAY_MOVE_POS = 0x1D
 PLAY_CHAT = 0x08
 PLAY_CHAT_COMMAND = 0x06
+PLAY_BLOCK_ACK = 0x04
+PLAY_BLOCK_UPDATE = 0x08
+PLAY_PLAYER_ACTION = 0x28
+PLAY_CONTAINER_SET_CONTENT = 0x12
+PLAY_SET_EXPERIENCE = 0x65
+PLAY_ADD_ENTITY = 0x01
+PLAY_SET_ENTITY_DATA = 0x61
+PLAY_TAKE_ITEM = 0x7A
+PLAY_REMOVE_ENTITIES = 0x4B
+SB_SET_CARRIED = 0x34
+SB_USE_ITEM_ON = 0x3F
 
 
 def varint(n: int) -> bytes:
@@ -129,6 +141,66 @@ def read_packet(sock, threshold: int):
 
 def send(sock, threshold: int, pid: int, body: bytes = b""):
     sock.sendall(frame(varint(pid) + body, threshold))
+
+
+def block_position(x: int, y: int, z: int) -> int:
+    return (((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
+
+
+def send_use_item_on(sock, threshold: int, x: int, y: int, z: int, face: int,
+                     sequence: int) -> None:
+    body = (varint(0) + struct.pack(">q", block_position(x, y, z)) + varint(face) +
+            struct.pack(">fff", 0.5, 0.5, 0.5) + b"\x00\x00" + varint(sequence))
+    send(sock, threshold, SB_USE_ITEM_ON, body)
+
+
+def decode_item_stack(b: bytes, i: int = 0):
+    """Decodes the empty-patch T1 stack: count, item, 0, 0."""
+    count, i = rd_varint(b, i)
+    if count == 0:
+        return None, i
+    item, i = rd_varint(b, i)
+    added, i = rd_varint(b, i)
+    assert added == 0, f"unexpected T1 component patch ({added} entries)"
+    removed, i = rd_varint(b, i)
+    assert removed == 0, f"unexpected T1 removed components ({removed} entries)"
+    return {"item": item, "count": count}, i
+
+
+def decode_container(b: bytes):
+    window, i = rd_varint(b)
+    state, i = rd_varint(b, i)
+    count, i = rd_varint(b, i)
+    slots = []
+    for _ in range(count):
+        stack, i = decode_item_stack(b, i)
+        slots.append(stack)
+    cursor, i = decode_item_stack(b, i)
+    assert i == len(b), (i, len(b))
+    return {"window": window, "state": state, "slots": slots, "cursor": cursor}
+
+
+def decode_add_entity(b: bytes):
+    entity_id, i = rd_varint(b)
+    assert i + 16 <= len(b), len(b)
+    i += 16
+    entity_type, i = rd_varint(b, i)
+    # The packet continues with position, velocity and head rotation; this
+    # helper only needs the two ids every Add Entity begins with.
+    return entity_id, entity_type
+
+
+def decode_block_position(raw: int):
+    x = (raw >> 38) & 0x3FFFFFF
+    z = (raw >> 12) & 0x3FFFFFF
+    y = raw & 0xFFF
+    if x >= 1 << 25:
+        x -= 1 << 26
+    if z >= 1 << 25:
+        z -= 1 << 26
+    if y >= 1 << 11:
+        y -= 1 << 12
+    return x, y, z
 
 
 def wait_listening(proc: subprocess.Popen, timeout: float = 15) -> int:
@@ -326,11 +398,149 @@ def main() -> None:
         print(f"play entry: {len(chunks)} chunks ({side}x{side}), entity {entity_id}, "
               f"{terrain_non_air_sections} non-air sections in chunk {terrain_chunk}")
 
-        # Movement: 774 Set Player Position is three doubles plus a flags byte
-        # (0x01 on ground, 0x02 horizontal collision). Crossing into chunk (2, 0)
-        # must re-center the cache and stream a full batch around the new chunk.
+        # The translated connection gets a real player menu after its chunk
+        # batch. Slot 36 is hotbar 0 and must hold the mapped starter stone.
+        inventory = None
+        while inventory is None:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_CONTAINER_SET_CONTENT:
+                inventory = decode_container(body)
+            elif pid in (PLAY_KEEPALIVE, PLAY_SET_EXPERIENCE, PLAY_ADD_ENTITY,
+                         PLAY_SET_ENTITY_DATA, PLAY_TAKE_ITEM, PLAY_REMOVE_ENTITIES):
+                pass
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"T1 inventory disconnected: {reason}")
+        assert inventory["window"] == 0 and len(inventory["slots"]) == 46
+        stone = inventory["slots"][36]
+        assert stone is not None and stone["item"] <= 1504, stone
+        assert stone["count"] == 64, stone
+        print(f"inventory: 46 slots, hotbar stone id {stone['item']} x{stone['count']}")
+
+        # Placement and breaking: use the mapped stone stack above terrain,
+        # then break the exact block the server acknowledged. This keeps the
+        # test independent of the generated column's surface height.
         send(sock, threshold, PLAY_MOVE_POS,
-             struct.pack(">ddd", 40.5, 64.0, 7.5) + b"\x01")
+             struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
+        send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 0))
+        place_seq = 1
+        send_use_item_on(sock, threshold, 40, 199, 7, 1, place_seq)
+        placed = None
+        placed_ack = False
+        placed_content = None
+        while placed is None or not placed_ack or placed_content is None:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_BLOCK_UPDATE:
+                raw = struct.unpack(">q", body[:8])[0]
+                state, _ = rd_varint(body, 8)
+                placed = decode_block_position(raw) + (state,)
+            elif pid == PLAY_BLOCK_ACK:
+                sequence, _ = rd_varint(body)
+                if sequence == place_seq:
+                    placed_ack = True
+            elif pid == PLAY_CONTAINER_SET_CONTENT:
+                placed_content = decode_container(body)
+            elif pid in (PLAY_KEEPALIVE, PLAY_ADD_ENTITY, PLAY_SET_ENTITY_DATA,
+                         PLAY_TAKE_ITEM, PLAY_REMOVE_ENTITIES, PLAY_SET_EXPERIENCE):
+                pass
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"T1 placement disconnected: {reason}")
+        assert placed[3] != 0 and placed[3] <= 1165, placed
+        assert placed[:3] in ((40, 199, 7), (40, 200, 7)), placed
+        assert placed_content["slots"][36]["count"] == 63, placed_content["slots"][36]
+        print(f"placement: {placed[:3]} state {placed[3]}, hotbar count 63")
+
+        send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 4))
+        break_seq = 2
+        body = (varint(2) + struct.pack(">q", block_position(*placed[:3])) +
+                b"\x01" + varint(break_seq))
+        send(sock, threshold, PLAY_PLAYER_ACTION, body)
+        broke = False
+        item_eid = None
+        dropped_item = None
+        item_data = False
+        while not (broke and item_eid is not None and item_data):
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_BLOCK_UPDATE:
+                raw = struct.unpack(">q", body[:8])[0]
+                state, _ = rd_varint(body, 8)
+                if decode_block_position(raw) == placed[:3]:
+                    assert state == 0, state
+                    broke = True
+            elif pid == PLAY_BLOCK_ACK:
+                sequence, _ = rd_varint(body)
+                if sequence == break_seq:
+                    pass
+            elif pid == PLAY_ADD_ENTITY:
+                eid, entity_type = decode_add_entity(body)
+                if entity_type == 71:
+                    item_eid = eid
+                else:
+                    assert entity_type <= 156, (entity_type, 156)
+            elif pid == PLAY_SET_ENTITY_DATA:
+                eid, i = rd_varint(body)
+                if i < len(body) and body[i] == 8:
+                    i += 1
+                    serializer, i = rd_varint(body, i)
+                    if serializer == 7:
+                        stack, i = decode_item_stack(body, i)
+                        if eid == item_eid and stack is not None:
+                            assert i == len(body) - 1 and body[i] == 0xFF
+                            dropped_item = stack
+                            item_data = True
+            elif pid in (PLAY_KEEPALIVE, PLAY_TAKE_ITEM, PLAY_REMOVE_ENTITIES):
+                pass
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"T1 break disconnected: {reason}")
+        assert dropped_item["item"] <= 1504 and dropped_item["count"] == 1, dropped_item
+        print(f"block break: item entity {item_eid}, item {dropped_item['item']}")
+
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", placed[0] + 0.5, placed[1] + 1.0, placed[2] + 0.5) + b"\x01")
+        took = removed = False
+        picked_content = None
+        while not (took and removed and picked_content is not None):
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_TAKE_ITEM:
+                taken_eid, i = rd_varint(body)
+                player_eid, i = rd_varint(body, i)
+                amount, i = rd_varint(body, i)
+                if taken_eid == item_eid:
+                    assert amount == 1 and player_eid > 0, (amount, player_eid)
+                    took = True
+            elif pid == PLAY_REMOVE_ENTITIES:
+                count, i = rd_varint(body)
+                ids = []
+                for _ in range(count):
+                    eid, i = rd_varint(body, i)
+                    ids.append(eid)
+                assert i == len(body)
+                if item_eid in ids:
+                    removed = True
+            elif pid == PLAY_CONTAINER_SET_CONTENT:
+                picked_content = decode_container(body)
+            elif pid in (PLAY_KEEPALIVE, PLAY_BLOCK_ACK, PLAY_ADD_ENTITY,
+                         PLAY_SET_ENTITY_DATA, PLAY_SET_EXPERIENCE):
+                pass
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"T1 pickup disconnected: {reason}")
+        assert any(stack is not None and stack["item"] == dropped_item["item"] and
+                   stack["count"] == 1 for stack in picked_content["slots"])
+        assert picked_content["slots"][36] is not None
+        expected_stone = 64 if dropped_item["item"] == stone["item"] else 63
+        assert picked_content["slots"][36]["count"] == expected_stone, (
+            dropped_item, picked_content["slots"][36])
+        print(f"pickup: drop returned to inventory (hotbar stone {expected_stone})")
+
+        # Movement: 774 Set Player Position is three doubles plus a flags byte
+        # (0x01 on ground, 0x02 horizontal collision). Placement put the client
+        # in chunk (2, 0), so cross into (4, 0) to make the server recenter the
+        # cache and stream a fresh full batch.
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 72.5, 64.0, 7.5) + b"\x01")
         moved_chunks = set()
         moved_batch = -1
         while moved_batch < 0:
@@ -344,9 +554,9 @@ def main() -> None:
                 reason, _ = rd_nbt_component(body)
                 raise AssertionError(f"T1 movement disconnected: {reason}")
         assert moved_batch == side * side, (moved_batch, side)
-        assert (2, 0) in moved_chunks, sorted(moved_chunks)[:5]
+        assert (4, 0) in moved_chunks, sorted(moved_chunks)[:5]
         assert len(moved_chunks) == side * side, (len(moved_chunks), side)
-        print(f"movement: streamed {len(moved_chunks)} chunks around (2, 0)")
+        print(f"movement: streamed {len(moved_chunks)} chunks around (4, 0)")
 
         # Chat: the 774 Chat Message starts with the 256-char string; the
         # signature fields follow and are not verified by this server, but the

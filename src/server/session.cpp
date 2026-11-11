@@ -1452,6 +1452,56 @@ translated_serverbound_packet(int protocol, mc::protocol::State state, uint32_t 
   return mc::protocol::serverbound_packet(state, id);
 }
 
+// The translated play path covers both T0 and T1, but only T0 has the 26.1/26.2
+// content tables. These helpers keep every content lookup in one place so a
+// new release only adds one branch instead of another set of packet builders.
+const mc::world::BlockStateTable& translated_block_states(int protocol) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::block_states();
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::block_states(protocol);
+  return mc::world::full_block_states();
+}
+
+int32_t translated_item_id(int protocol, int32_t canonical_item) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::target_item_id(canonical_item);
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::target_item_id(protocol, canonical_item);
+  return canonical_item;
+}
+
+int32_t translated_canonical_item_id(int protocol, int32_t target_item) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::canonical_item_id(target_item);
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::canonical_item_id(protocol, target_item);
+  return target_item;
+}
+
+int32_t translated_entity_type_id(int protocol, int32_t canonical_type) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::target_entity_type_id(canonical_type);
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::target_entity_type_id(protocol, canonical_type);
+  return canonical_type;
+}
+
+int32_t translated_menu_id(int protocol, int32_t canonical_menu) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::target_menu_id(canonical_menu);
+  return canonical_menu;
+}
+
+void write_translated_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack,
+                                 int protocol) {
+  if (mc::translation::t1::can_login(protocol)) {
+    mc::translation::t1::write_item_stack(w, stack);
+    return;
+  }
+  mc::translation::t0::write_item_stack(w, stack, protocol);
+}
+
 // Login phase B: Set Compression (when enabled) + Login Success, then wait for
 // Login Acknowledged. Runs over the plain stream (offline) or the cipher
 // stream (online) — everything here is encrypted in online mode.
@@ -20786,8 +20836,8 @@ std::vector<uint8_t> make_legacy_menu_content(int protocol, int window_id, int32
   w.varint(static_cast<uint32_t>(state_id));
   w.varint(static_cast<uint32_t>(slots.size()));
   for (const mc::world::ItemStack& stack : slots)
-    mc::translation::t0::write_item_stack(w, stack, protocol);
-  mc::translation::t0::write_item_stack(w, cursor, protocol);
+    write_translated_item_stack(w, stack, protocol);
+  write_translated_item_stack(w, cursor, protocol);
   return std::move(w).take();
 }
 
@@ -20834,7 +20884,7 @@ std::vector<uint8_t> make_legacy_set_slot(int protocol, int window_id, int32_t s
   w.varint(static_cast<uint32_t>(window_id));
   w.varint(static_cast<uint32_t>(state_id));
   w.u16(static_cast<uint16_t>(static_cast<int16_t>(slot)));
-  mc::translation::t0::write_item_stack(w, stack, protocol);
+  write_translated_item_stack(w, stack, protocol);
   return std::move(w).take();
 }
 
@@ -20845,7 +20895,7 @@ std::vector<uint8_t> make_legacy_cursor_item(int protocol, const mc::world::Item
     return {};
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(id));
-  mc::translation::t0::write_item_stack(w, stack, protocol);
+  write_translated_item_stack(w, stack, protocol);
   return std::move(w).take();
 }
 
@@ -20892,13 +20942,13 @@ std::vector<uint8_t> make_legacy_merchant_offers(
   w.varint(static_cast<uint32_t>(offers.size()));
   for (const mc::world::MerchantOffer& offer : offers) {
     auto write_cost = [&](const mc::world::TradeCost& cost) {
-      const int32_t item = mc::translation::t0::target_item_id(protocol, cost.item);
+      const int32_t item = translated_item_id(protocol, cost.item);
       w.varint(static_cast<uint32_t>(item < 0 ? 0 : item));
       w.varint(static_cast<uint32_t>(cost.count));
       w.varint(0); // DataComponentExactPredicate: no expected components
     };
     write_cost(offer.cost_a);
-    mc::translation::t0::write_item_stack(w, offer.result, protocol);
+    write_translated_item_stack(w, offer.result, protocol);
     w.u8(offer.has_cost_b ? 1 : 0);
     if (offer.has_cost_b)
       write_cost(offer.cost_b);
@@ -21104,7 +21154,7 @@ std::vector<uint8_t> make_legacy_player_equipment(int protocol, const Player& p,
   for (size_t i = 0; i < entries.size(); ++i) {
     const bool more = i + 1 != entries.size();
     w.u8(static_cast<uint8_t>(entries[i]->id | (more ? 0x80 : 0x00)));
-    mc::translation::t0::write_item_stack(w, *entries[i]->stack, protocol);
+    write_translated_item_stack(w, *entries[i]->stack, protocol);
   }
   return std::move(w).take();
 }
@@ -21198,7 +21248,7 @@ std::vector<uint8_t> make_legacy_item_entity_data(int protocol, int32_t entity_i
   mc::world::ItemStack stack;
   stack.item = item_id;
   stack.count = count;
-  mc::translation::t0::write_item_stack(w, stack, protocol);
+  write_translated_item_stack(w, stack, protocol);
   w.u8(0xFF);
   return std::move(w).take();
 }
@@ -21220,7 +21270,7 @@ std::vector<uint8_t> make_legacy_remove_entities(int protocol, const std::vector
 // tab entry is global, so it is sent once and kept across tracking-range
 // transitions; the Add Entity half is `canonical_players`.
 void send_legacy_canonical_info(LegacyPeer& peer, const Player& player) {
-  if (!mc::translation::t0::can_login(peer.protocol))
+  if (!supports_translated_login(peer.protocol))
     return;
   if (!peer.canonical_info.insert(player.entity_id).second)
     return;
@@ -21234,11 +21284,11 @@ void send_legacy_canonical_info(LegacyPeer& peer, const Player& player) {
 // target-release player-type Add Entity, synched data, then Set Equipment.
 // The caller has already sent (or does not need) the Player Info entry.
 void send_legacy_canonical_proxy(LegacyPeer& peer, const Player& player) {
-  if (!mc::translation::t0::can_login(peer.protocol))
+  if (!supports_translated_login(peer.protocol))
     return;
   if (!peer.canonical_players.insert(player.entity_id).second)
     return;
-  const int32_t type = mc::translation::t0::target_entity_type_id(
+  const int32_t type = translated_entity_type_id(
       peer.protocol, mc::protocol::kPlayerEntityTypeId);
   if (type < 0)
     return;
@@ -21312,7 +21362,7 @@ std::vector<uint8_t> make_canonical_translated_equipment(const LegacyPeer& peer)
 // `translated_info` outlives the tracking range, so re-entering range only
 // resends the entity half.
 void send_translated_player_info_to_canonical(Player& viewer, const LegacyPeer& peer) {
-  if (!mc::translation::t0::can_login(peer.protocol))
+  if (!supports_translated_login(peer.protocol))
     return;
   if (!viewer.translated_info.insert(peer.entity_id).second)
     return;
@@ -21325,7 +21375,7 @@ void send_translated_player_info_to_canonical(Player& viewer, const LegacyPeer& 
 // Sends the in-world half of a T0 peer's proxy: Add Entity, the reverse state
 // mirror, and equipment. `translated_peers` is the tracking-range pair set.
 void send_translated_player_proxy_to_canonical(Player& viewer, const LegacyPeer& peer) {
-  if (!mc::translation::t0::can_login(peer.protocol))
+  if (!supports_translated_login(peer.protocol))
     return;
   if (!viewer.translated_peers.insert(peer.entity_id).second)
     return;
@@ -21400,7 +21450,7 @@ void notify_legacy_canonical_join_locked(const Player& p, double range) {
 void notify_legacy_canonical_leave_locked(const Player& p) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (LegacyPeer& peer : g_legacy_peers) {
-    if (!mc::translation::t0::can_login(peer.protocol))
+    if (!supports_translated_login(peer.protocol))
       continue;
     const bool had_proxy = peer.canonical_players.erase(p.entity_id) != 0;
     const bool had_info = peer.canonical_info.erase(p.entity_id) != 0;
@@ -21541,7 +21591,7 @@ std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid, int32
 bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
                               const LegacyGroundItem& item) {
   const int32_t type =
-      mc::translation::t0::target_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
+      translated_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
   if (type < 0)
     return true; // this release has no minecraft:item entity
   const std::vector<uint8_t> spawn =
@@ -21556,7 +21606,7 @@ bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
 void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
-    if (!mc::translation::t0::can_login(peer.protocol))
+    if (!supports_translated_login(peer.protocol))
       continue;
     write_legacy_ground_item(*peer.io, peer.threshold, peer.protocol, item);
   }
@@ -21565,12 +21615,9 @@ void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
 void broadcast_legacy_block_state(int x, int y, int z, const mc::world::BlockStateKey& state) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
-    const bool t1 = mc::translation::t1::can_login(peer.protocol);
-    if (!mc::translation::t0::can_login(peer.protocol) && !t1)
+    if (!supports_translated_login(peer.protocol))
       continue;
-    const mc::world::BlockStateTable& blocks =
-        t1 ? mc::translation::t1::block_states()
-           : mc::translation::t0::block_states(peer.protocol);
+    const mc::world::BlockStateTable& blocks = translated_block_states(peer.protocol);
     int32_t target = 0;
     if (state.name != "minecraft:air") {
       target = blocks.lookup(state).value_or(0);
@@ -21623,8 +21670,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         biome_names = entries;
     translated_biomes = std::make_unique<mc::translation::t0::TargetBiomeTable>(
         std::move(biome_names), "minecraft:plains");
-    translated_blocks = t1_play ? &mc::translation::t1::block_states()
-                                : &mc::translation::t0::block_states(client_protocol);
+    translated_blocks = &translated_block_states(client_protocol);
     translated_fallback_biome = translated_biomes->lookup("minecraft:the_void").value_or(0);
   }
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
@@ -21707,7 +21753,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   // this connection, and a translated client still needs something it can place,
   // break and pick up. Each stack is checked against the target release's item
   // registry when it is written, so a 26.3-only item cannot leak onto the wire.
-  if (t0_play) {
+  if (t0_play || t1_play) {
     const struct Starter {
       const char* name;
       int count;
@@ -21718,7 +21764,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     };
     for (const Starter& starter : starters) {
       const auto item = mc::world::ItemRegistry::instance().id_of(starter.name);
-      if (!item || mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+      if (!item || translated_item_id(client_protocol, *item) < 0)
         continue;
       legacy_inventory.set(held_slot++, mc::world::ItemStack::of_id(*item, starter.count));
     }
@@ -21728,7 +21774,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // plain items.
     auto starter_stack = [&](const char* name, int count = 1) -> mc::world::ItemStack {
       const auto item = mc::world::ItemRegistry::instance().id_of(name);
-      if (!item || mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+      if (!item || translated_item_id(client_protocol, *item) < 0)
         return {};
       return mc::world::ItemStack::of_id(*item, count);
     };
@@ -21992,7 +22038,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     legacy_state.open.z = z;
     ++inventory_state;
     const std::vector<uint8_t> open_payload = make_legacy_open_screen(
-        client_protocol, legacy_state.open.id, menu_id, title, translatable_title);
+        client_protocol, legacy_state.open.id, translated_menu_id(client_protocol, menu_id),
+        title, translatable_title);
     if (!open_payload.empty() && !write(io, threshold, open_payload))
       return false;
     // Derive after open_screen: the stonecutter's reset can push a data slot,
@@ -22088,6 +22135,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   };
 
   auto handle_legacy_interact = [&](mc::net::Reader& r) {
+    // Trading still uses the canonical MerchantOffers layout; leave it on the
+    // T0 path until the 1.21.11 offer codec is projected as well.
+    if (!t0_play)
+      return;
     uint32_t target = 0, hand = 0;
     double location_x = 0.0, location_y = 0.0, location_z = 0.0;
     uint8_t secondary = 0;
@@ -22146,7 +22197,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // the cursor back before comparing it with the canonical menu's stack.
     if (!carried.empty()) {
       const int32_t canonical =
-          mc::translation::t0::canonical_item_id(client_protocol, carried.item);
+          translated_canonical_item_id(client_protocol, carried.item);
       if (canonical >= 0)
         carried.item = canonical;
     }
@@ -22273,7 +22324,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   auto broadcast_to_legacy = [&](auto&& make_packet) {
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
     for (const LegacyPeer& peer : g_legacy_peers) {
-      if (!mc::translation::t0::can_login(peer.protocol))
+      if (!supports_translated_login(peer.protocol))
         continue;
       const std::vector<uint8_t> payload = make_packet(peer.protocol);
       if (!payload.empty())
@@ -22308,13 +22359,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   auto spawn_legacy_drop = [&](std::string_view item_name, int count, double x, double y,
                                double z) -> int32_t {
-    if (!t0_play || count <= 0)
+    if ((!t0_play && !t1_play) || count <= 0)
       return -1;
     const auto item = mc::world::ItemRegistry::instance().id_of(item_name);
     if (!item || *item == mc::world::kAirItemId ||
-        mc::translation::t0::target_item_id(client_protocol, *item) < 0)
+        translated_item_id(client_protocol, *item) < 0)
       return -1;
-    if (mc::translation::t0::target_entity_type_id(client_protocol,
+    if (translated_entity_type_id(client_protocol,
                                                    mc::protocol::kItemEntityTypeId) < 0)
       return -1;
     LegacyGroundItem drop;
@@ -22430,7 +22481,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     std::unordered_set<int32_t> seen;
     for (const View& view : views) {
       const int32_t target_type =
-          mc::translation::t0::target_entity_type_id(client_protocol, view.type_id);
+          translated_entity_type_id(client_protocol, view.type_id);
       if (target_type < 0)
         continue;
       seen.insert(view.entity_id);
@@ -22442,7 +22493,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                                      view.y, view.z, view.yaw, 0.0f);
         if (!spawn.empty())
           write(io, threshold, spawn);
-        if (view.villager) {
+        if (view.villager && t0_play) {
           const std::vector<uint8_t> data = make_legacy_villager_data(
               client_protocol, view.entity_id, view.villager_type, view.villager_profession,
               view.villager_level);
@@ -22470,7 +22521,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   auto place_block = [&](uint32_t hand, int64_t pos_raw, uint32_t face, float cursor_x,
                          float cursor_y, float cursor_z, uint32_t sequence) {
-    if (!t0_play || hand != 0 || !settings.world) {
+    if (hand != 0 || !settings.world) {
       ack(sequence);
       return;
     }
@@ -22572,7 +22623,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return;
     }
     const int32_t target_state =
-        mc::translation::t0::block_states(client_protocol).lookup(placement.key).value_or(0);
+        translated_block_states(client_protocol).lookup(placement.key).value_or(0);
     if (target_state == 0 && placement.key.name != "minecraft:air") {
       ack(sequence);
       return;
@@ -22741,7 +22792,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   if (!send_chunk_batch(spawn_cx, spawn_cz))
     return false;
 
-  if (t0_play) {
+  if (t0_play || t1_play) {
     const std::vector<uint8_t> xp_payload = make_legacy_set_experience(
         client_protocol, legacy_state.translated_xp_progress, legacy_state.translated_xp_level,
         legacy_state.translated_xp_total);
@@ -22811,15 +22862,12 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     }
   } keepalive_joiner{keepalive_stop, keepalive_thread};
   log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id, ", ",
-            side * side,
-            t0_play ? " terrain chunks at view distance " : " void chunks at view distance ",
-            view_distance, ")");
-  // A T0 connection is an observer to the canonical simulation but a real
-  // player entity to the other T0 connections. Track it in the translated
-  // peer registry, pair it with the peers that were already in play, and send
-  // its own tab-list entry. A T1 connection has no translated player entity
-  // layout yet, so it stays chat-only and never enters either side of this
-  // pairing.
+            side * side, " translated terrain chunks at view distance ", view_distance, ")");
+  // A translated connection is an observer to the canonical simulation but a
+  // real player entity to the other translated connections. Track it in the
+  // translated peer registry, pair it with the peers that were already in play,
+  // and send its own tab-list entry. T0 and T1 share this path; their content
+  // adapters differ only at the packet-body writers.
   {
     LegacyPeer self;
     self.io = &io;
@@ -22844,13 +22892,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // leave.
     std::lock_guard<std::mutex> players_lock(g_players_mutex);
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
-    if (t0_play) {
-      const int32_t player_type = mc::translation::t0::target_entity_type_id(
+    if (t0_play || t1_play) {
+      const int32_t player_type = translated_entity_type_id(
           client_protocol, mc::protocol::kPlayerEntityTypeId);
       for (const LegacyPeer& peer : g_legacy_peers) {
-        if (!mc::translation::t0::can_login(peer.protocol))
+        if (!supports_translated_login(peer.protocol))
           continue;
-        const int32_t peer_type = mc::translation::t0::target_entity_type_id(
+        const int32_t peer_type = translated_entity_type_id(
             peer.protocol, mc::protocol::kPlayerEntityTypeId);
         const std::vector<uint8_t> self_info =
             make_legacy_player_info_add(peer.protocol, self);
@@ -22897,7 +22945,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   }
 
   auto broadcast_legacy_player_position = [&]() {
-    if (!t0_play)
+    if (!t0_play && !t1_play)
       return;
     // Canonical viewers are paired with these T0 proxies too, so this path
     // takes the same players -> translated lock order as every other bridge.
@@ -22918,7 +22966,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         notify_canonical_translated_position_locked(peer);
         continue;
       }
-      if (!mc::translation::t0::can_login(peer.protocol))
+      if (!supports_translated_login(peer.protocol))
         continue;
       const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
           peer.protocol, entity_id, position_x, position_y, position_z, position_yaw,
@@ -23153,7 +23201,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         position_pitch = pitch;
       }
       broadcast_legacy_player_position();
-      if (t0_play) {
+      if (t0_play || t1_play) {
         pickup_legacy_items();
         track_mobs();
       }
@@ -23177,7 +23225,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       position_pitch = pitch;
       position_ground = (flags & 0x01) != 0;
       broadcast_legacy_player_position();
-      if (t0_play)
+      if (t0_play || t1_play)
         track_mobs();
     } else if (pkt_name == "set_carried_item") {
       uint16_t raw_slot = 0;
@@ -23252,19 +23300,19 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
     uint8_t leaving_uuid[16]{};
     int32_t leaving_entity_id = 0;
-    bool leaving_t0 = false;
+    bool leaving_translated = false;
     for (const LegacyPeer& peer : g_legacy_peers) {
       if (peer.io != &io)
         continue;
       std::memcpy(leaving_uuid, peer.uuid, 16);
       leaving_entity_id = peer.entity_id;
-      leaving_t0 = mc::translation::t0::can_login(peer.protocol);
+      leaving_translated = supports_translated_login(peer.protocol);
       break;
     }
-    if (leaving_t0) {
+    if (leaving_translated) {
       remove_translated_player_from_canonical(leaving_entity_id, leaving_uuid);
       for (const LegacyPeer& peer : g_legacy_peers) {
-        if (peer.io == &io || !mc::translation::t0::can_login(peer.protocol))
+        if (peer.io == &io || !supports_translated_login(peer.protocol))
           continue;
         const std::vector<uint8_t> remove =
             make_legacy_remove_entities(peer.protocol, std::vector<int32_t>{leaving_entity_id});

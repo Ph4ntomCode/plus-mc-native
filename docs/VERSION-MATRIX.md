@@ -46,7 +46,7 @@ each older client. Rolled out newest → oldest (§11, Phase 9).
 | Tier | Clients | Main translation work | Rough size |
 |---|---|---|---|
 | T0 | 26.1–26.3 (775–777) | 777 canonical; 775/776 login/configuration and translated entry (own config, real terrain, block/item/entity ids, inventory, placement/breaking, drops/pickup, nearby mobs, range-gated bidirectional canonical/translated player visibility with full reverse synched data and equipment, canonical-player synched data/equipment, movement, chat) | S–M |
-| T1 | 1.20.5 – 1.21.11 (766–774) | Packet ID deltas; item component NBT evolution; minor registry drift. Status for all; 1.21.11 login/configuration and 774 play entry (translated terrain, movement, chat) landed | S–M |
+| T1 | 1.20.5 – 1.21.11 (766–774) | Packet ID deltas; item component NBT evolution; minor registry drift. Status for all; 1.21.11 login/configuration and 774 play entry (translated terrain, movement, chat, inventory, placement/breaking, drops/pickup, nearby entities) landed; component patches and full metadata pending | S–M |
 | T2 | 1.19.4 – 1.20.4 (762–765) | Pre-1.20.5 protocol split; item data NBT (pre-components) | M |
 | T3 | 1.19 – 1.19.2 (759–760) | Chat signing era; 1.19.1 changeover | M |
 | T4 | 1.18 – 1.18.2 (757–758) | Chunk/section encoding differs (height) | M |
