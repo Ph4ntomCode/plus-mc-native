@@ -920,6 +920,28 @@ def main():
             f"/seed reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         print("  OK /seed is advertised and reports the void world honestly")
 
+        print("-> /msg CmdViewer private hello")
+        txn, start, length, values = suggest("ms", 124)
+        assert (txn, start, length) == (124, 0, 2), (txn, start, length)
+        assert values == ["msg"], values
+        send_chat("/msg CmdViewer private hello")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(a_pkts, "You whisper to CmdViewer: private hello"), \
+            f"sender whisper missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert said(b_pkts, "CmdTester whispers to you: private hello"), \
+            f"target whisper missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        print("  OK /msg delivers private chat to both players")
+
+        print("-> /tell Nobody (alias and unknown target)")
+        txn, start, length, values = suggest("te", 125)
+        assert (txn, start, length) == (125, 0, 2), (txn, start, length)
+        assert "tell" in values, values
+        send_chat("/tell Nobody hi")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "Player 'Nobody' not found"), \
+            f"message not-found reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /tell alias and not-found reply")
+
         print("-> /tp Nobody (unknown target)")
         send_chat("/tp Nobody")
         a_pkts, _ = pump(1.0)

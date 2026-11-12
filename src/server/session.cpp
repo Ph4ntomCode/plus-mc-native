@@ -13804,6 +13804,13 @@ CommandTree build_command_tree() {
   // /seed: the raw seed the served terrain was built from, when known.
   lit(root, "seed", true);
 
+  // /msg|/tell|/w <player> <message>: a private message to one player.
+  for (const char* name : {"msg", "tell", "w"}) {
+    const uint32_t command = lit(root, name);
+    const uint32_t target = entity(command, "target", true, true);
+    tree.argument(target, "message", CommandParser::kMessage, {}, true);
+  }
+
   // /say <message>: a server-authored chat line to every player.
   {
     const uint32_t command = lit(root, "say");
@@ -19894,6 +19901,35 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       text += entries[i];
     }
     send_feedback(st, text);
+    return true;
+  }
+  if (cmd == "msg" || cmd == "tell" || cmd == "w") {
+    if (toks.size() < 3) {
+      send_feedback(st, "Usage: /msg <player> <message>");
+      return true;
+    }
+    std::string message = toks[2];
+    for (std::size_t i = 3; i < toks.size(); ++i) {
+      message += ' ';
+      message += toks[i];
+    }
+    // The direct-message writer compares names case-insensitively and keeps the
+    // registry lock across the write, so the recipient cannot disconnect
+    // between the lookup and delivery. A translated connection is not in that
+    // registry yet and answers as an offline player, like the other cross-session
+    // commands here.
+    const mc::server::MessageResult result = mc::server::plugin_player_message(
+        toks[1], st.name + " whispers to you: " + message);
+    if (result == mc::server::MessageResult::NoPlayer) {
+      send_feedback(st, "Player '" + toks[1] + "' not found");
+      return true;
+    }
+    if (result != mc::server::MessageResult::Ok) {
+      send_feedback(st, "Message is too long");
+      return true;
+    }
+    send_feedback(st, "You whisper to " + toks[1] + ": " + message);
+    log::info(st.name, " msg -> ", toks[1], ": ", message);
     return true;
   }
   if (cmd == "say") {
