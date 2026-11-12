@@ -45,6 +45,7 @@
 #include "core/log.h"
 #include "core/metrics.h"
 #include "core/page_alloc.h"
+#include "bridge/plugin_loader.h"
 #include "core/slab_pool.h"
 #include "modapi/mod_package.h"
 #include "net/tcp_server.h"
@@ -140,6 +141,12 @@ struct Config {
   // `<plugin>/+mc-wasm.toml` and the module it names. Loaded at boot with the
   // native plugins; docs/PHASE8.md owns the gate, budgets and host surface.
   fs::path wasm_plugins_dir;
+  // --bridge-plugins: the directory the JVM bridge reads Paper/Bukkit `.jar`
+  // plugins from (docs/PHASE10.md). Empty means the default, the `plugins`
+  // folder beside server.properties — the one Bukkit itself uses. There is no
+  // embedded JVM yet, so boot plans the load order and reports every refusal
+  // instead of enabling anything.
+  fs::path bridge_plugins_dir;
   // --mods: a directory of signed `.pmcmod` packages. Unlike --plugins, the
   // packages are verified, extracted into a cache and then handed to the same
   // native plugin host. Empty = none. `--mod-key` is repeatable; unsigned
@@ -256,6 +263,12 @@ void print_usage() {
               "                       subdirectory with a +mc-wasm.toml (or <dir> itself).\n"
               "                       A package that fails the gate or a budget is\n"
               "                       logged and skipped; see docs/PHASE8.md\n"
+              "  --bridge-plugins <dir>\n"
+              "                       Plan the Paper/Bukkit .jar plugins in <dir> (default:\n"
+              "                       <config-dir>/plugins). The enable order and every\n"
+              "                       refusal are logged at boot; nothing is loaded or\n"
+              "                       executed until the JVM bridge lands, and a refused\n"
+              "                       plugin does not stop the server; see docs/PHASE10.md\n"
               "  --mods <dir>        Verify signed .pmcmod packages in <dir>, extract\n"
               "                       them into a cache and load their native plugins\n"
               "  --mod-key <pem>     Trusted Ed25519 public key for --mods (repeatable)\n"
@@ -531,6 +544,8 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.plugins_dir = next("--plugins");
     } else if (a == "--wasm-plugins") {
       cfg.wasm_plugins_dir = next("--wasm-plugins");
+    } else if (a == "--bridge-plugins") {
+      cfg.bridge_plugins_dir = next("--bridge-plugins");
     } else if (a == "--mods") {
       cfg.mods_dir = next("--mods");
     } else if (a == "--mod-key") {
@@ -871,6 +886,11 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   // directory of WASM plugins must not silently get none of them.
   if (!cfg.wasm_plugins_dir.empty() && !fs::is_directory(cfg.wasm_plugins_dir, ec))
     err("--wasm-plugins " + cfg.wasm_plugins_dir.string() + " is not a directory");
+
+  // --bridge-plugins keeps the same typo rule. The default directory is allowed
+  // to be absent (most servers have no JVM plugins); an explicit one is not.
+  if (!cfg.bridge_plugins_dir.empty() && !fs::is_directory(cfg.bridge_plugins_dir, ec))
+    err("--bridge-plugins " + cfg.bridge_plugins_dir.string() + " is not a directory");
 
   // --mods has the same typo rule. A package that fails verification is a
   // package-level failure, not a startup failure: the server still starts
@@ -1897,6 +1917,65 @@ int main(int argc, char** argv) {
                                                    &wasm_error)) {
       logging::error(wasm_error);
       return 1;
+    }
+  }
+  // Phase 10 slice 2 — the JVM bridge's plugin plan, on the server's own
+  // startup path. There is still no embedded JVM, so this loads and executes
+  // nothing: the loader reads each jar's manifest, resolves the enable order
+  // and reports every refusal, so a broken plugin set is visible in the
+  // server's log instead of only through `plusmc-bridge-plan`. When the JVM
+  // host lands, this plan is what it enables, in this order.
+  {
+    std::error_code bridge_ec;
+    const fs::path bridge_dir =
+        cfg.bridge_plugins_dir.empty() ? cfg.config_dir / "plugins" : cfg.bridge_plugins_dir;
+    if (!fs::is_directory(bridge_dir, bridge_ec)) {
+      // The same typo rule `--plugins` and `--wasm-plugins` follow: an operator
+      // who asked for a directory of JVM plugins must not get a server running
+      // with none of them. The *default* folder may be absent (most servers have
+      // no JVM plugins), so only the explicit flag refuses to boot.
+      if (!cfg.bridge_plugins_dir.empty()) {
+        logging::error("bridge: ", bridge_dir.string(), " is not a directory");
+        return 1;
+      }
+    } else {
+      std::vector<mc::bridge::Refusal> unreadable;
+      std::vector<std::string> warnings;
+      const std::vector<mc::bridge::PluginManifest> plugins =
+          mc::bridge::discover(bridge_dir, &unreadable, &warnings);
+      const mc::bridge::LoadPlan bridge_plan = mc::bridge::plan(plugins);
+      std::string order;
+      for (std::size_t i = 0; i < bridge_plan.order.size(); ++i) {
+        if (i != 0)
+          order += ", ";
+        order += bridge_plan.order[i];
+      }
+      if (plugins.empty() && unreadable.empty())
+        logging::info("bridge: no plugin jars in ", bridge_dir.string());
+      else
+        logging::info("bridge: ", bridge_plan.order.size(), " plugin(s) in load order: ",
+                      order.empty() ? "(none)" : order);
+      for (const mc::bridge::Refusal& refusal : unreadable)
+        logging::error("bridge: refusing ", refusal.jar.filename().string(), ": ",
+                       refusal.reason);
+      for (const mc::bridge::Refusal& refusal : bridge_plan.refused)
+        logging::error("bridge: refusing ", refusal.name, " (",
+                       refusal.jar.filename().string(), "): ", refusal.reason);
+      for (const std::string& warning : warnings)
+        logging::warn("bridge: ", warning);
+      for (const std::string& warning : bridge_plan.warnings)
+        logging::warn("bridge: ", warning);
+      if (!bridge_plan.libraries.empty())
+        logging::info("bridge: ", bridge_plan.libraries.size(),
+                      " Maven librar(y/ies) declared; resolving them needs a repository and the "
+                      "JVM host, which is not built yet");
+      // A refused plugin is the plugin's problem, not the server's: the
+      // remaining plan is still what a host would enable, so boot continues.
+      // Bukkit's own loader behave the same way.
+      if (!bridge_plan.refused.empty() || !unreadable.empty())
+        logging::warn("bridge: ", bridge_plan.order.size(),
+                      " plugin(s) will be enabled when the JVM host lands; ",
+                      bridge_plan.refused.size() + unreadable.size(), " refused");
     }
   }
   if (!server.start(std::move(opts)))
