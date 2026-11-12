@@ -13801,6 +13801,9 @@ CommandTree build_command_tree() {
     lit(command, "uuids", true);
   }
 
+  // /seed: the raw seed the served terrain was built from, when known.
+  lit(root, "seed", true);
+
   // /say <message>: a server-authored chat line to every player.
   {
     const uint32_t command = lit(root, "say");
@@ -19907,6 +19910,19 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     log::info(st.name, " say: ", message);
     return true;
   }
+  if (cmd == "seed") {
+    if (toks.size() != 1) {
+      send_feedback(st, "Usage: /seed");
+      return true;
+    }
+    if (!st.settings->world_seed) {
+      send_feedback(st, "This world has no seed to report");
+      return true;
+    }
+    send_feedback(st, "Seed: " + std::to_string(*st.settings->world_seed));
+    log::info(st.name, " seed -> ", *st.settings->world_seed);
+    return true;
+  }
   if (cmd == "tags") {
     if (toks.size() == 1) {
       std::string text = "Tag registries:";
@@ -23123,16 +23139,16 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
   // The translated command path is intentionally narrow for now. `/time`,
-  // `/weather` and `/say` are server-level commands that need only text
-  // feedback; the remaining commands depend on translated inventory, entity or
-  // block play layouts that this slice does not have. They get an explicit
-  // refusal rather than a silent drop.
+  // `/weather`, `/say` and `/seed` are server-level commands that need only
+  // text feedback; the remaining commands depend on translated inventory,
+  // entity or block play layouts that this slice does not have. They get an
+  // explicit refusal rather than a silent drop.
   auto handle_translated_command = [&](const std::string& line) {
     const auto toks = mc::server::cmd::split_ws(line);
     if (toks.empty())
       return;
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
-    if (command == "time" || command == "weather" || command == "say") {
+    if (command == "time" || command == "weather" || command == "say" || command == "seed") {
       handle_command(legacy_state, "/" + line);
       return;
     }

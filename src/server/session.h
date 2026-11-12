@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,10 @@ struct SessionSettings {
   // 0 is what a world with no seed to advertise (an Anvil directory whose
   // level.dat is not read here) keeps sending.
   int64_t hashed_seed = 0;
+  // The raw seed `/seed` reports. A generated or Anvil world with a readable
+  // seed sets it; the void world (and a level.dat without one) leaves it unset
+  // instead of presenting the hashed Join Game value as the seed.
+  std::optional<int64_t> world_seed;
   // Online (premium) mode: RSA encryption handshake + Yggdrasil verification
   // during login. On by default (premium-only) — pass --offline-mode to
   // disable (e.g. for local testing or LAN without auth).

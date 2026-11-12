@@ -1509,6 +1509,7 @@ int main(int argc, char** argv) {
     // SessionSettings::hashed_seed). Sending 0 told the client's biome manager
     // that the world had no seed while the terrain was built from this one.
     settings.hashed_seed = mc::world::obfuscate_seed(*cfg.worldgen_seed);
+    settings.world_seed = *cfg.worldgen_seed;
     settings.world = std::move(world);
     logging::info("worldgen: ", settings.dimension, "; seed ", *cfg.worldgen_seed, "; spawn ",
                   settings.spawn_x, ",", settings.spawn_y, ",", settings.spawn_z,
@@ -1547,6 +1548,7 @@ int main(int argc, char** argv) {
     // the default 0 rather than inventing one.
     if (auto seed = anvil->level_seed()) {
       settings.hashed_seed = mc::world::obfuscate_seed(*seed);
+      settings.world_seed = *seed;
       logging::info("level seed: ", *seed, " (join game hashed seed ", settings.hashed_seed, ")");
     } else {
       logging::info("level.dat carries no seed; join game hashed seed stays 0");

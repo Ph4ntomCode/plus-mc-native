@@ -301,8 +301,12 @@ def main():
         def suggest(command, transaction):
             """Ask for a tab completion and decode the clientbound 0x0f reply."""
             bot.send(0x0F, varint(transaction) + varint(len(command)) + command.encode())
-            packets = drain(bot, 1.0)
-            bodies = [body for pid, body in packets if pid == 0x0F]
+            # `drain` ends at the first quiet gap, so a slow (sanitizer) server
+            # needs a deadline instead of a single window.
+            deadline = time.time() + 10.0
+            bodies = []
+            while time.time() < deadline and not bodies:
+                bodies = [body for pid, body in drain(bot, 1.0) if pid == 0x0F]
             assert len(bodies) == 1, (
                 f"expected one suggestion packet, got {[hex(pid) for pid, _ in packets]}"
             )
@@ -905,6 +909,16 @@ def main():
         assert said(b_pkts, "[Server] hello from the server"), \
             f"other player did not receive /say: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         print("  OK /say is advertised and broadcasts to both players")
+
+        print("-> /seed")
+        txn, start, length, values = suggest("se", 123)
+        assert (txn, start, length) == (123, 0, 2), (txn, start, length)
+        assert "seed" in values, values
+        send_chat("/seed")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "This world has no seed to report"), \
+            f"/seed reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /seed is advertised and reports the void world honestly")
 
         print("-> /tp Nobody (unknown target)")
         send_chat("/tp Nobody")
