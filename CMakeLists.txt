@@ -128,6 +128,30 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
+# +MC JVM bridge (Phase 10, slice 1). The plugin front end: jar discovery, the
+# manifest contract and the dependency-resolved load order the embedded JVM's
+# loader consumes. It reads jars and never links or executes plugin code, so it
+# builds and tests with no JDK, no Java toolchain and no plugin binaries.
+#   ./build/plusmc-bridge-plan plan <plugins-dir>
+# ---------------------------------------------------------------------------
+add_library(plusmc-bridge STATIC
+  src/bridge/plugin_loader.cpp)
+target_include_directories(plusmc-bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(plusmc-bridge PUBLIC plusmc-modapi)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-bridge PRIVATE -Wall -Wextra)
+endif()
+
+add_executable(plusmc-bridge-plan tools/plusmc_bridge.cpp)
+target_link_libraries(plusmc-bridge-plan PRIVATE plusmc-bridge)
+# The server plans its plugins directory at boot (Phase 10 slice 2); no JVM is
+# started, so this links the loader only.
+target_link_libraries(plusmc PRIVATE plusmc-bridge)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-bridge-plan PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # +MC WASM plugin host (Phase 8). `inspect` is slice 1: it reads an untrusted
 # `.wasm` module or a `+mc-wasm.toml` package, validates its structure with
 # bounded reads, and decides whether the pinned host surface provides every
@@ -1693,6 +1717,49 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-convert>
                   $<TARGET_FILE:plusmc-mod>)
         set_tests_properties(converter-publish PROPERTIES LABELS "static")
+      endif()
+      # Phase 10 slice 1: the bridge's plugin front end. Builds real jars in
+      # Python (no JDK, no plugin binaries) and pins the resolved order, every
+      # refusal with its reason and the library coordinates.
+      if(TARGET plusmc-bridge-plan)
+        add_test(NAME bridge-loader
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_loader_test.py
+                  $<TARGET_FILE:plusmc-bridge-plan>)
+        set_tests_properties(bridge-loader PROPERTIES LABELS "static")
+      endif()
+      # Phase 11 slice 2: the deterministic robustness pass. Seeded garbage
+      # bodies on every declared play id, malformed frames, wrong-state packets
+      # and duplicated acks, all through the real binary.
+      if(TARGET plusmc)
+        add_test(NAME protocol-robustness
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/protocol_robustness_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
+        set_tests_properties(protocol-robustness PROPERTIES LABELS "static" TIMEOUT 400)
+      endif()
+      # Phase 11 slice 1: serverbound string hardening. A hostile client sends
+      # over-long commands on all three packets and must not get a giant echo,
+      # while ordinary chat and commands keep working.
+      if(TARGET plusmc)
+        add_test(NAME hostile-command
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/hostile_command_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
+        set_tests_properties(hostile-command PROPERTIES LABELS "static")
+      endif()
+      # Phase 10 slice 2: the plan on the server's own startup path. Starts the
+      # binary with real jars and asserts what the running server logs, so a bad
+      # plugin set is reported by boot rather than only by the CLI.
+      if(TARGET plusmc)
+        add_test(NAME bridge-startup
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_startup_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
+        set_tests_properties(bridge-startup PROPERTIES LABELS "static")
       endif()
       # Phase 8 slice 1: the WASM package gate. Builds real WebAssembly bytes
       # in Python (no toolchain, no checked-in binaries) and pins the hostable
