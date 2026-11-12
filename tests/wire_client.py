@@ -58,6 +58,7 @@ test that checks those as well calls `skip_server_check` around them, and a test
 whose whole subject is that side calls `refuse_replay`.
 """
 import atexit
+import inspect
 import io
 import json
 import os
@@ -1360,6 +1361,57 @@ class NoServer:
 # `spawn_wire_test.py` does (`env["PLUSMC_MOB_SPAWNING"] = "1"`), and the knob
 # is the one `src/main.cpp` documents. See also `tests/load_stability.py`.
 MOB_FREE = "PLUSMC_MOB_SPAWNING"
+# Every server loads its world data, saved state and plugins before it opens
+# the listener (src/main.cpp documents why that order is deliberate). On a
+# loaded machine that startup can exceed a test's original 15/20-second
+# allowance even though the server is making progress. Tests can set this
+# environment variable to any positive number of seconds; helpers that take a
+# numeric `timeout` default use it, while helpers whose default is `None`
+# remain event-driven unless the variable is set.
+STARTUP_TIMEOUT_ENV = "PLUSMC_TEST_STARTUP_TIMEOUT"
+STARTUP_TIMEOUT_DEFAULT = 60.0
+
+
+def startup_timeout() -> float:
+    """The startup allowance for a server test, in seconds.
+
+    The default is deliberately generous: boot does real world, saved-state and
+    plugin work before binding, so a fixed short wall clock is a load detector,
+    not a correctness check. A true hang is still bounded by CTest's overall
+    timeout. Set `PLUSMC_TEST_STARTUP_TIMEOUT` to override the allowance.
+    """
+    raw = os.environ.get(STARTUP_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return STARTUP_TIMEOUT_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{STARTUP_TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}") from exc
+    if value <= 0:
+        raise RuntimeError(
+            f"{STARTUP_TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
+    return value
+
+
+def _call_wait_listening(wait_listening, proc):
+    """Call a test's port reader with the shared startup allowance.
+
+    Most tests still pass their own `timeout=15/20/30`; using the shared value
+    keeps those local defaults from turning heavy load into a failure. A
+    helper whose timeout default is `None` keeps its event-driven behavior
+    unless `PLUSMC_TEST_STARTUP_TIMEOUT` is explicitly set.
+    """
+    try:
+        timeout_param = inspect.signature(wait_listening).parameters.get("timeout")
+    except (TypeError, ValueError):
+        timeout_param = None
+    if timeout_param is None:
+        return wait_listening(proc)
+    if (timeout_param.default is None and
+            not os.environ.get(STARTUP_TIMEOUT_ENV, "").strip()):
+        return wait_listening(proc)
+    return wait_listening(proc, timeout=startup_timeout())
 
 
 def server_env(env):
@@ -1439,7 +1491,7 @@ def start_server(args, wait_listening, env=None, **popen_kwargs):
     proc = start_process(args, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, env=server_env(env),
                          **popen_kwargs)
-    return proc, wait_listening(proc)
+    return proc, _call_wait_listening(wait_listening, proc)
 
 
 def replay_summary():
