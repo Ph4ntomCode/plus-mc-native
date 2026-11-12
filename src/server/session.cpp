@@ -21163,8 +21163,27 @@ const std::vector<std::string_view>& block_completion_names() {
   return names;
 }
 
+// The lookup key is the block id inside the command text, already a view. A
+// transparent hash lets that lookup stay allocation-free instead of building a
+// temporary std::string for every keystroke.
+struct BlockPropertyHash {
+  using is_transparent = void;
+  std::size_t operator()(std::string_view value) const noexcept {
+    return std::hash<std::string_view>{}(value);
+  }
+};
+
+struct BlockPropertyEqual {
+  using is_transparent = void;
+  bool operator()(std::string_view left, std::string_view right) const noexcept {
+    return left == right;
+  }
+};
+
 struct BlockPropertyTable {
-  std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> blocks;
+  std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>,
+                     BlockPropertyHash, BlockPropertyEqual>
+      blocks;
 };
 
 // One immutable table for the process. The state table has 35k rows, so
@@ -21201,7 +21220,7 @@ const std::vector<std::pair<std::string, std::string>>& block_property_values(
     std::string_view block) {
   static const std::vector<std::pair<std::string, std::string>> empty;
   const auto& blocks = block_property_table().blocks;
-  const auto found = blocks.find(std::string(block));
+  const auto found = blocks.find(block);
   return found == blocks.end() ? empty : found->second;
 }
 
