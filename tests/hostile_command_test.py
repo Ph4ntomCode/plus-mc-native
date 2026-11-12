@@ -19,6 +19,7 @@ Run: hostile_command_test.py /path/to/plusmc /path/to/data/vanilla
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +41,8 @@ CHAT_COMMAND = 0x07
 CHAT_COMMAND_SIGNED = 0x08
 CHAT = 0x09
 MAX_REPLY_BYTES = 4096
+RESPONSE_TIMEOUT_ENV = "PLUSMC_TEST_RESPONSE_TIMEOUT"
+RESPONSE_TIMEOUT_DEFAULT = 60.0
 
 
 def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Path]:
@@ -78,6 +81,47 @@ def collect(bot: LiveBot, seconds: float = 2.0) -> list[tuple[int, bytes]]:
     return bot.reader.collect(deadline=time.time() + seconds, quiet=0.4)
 
 
+def settle(bot: LiveBot, limit: float = 25.0) -> None:
+    """Read until the join burst stops (a sanitizer build streams it slowly)."""
+    deadline = time.time() + limit
+    while time.time() < deadline and bot.reader.error is None:
+        if not bot.reader.collect(deadline=deadline, quiet=0.4):
+            return
+
+
+def response_timeout() -> float:
+    """The allowance for a normal command/chat reply, in seconds.
+
+    Boot is not the only thing that can queue behind a loaded machine; a reply
+    to a command sent after the hostile frames can too. Tests may override the
+    default with `PLUSMC_TEST_RESPONSE_TIMEOUT`.
+    """
+    raw = os.environ.get(RESPONSE_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return RESPONSE_TIMEOUT_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{RESPONSE_TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}") from exc
+    if value <= 0:
+        raise RuntimeError(
+            f"{RESPONSE_TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
+    return value
+
+
+def await_chats(bot: LiveBot, predicate, timeout: float | None = None) -> list[str]:
+    """SystemChat lines until `predicate` matches one, or the deadline."""
+    deadline = time.time() + (response_timeout() if timeout is None else timeout)
+    seen: list[str] = []
+    while time.time() < deadline and bot.reader.error is None:
+        remaining = max(0.05, deadline - time.time())
+        seen.extend(system_chats(collect(bot, min(1.0, remaining))))
+        if any(predicate(text) for text in seen):
+            break
+    return seen
+
+
 def say(bot: LiveBot, pid: int, text: str) -> None:
     encoded = text.encode()
     bot.send(pid, wire.varint(len(encoded)) + encoded)
@@ -98,7 +142,7 @@ def case_oversized_commands(binary: Path, data: Path) -> None:
                                  log.read_text(errors="replace")).group(1))
             bot = LiveBot("Buffy", port)
             bot.join()
-            wire.drain(bot, 1.0)
+            settle(bot)
 
             for pid, payload in ((CHAT_COMMAND, MARKER),
                                  (CHAT_COMMAND_SIGNED, MARKER),
@@ -116,10 +160,10 @@ def case_oversized_commands(binary: Path, data: Path) -> None:
             # The connection is still live and its ordinary paths still work: a
             # dropped message must not desynchronise the packet stream.
             say(bot, CHAT_COMMAND, "time query daytime")
-            texts = system_chats(collect(bot))
+            texts = await_chats(bot, lambda text: text.startswith("daytime is "))
             assert any(text.startswith("daytime is ") for text in texts), texts
             say(bot, CHAT, "hello after the flood")
-            texts = system_chats(collect(bot))
+            texts = await_chats(bot, lambda text: text == "<Buffy> hello after the flood")
             assert any(text == "<Buffy> hello after the flood" for text in texts), texts
 
             # The drop itself is logged at debug (a rejected packet must not be
