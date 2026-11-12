@@ -13804,11 +13804,15 @@ CommandTree build_command_tree() {
   // /seed: the raw seed the served terrain was built from, when known.
   lit(root, "seed", true);
 
-  // /msg|/tell|/w <player> <message>: a private message to one player.
+  // /help: the root commands the client's command packet advertises.
+  lit(root, "help", true);
+
+  // /msg|/tell|/w <targets> <message>: a private message to one or more
+  // players, comma-separated.
   for (const char* name : {"msg", "tell", "w"}) {
     const uint32_t command = lit(root, name);
-    const uint32_t target = entity(command, "target", true, true);
-    tree.argument(target, "message", CommandParser::kMessage, {}, true);
+    const uint32_t targets = entity(command, "targets", false, true);
+    tree.argument(targets, "message", CommandParser::kMessage, {}, true);
   }
 
   // /say <message>: a server-authored chat line to every player.
@@ -14266,6 +14270,22 @@ void append_plugin_commands(CommandTree& tree) {
       tree.nodes[node].children = tree.nodes[primary].children;
     }
   }
+}
+
+// The root literals from the same tree a canonical client receives in
+// `commands`: built-ins plus every plugin registration and alias that fit the
+// packet cap. Sorted so `/help` is stable across plugin load order.
+std::vector<std::string> advertised_command_names() {
+  CommandTree tree = build_command_tree();
+  append_plugin_commands(tree);
+  std::vector<std::string> names;
+  names.reserve(tree.nodes[0].children.size());
+  for (const uint32_t child : tree.nodes[0].children) {
+    if (tree.nodes[child].type == CommandNodeType::kLiteral)
+      names.push_back(tree.nodes[child].name);
+  }
+  std::sort(names.begin(), names.end());
+  return names;
 }
 
 void write_command_tree(mc::net::Writer& writer, const CommandTree& tree) {
@@ -19903,33 +19923,82 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, text);
     return true;
   }
+  if (cmd == "help") {
+    if (toks.size() != 1) {
+      send_feedback(st, "Usage: /help");
+      return true;
+    }
+    const std::vector<std::string> commands = advertised_command_names();
+    std::string text = "Commands:";
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+      text += i == 0 ? " " : ", ";
+      text += commands[i];
+    }
+    send_feedback(st, text);
+    log::info(st.name, " help (", commands.size(), " commands)");
+    return true;
+  }
   if (cmd == "msg" || cmd == "tell" || cmd == "w") {
     if (toks.size() < 3) {
-      send_feedback(st, "Usage: /msg <player> <message>");
+      send_feedback(st, "Usage: /msg <targets> <message>");
       return true;
+    }
+    // Split the comma-separated target token. An empty segment is a malformed
+    // list, not a request to skip a name.
+    std::vector<std::string> requested_targets;
+    std::size_t begin = 0;
+    while (true) {
+      const std::size_t comma = toks[1].find(',', begin);
+      const std::size_t end = comma == std::string::npos ? toks[1].size() : comma;
+      if (end == begin) {
+        send_feedback(st, "Invalid target list");
+        return true;
+      }
+      requested_targets.push_back(toks[1].substr(begin, end - begin));
+      if (comma == std::string::npos)
+        break;
+      begin = comma + 1;
+    }
+    // Resolve the whole list before sending anything: an unknown name must not
+    // leave the earlier recipients with a partial broadcast. The registry
+    // snapshot includes canonical and translated players, and the resolved
+    // casing is what the sender sees in the confirmation.
+    const std::vector<std::string> online = online_player_entries(false);
+    std::vector<std::string> targets;
+    for (const std::string& requested : requested_targets) {
+      const auto found = std::find_if(online.begin(), online.end(),
+                                      [&requested](const std::string& name) {
+                                        return mc::server::cmd::name_equals_ci(name, requested);
+                                      });
+      if (found == online.end()) {
+        send_feedback(st, "Player '" + requested + "' not found");
+        return true;
+      }
+      if (std::find_if(targets.begin(), targets.end(), [&found](const std::string& name) {
+            return mc::server::cmd::name_equals_ci(name, *found);
+          }) == targets.end())
+        targets.push_back(*found);
     }
     std::string message = toks[2];
     for (std::size_t i = 3; i < toks.size(); ++i) {
       message += ' ';
       message += toks[i];
     }
-    // The direct-message writer compares names case-insensitively and keeps the
-    // registry lock across the write, so the recipient cannot disconnect
-    // between the lookup and delivery. A translated connection is not in that
-    // registry yet and answers as an offline player, like the other cross-session
-    // commands here.
-    const mc::server::MessageResult result = mc::server::plugin_player_message(
-        toks[1], st.name + " whispers to you: " + message);
-    if (result == mc::server::MessageResult::NoPlayer) {
-      send_feedback(st, "Player '" + toks[1] + "' not found");
-      return true;
+    std::string target_list;
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+      target_list += i == 0 ? "" : ", ";
+      target_list += targets[i];
     }
-    if (result != mc::server::MessageResult::Ok) {
-      send_feedback(st, "Message is too long");
-      return true;
+    for (const std::string& target : targets) {
+      const mc::server::MessageResult result = mc::server::plugin_player_message(
+          target, st.name + " whispers to you: " + message);
+      if (result != mc::server::MessageResult::Ok) {
+        send_feedback(st, "Player '" + target + "' is no longer online");
+        return true;
+      }
     }
-    send_feedback(st, "You whisper to " + toks[1] + ": " + message);
-    log::info(st.name, " msg -> ", toks[1], ": ", message);
+    send_feedback(st, "You whisper to " + target_list + ": " + message);
+    log::info(st.name, " msg -> ", target_list, ": ", message);
     return true;
   }
   if (cmd == "say") {
@@ -23174,22 +23243,23 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
-  // The translated command path is intentionally narrow for now. `/time`,
-  // `/weather`, `/say` and `/seed` are server-level commands that need only
-  // text feedback; the remaining commands depend on translated inventory,
-  // entity or block play layouts that this slice does not have. They get an
-  // explicit refusal rather than a silent drop.
+  // The translated command path is intentionally narrow. `/time`, `/weather`,
+  // `/say`, `/seed` and the direct-message aliases need only text feedback and
+  // the shared player registries; the remaining commands depend on translated
+  // inventory, entity or block play layouts this slice does not have. They get
+  // an explicit refusal rather than a silent drop.
   auto handle_translated_command = [&](const std::string& line) {
     const auto toks = mc::server::cmd::split_ws(line);
     if (toks.empty())
       return;
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
-    if (command == "time" || command == "weather" || command == "say" || command == "seed") {
+    if (command == "time" || command == "weather" || command == "say" ||
+        command == "seed" || command == "msg" || command == "tell" || command == "w") {
       handle_command(legacy_state, "/" + line);
       return;
     }
     send_feedback(legacy_state,
-                  "Only /time and /weather are available on a translated connection yet.");
+                  "That command is not available on a translated connection yet.");
   };
   auto& legacy_inventory = legacy_state.inventory;
   int& held_slot = legacy_state.held_slot;
@@ -25548,21 +25618,35 @@ bool plugin_line_ok(const std::string& text) {
   return !text.empty() && text.size() <= kMaxPluginMessageBytes;
 }
 
-// One chat line to one player. The write happens while the registry lock is
-// held (the order every other sender uses), so a recipient cannot tear its
-// transport down between the lookup and the write.
+// One chat line to one player, canonical or translated. The write happens
+// while the registry locks are held (the order every other sender uses), so a
+// recipient cannot tear its transport down between the lookup and the write.
 int deliver_player_message(const std::string& player, const std::string& text,
                            bool overlay = false) {
   if (!plugin_line_ok(text))
     return -2;
-  const std::vector<uint8_t> payload = system_chat_line(text, overlay);
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const Player& p : g_players) {
     // Compare in place: the registry can be large and a direct message is not
     // worth one lower-cased std::string allocation per player scanned.
     if (!mc::server::cmd::name_equals_ci(p.name, player))
       continue;
+    const std::vector<uint8_t> payload = system_chat_line(text, overlay);
     write(*p.io, p.threshold, payload);
+    return 0;
+  }
+  // The translated writer only has the normal System Chat channel; an
+  // action-bar overlay has no translated form here.
+  if (overlay)
+    return -1;
+  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (!mc::server::cmd::name_equals_ci(peer.name, player))
+      continue;
+    const std::vector<uint8_t> payload = make_legacy_system_chat(peer.protocol, text);
+    if (payload.empty())
+      return -1;
+    write(*peer.io, peer.threshold, payload);
     return 0;
   }
   return -1;

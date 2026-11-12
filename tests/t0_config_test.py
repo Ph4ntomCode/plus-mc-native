@@ -68,6 +68,7 @@ CANONICAL_PLAYER_INFO_REMOVE = 0x46
 CANONICAL_REMOVE_ENTITIES = 0x4E
 CANONICAL_SET_ENTITY_DATA = 0x65
 CANONICAL_SET_EQUIPMENT = 0x68
+CANONICAL_SYSTEM_CHAT = 0x7C
 PLAY_CONTAINER_SET_CONTENT = 0x12
 PLAY_BLOCK_ACK = 0x04
 PLAY_BLOCK_UPDATE = 0x08
@@ -812,6 +813,58 @@ def send_translated_command(sock, threshold, command, context):
         if pid == PLAY_DISCONNECT:
             reason, _ = rd_nbt_component(body)
             raise AssertionError(f"{context} disconnected: {reason}")
+
+
+def run_direct_message_checks(port, sock, threshold, protocol, name, case):
+    """Prove /msg in both directions between this translated client and a
+    canonical player: name resolution, translated System Chat on the receiving
+    side, and the sender confirmation on each protocol."""
+    context = f"{protocol}/{case['pack']} direct messages"
+    target_name = ("T0Msg" + case["pack"].replace(".", "") + str(protocol))[:16]
+    target = craft_test.Bot(target_name, port)
+    captured = []
+    target.packet_hook = lambda pid, body: captured.append((pid, body))
+    try:
+        target.join()
+        target.start_reader()
+
+        reply = send_translated_command(
+            sock, threshold, f"msg {target_name} translated hello",
+            f"{context} translated sender")
+        assert reply == f"You whisper to {target_name}: translated hello", reply
+
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if any(pid == CANONICAL_SYSTEM_CHAT and
+                   chat_text(body) == f"{name} whispers to you: translated hello"
+                   for pid, body in captured):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"{context}: canonical target did not receive the message")
+
+        command = f"msg {name} canonical hello"
+        target.send(craft_test.SB_CHAT_COMMAND,
+                    craft_test.varint(len(command)) + command.encode())
+        packets = craft_test.drain(target, 1.5)
+        assert any(pid == CANONICAL_SYSTEM_CHAT and
+                   chat_text(body) == f"You whisper to {name}: canonical hello"
+                   for pid, body in packets), f"{context}: canonical sender feedback missing"
+
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_SYSTEM_CHAT and \
+                    chat_text(body) == f"{target_name} whispers to you: canonical hello":
+                break
+            if pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{context}: translated target disconnected: {reason}")
+        else:
+            raise AssertionError(f"{context}: translated target did not receive the message")
+        print(f"{context}: /msg both directions")
+    finally:
+        target.close()
 
 
 def place_and_sync(sock, threshold, x, y, z, face, sequence):
@@ -2348,7 +2401,7 @@ def run_client(port: int, protocol: int, case: dict):
         for command, expected in [
                 ("weather clear", "Set the weather to clear"),
                 ("gamemode creative",
-                 "Only /time and /weather are available on a translated connection yet.")]:
+                 "That command is not available on a translated connection yet.")]:
             command_reply = send_translated_command(
                 sock, threshold, command,
                 f"{protocol}/{case['pack']} command {command!r}")
@@ -2375,6 +2428,7 @@ def run_client(port: int, protocol: int, case: dict):
         try:
             run_menu_checks(port, sock, threshold, protocol, name, case)
             run_player_tracking_checks(port, sock, threshold, protocol, name, case, entity_id)
+            run_direct_message_checks(port, sock, threshold, protocol, name, case)
             print(f"{protocol}/{case['pack']}: {registries} registries, {tags} tag bytes, "
                   f"{len(chunks)} chunks, Join {join_bytes}B, inventory/place/break/pickup, "
                   f"menus, chat {text!r}")

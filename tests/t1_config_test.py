@@ -611,7 +611,7 @@ def main() -> None:
         for command, expected in [
                 ("weather clear 100", "Set the weather to clear"),
                 ("gamemode creative",
-                 "Only /time and /weather are available on a translated connection yet.")]:
+                 "That command is not available on a translated connection yet.")]:
             send(sock, threshold, PLAY_CHAT_COMMAND,
                  varint(len(command)) + command.encode() + suffix)
             text = read_command_reply(f"command {command!r}")

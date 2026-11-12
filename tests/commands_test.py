@@ -920,6 +920,42 @@ def main():
             f"/seed reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         print("  OK /seed is advertised and reports the void world honestly")
 
+        print("-> /help")
+        txn, start, length, values = suggest("he", 126)
+        assert (txn, start, length) == (126, 0, 2), (txn, start, length)
+        assert values == ["help"], values
+        send_chat("/help")
+        a_pkts, _ = pump(1.0)
+        lines = said(a_pkts, "Commands:")
+        assert lines, f"/help reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        advertised = lines[-1]
+        assert all(command in advertised for command in ("help", "msg", "seed", "gamemode")), \
+            advertised
+        print("  OK /help lists the advertised root commands")
+
+        print("-> /msg CmdViewer,CmdTester multi hello")
+        txn, start, length, values = suggest("ms", 127)
+        assert (txn, start, length) == (127, 0, 2), (txn, start, length)
+        assert values == ["msg"], values
+        send_chat("/msg CmdViewer,CmdTester multi hello")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(a_pkts, "You whisper to CmdViewer, CmdTester: multi hello"), \
+            f"sender whisper missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert said(b_pkts, "CmdTester whispers to you: multi hello"), \
+            f"target whisper missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert said(a_pkts, "CmdTester whispers to you: multi hello"), \
+            f"self-target half missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /msg delivers to a comma-separated target list")
+
+        print("-> /msg CmdViewer,Nobody (one unknown target delivers nothing)")
+        send_chat("/msg CmdViewer,Nobody blocked hello")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(a_pkts, "Player 'Nobody' not found"), \
+            f"unknown-target reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert not said(b_pkts, "whispers to you"), \
+            f"partial delivery reached the target: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        print("  OK an unknown name prevents partial delivery")
+
         print("-> /msg CmdViewer private hello")
         txn, start, length, values = suggest("ms", 124)
         assert (txn, start, length) == (124, 0, 2), (txn, start, length)
