@@ -794,10 +794,29 @@ struct PointClimateGraph {
 thread_local PointClimateGraph tls_point_climate_graph;
 thread_local uint64_t tls_point_climate_graph_builds = 0;
 
+// `WgClimateSampler` is the same marker-transparent point sampler, but its
+// table pointer decides the dimension, so the generator alone is not enough to
+// key it. Keep one per thread and rebuild only when the owner, seed, or table
+// changes. A `WgOverworldGenerator` is itself copyable and const; the cache is
+// thread-local, so generation workers never share one sampler.
+struct PointBiomeSampler {
+  const WgOverworldGenerator* owner = nullptr;
+  int64_t seed = 0;
+  const WgDensityTable* table = nullptr;
+  std::unique_ptr<WgClimateSampler> sampler;
+};
+
+thread_local PointBiomeSampler tls_point_biome_sampler;
+thread_local uint64_t tls_point_biome_sampler_builds = 0;
+
 } // namespace
 
 uint64_t point_climate_graph_builds() {
   return tls_point_climate_graph_builds;
+}
+
+uint64_t biome_point_sampler_builds() {
+  return tls_point_biome_sampler_builds;
 }
 
 WgClimateTarget WgOverworldGenerator::climate_target_at_quart(int32_t quart_x, int32_t quart_y,
@@ -833,9 +852,18 @@ const char* WgOverworldGenerator::biome_at_quart(int32_t quart_x, int32_t quart_
                                                  int32_t quart_z) const {
   // The point query uses the same dimension-aware source as the chunk fill;
   // asking `wg_select_biome` here would report an overworld biome in the Nether
-  // and End (the spawn search and mob checks read this answer).
-  WgClimateSampler sampler(state_, *table_);
-  return sampler.biome_at_quart(quart_x, quart_y, quart_z);
+  // and End (the spawn search and mob checks read this answer). The sampler is
+  // stateless and can answer every quart, so reuse one instead of rebuilding
+  // its density graph for every point.
+  PointBiomeSampler& cached = tls_point_biome_sampler;
+  if (cached.owner != this || cached.seed != seed_ || cached.table != table_) {
+    cached.owner = this;
+    cached.seed = seed_;
+    cached.table = table_;
+    cached.sampler = std::make_unique<WgClimateSampler>(state_, *table_);
+    ++tls_point_biome_sampler_builds;
+  }
+  return cached.sampler->biome_at_quart(quart_x, quart_y, quart_z);
 }
 
 namespace {

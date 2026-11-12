@@ -1378,6 +1378,16 @@ void test_structure_biomes_and_rings() {
   // y = 0), and a non-ring chunk is not.
   WgStructurePlacementState state(generator);
   CHECK_EQ(state.seed(), 42);
+  // The ring source's first circle is far outside the spawn square, so a
+  // near-origin query takes the conservative shortcut and still answers empty.
+  CHECK(state.ring_positions_in_range(ring_index, 0, 0, 8).empty());
+  // A query on a real ring returns that member, and the full cached list is
+  // unchanged after the range path has run.
+  const std::vector<WgStructureChunk> near_first =
+      state.ring_positions_in_range(ring_index, rings42[0].x, rings42[0].z, 0);
+  CHECK_EQ(near_first.size(), 1);
+  CHECK_EQ(near_first[0].x, rings42[0].x);
+  CHECK_EQ(near_first[0].z, rings42[0].z);
   const std::vector<WgStructureChunk>& cached = state.ring_positions(ring_index);
   CHECK_EQ(cached.size(), rings42.size());
   CHECK(digest_of(cached) == digest_of(rings42));

@@ -11640,7 +11640,8 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
   // eight-chunk window the other families use.
   if (const WgStructureSet* set = wg_structure_set_by_name("minecraft:strongholds")) {
     constexpr int32_t kStrongholdChunkReach = 8;
-    const auto& rings = generator.structure_placement_state().ring_positions(set->placement);
+    const auto rings = generator.structure_placement_state().ring_positions_in_range(
+        set->placement, chunk.x, chunk.z, kStrongholdChunkReach);
     std::vector<WgStructureChunk> seen;
     for (const WgStructureChunk& source : rings) {
       if (source.x < chunk.x - kStrongholdChunkReach ||

@@ -513,6 +513,83 @@ void apply_end_structures(const WgOverworldGenerator& generator, Chunk& chunk) {
   }
 }
 
+// `StructurePiece.placeBlock` marks every `SHAPE_CHECK_BLOCKS` cell — the nether
+// brick fence is the first entry in that set — for `markPosForPostProcessing`,
+// and the queued positions are shape-updated after the chunk is generated. A
+// fence therefore gains a connection to a fence a later piece placed beside it.
+// The structure writer here writes the authored state and has no update pass, so
+// it keeps only the connections its own piece knew about. Recompute the
+// fence-to-fence links from the decorated 3x3 region. The pass is additive: an
+// authored `true` is kept, and only a missing neighbour link is added, which is
+// the direction the reference differs in.
+uint32_t update_fence_connections(Chunk& chunk, Chunk* const* region) {
+  const int base_x = chunk.x * 16;
+  const int base_z = chunk.z * 16;
+  const int min_y = chunk.min_section_y * 16;
+  const int height = static_cast<int>(chunk.sections.size()) * 16;
+  const auto floor_div16 = [](int value) {
+    return value >= 0 ? value / 16 : -((-value + 15) / 16);
+  };
+  const auto at = [&](int world_x, int y, int world_z) {
+    const int dx = floor_div16(world_x) - chunk.x;
+    const int dz = floor_div16(world_z) - chunk.z;
+    if (dx < -1 || dx > 1 || dz < -1 || dz > 1)
+      return BlockStateKey{"minecraft:air", ""};
+    const Chunk& column = *region[(dz + 1) * 3 + (dx + 1)];
+    return column.block_state_at(world_x - column.x * 16, y, world_z - column.z * 16);
+  };
+  // `FenceBlock.connectsTo`: a same-type fence or a solid face. The probe of
+  // the remaining border links found terrain on every missing side — netherrack
+  // and its two ores — so the full-cube terrain counts as solid alongside the
+  // fortress's own bricks. Stair faces are not full cubes and changed no cell.
+  const auto connects = [&](int world_x, int y, int world_z) {
+    const BlockStateKey neighbour = at(world_x, y, world_z);
+    return neighbour.name == "minecraft:nether_brick_fence" ||
+           neighbour.name == "minecraft:nether_bricks" ||
+           neighbour.name == "minecraft:netherrack" ||
+           neighbour.name == "minecraft:nether_gold_ore" ||
+           neighbour.name == "minecraft:nether_quartz_ore";
+  };
+  uint32_t changed = 0;
+  for (int y = min_y; y < min_y + height; ++y) {
+    for (int z = 0; z < 16; ++z) {
+      for (int x = 0; x < 16; ++x) {
+        const BlockStateKey state = chunk.block_state_at(x, y, z);
+        if (state.name != "minecraft:nether_brick_fence")
+          continue;
+        const bool had_north = state.properties.find("north=true") != std::string::npos;
+        const bool had_south = state.properties.find("south=true") != std::string::npos;
+        const bool had_east = state.properties.find("east=true") != std::string::npos;
+        const bool had_west = state.properties.find("west=true") != std::string::npos;
+        const int world_x = base_x + x;
+        const int world_z = base_z + z;
+        const bool north = had_north || connects(world_x, y, world_z - 1);
+        const bool south = had_south || connects(world_x, y, world_z + 1);
+        const bool east = had_east || connects(world_x + 1, y, world_z);
+        const bool west = had_west || connects(world_x - 1, y, world_z);
+        if (north == had_north && south == had_south && east == had_east && west == had_west)
+          continue;
+        const bool waterlogged = state.properties.find("waterlogged=true") != std::string::npos;
+        std::string properties = "east=";
+        properties += east ? "true" : "false";
+        properties += ",north=";
+        properties += north ? "true" : "false";
+        properties += ",south=";
+        properties += south ? "true" : "false";
+        properties += ",waterlogged=";
+        properties += waterlogged ? "true" : "false";
+        properties += ",west=";
+        properties += west ? "true" : "false";
+        if (chunk.set_block_state(x, y, z,
+                                  BlockStateKey{"minecraft:nether_brick_fence",
+                                                std::move(properties)}))
+          ++changed;
+      }
+    }
+  }
+  return changed;
+}
+
 } // namespace
 
 void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
@@ -581,6 +658,10 @@ void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& genera
     if (i != 4)
       decorate_source(i);
   }
+
+  // Vanilla applies the queued shape checks after generation; do the same for
+  // the fence states the structure writer left in the centre column.
+  update_fence_connections(region[4], region_chunks);
 
   settle_generated_leaf_distances(region[4]);
   region[4].rebuild_after_bulk_write();

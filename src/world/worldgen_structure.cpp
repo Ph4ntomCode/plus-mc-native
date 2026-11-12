@@ -80,6 +80,25 @@ bool contains_chunk(const std::vector<WgStructureChunk>& list, int32_t x, int32_
   return false;
 }
 
+// A conservative lower bound for a concentric-ring position, in chunks. The
+// first ring's radius is `4 * distance` with at most `1.25 * distance` inward
+// jitter; the horizontal biome search covers at most 112 blocks (seven chunks)
+// and rounding can lose one more. A query whose furthest reach is still below
+// this bound cannot contain a ring chunk, so the expensive ring list does not
+// need to be built.
+bool ring_search_can_reach(const WgStructurePlacement& placement, int32_t chunk_x,
+                           int32_t chunk_z, int32_t reach) {
+  if (placement.count == 0 ||
+      std::strcmp(placement.type, "minecraft:concentric_rings") != 0)
+    return false;
+  const double min_radius = 2.75 * static_cast<double>(placement.distance) - 9.0;
+  if (min_radius <= 0.0)
+    return true;
+  const double distance = std::sqrt(static_cast<double>(chunk_x) * chunk_x +
+                                    static_cast<double>(chunk_z) * chunk_z);
+  return distance + static_cast<double>(reach) >= min_radius;
+}
+
 // `BiomeSource.findBiomeHorizontal(originX, originY, originZ, searchRadius,
 // skipSteps=1, allowed, random, findClosest=false, sampler)`. With
 // `findClosest=false` the radius loop starts at the outer radius and therefore
@@ -362,6 +381,25 @@ std::vector<WgStructureChunk> wg_structure_ring_positions(int64_t seed,
   return positions;
 }
 
+std::vector<WgStructureChunk> WgStructurePlacementState::ring_positions_in_range(
+    uint32_t placement_index, int32_t chunk_x, int32_t chunk_z, int32_t reach) const {
+  if (placement_index >= rings_.size())
+    return {};
+  const WgStructurePlacement& placement = kWgStructurePlacements[placement_index];
+  if (!ring_search_can_reach(placement, chunk_x, chunk_z, reach))
+    return {};
+
+  const std::vector<WgStructureChunk>& rings = ring_positions(placement_index);
+  std::vector<WgStructureChunk> nearby;
+  nearby.reserve(rings.size());
+  for (const WgStructureChunk& ring : rings) {
+    if (ring.x >= chunk_x - reach && ring.x <= chunk_x + reach &&
+        ring.z >= chunk_z - reach && ring.z <= chunk_z + reach)
+      nearby.push_back(ring);
+  }
+  return nearby;
+}
+
 WgStructurePlacementState::WgStructurePlacementState(const WgOverworldGenerator& generator)
     : seed_(generator.seed()), sampler_(std::make_unique<WgClimateSampler>(generator.state())),
       rings_(sizeof(kWgStructurePlacements) / sizeof(kWgStructurePlacements[0])),
@@ -387,7 +425,7 @@ bool WgStructurePlacementState::is_structure_chunk_at(const WgStructureSet& set,
                                                       int32_t chunk_z) const {
   return is_structure_chunk_with_rings(
       seed_, set, chunk_x, chunk_z, [this](uint32_t placement_index, int32_t x, int32_t z) {
-        return contains_chunk(ring_positions(placement_index), x, z);
+        return contains_chunk(ring_positions_in_range(placement_index, x, z, 0), x, z);
       });
 }
 
@@ -401,8 +439,9 @@ bool WgStructurePlacementState::has_structure_chunk_in_range(const char* set_nam
                                                              int32_t distance) const {
   return has_chunk_in_range_with_rings(seed_, set_name, chunk_x, chunk_z, distance,
                                        [this](uint32_t placement_index, int32_t x, int32_t z) {
-                                         return contains_chunk(ring_positions(placement_index), x,
-                                                               z);
+                                         return contains_chunk(
+                                             ring_positions_in_range(placement_index, x, z, 0), x,
+                                             z);
                                        });
 }
 

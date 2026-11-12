@@ -359,4 +359,10 @@ private:
 // one for every call. `tests/worldgen_test.cpp` pins the first number.
 uint64_t point_climate_graph_builds();
 
+// How many point biome samplers this thread has built. `biome_at_quart` reuses
+// one per generator/table, so a run of calls builds at most one; a per-call
+// sampler regression builds one for every call. `tests/worldgen_test.cpp` pins
+// the first number.
+uint64_t biome_point_sampler_builds();
+
 } // namespace mc::world

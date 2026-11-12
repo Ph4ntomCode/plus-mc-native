@@ -163,6 +163,16 @@ public:
   // The ring list for one `kWgStructurePlacements` row, generated on first use.
   const std::vector<WgStructureChunk>& ring_positions(uint32_t placement_index) const;
 
+  // The cached ring positions within `reach` chunks of (chunk_x, chunk_z).
+  // A concentric-ring row's first ring cannot be closer than
+  // `4 * distance - 1.25 * distance` chunks, and its biome search can move a
+  // point by at most seven chunks; a query whose reachable square is wholly
+  // inside that annulus therefore returns empty without generating the
+  // 416k-sample ring list. The caller still gets exactly the same members when
+  // the query is anywhere near a possible ring.
+  std::vector<WgStructureChunk> ring_positions_in_range(uint32_t placement_index, int32_t chunk_x,
+                                                        int32_t chunk_z, int32_t reach) const;
+
 private:
   bool is_structure_chunk_at(const WgStructureSet& set, int32_t chunk_x, int32_t chunk_z) const;
 

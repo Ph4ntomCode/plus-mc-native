@@ -735,6 +735,7 @@ void test_biome_chunks() {
                                   {"biomes_seed42_c-1_-1.tsv", -1, -1}};
   WgOverworldGenerator generator(42);
   const uint64_t point_graphs_before = point_climate_graph_builds();
+  const uint64_t biome_samplers_before = biome_point_sampler_builds();
   for (const BiomeChunkCase& test_case : cases) {
     // The bulk path first (the array `fill_generated_chunk` copies from): one
     // bare graph answers the whole chunk in the chunk model's cell order.
@@ -784,6 +785,9 @@ void test_biome_chunks() {
   // the per-query arm would build 3,072. A regression to a graph per call is
   // what this pins (values are pinned cell for cell above).
   CHECK(point_climate_graph_builds() - point_graphs_before <= 1);
+  // The single-cell wrapper reuses its sampler too; rebuilding it per call
+  // would allocate a density graph 3,072 times in this loop.
+  CHECK(biome_point_sampler_builds() - biome_samplers_before <= 1);
 }
 
 // ---------------------------------------------------------------------------
