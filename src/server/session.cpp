@@ -11989,6 +11989,13 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
                             mc::world::BlockStateKey{"minecraft:air", ""});
       broadcast_block_update(bx, by, bz, air_state_id());
       redstone_after_world_write(st.settings->world, bx, by, bz);
+      // The prime does not schedule the vacated cell's fluid neighbours. Vanilla
+      // returns air here and lets the water above discover the opening on its own
+      // clock, and doing it eagerly floods the cell before the air update the
+      // sender is owed has been read: the water re-broadcasts the cell as
+      // water[level=8] milliseconds later, so a client that tracks the cell's
+      // last state sees water where the prime put air. The blast's own fan-out
+      // still reschedules everything the explosion touches.
       use_flint_and_steel();
       log::info(st.name, " primed TNT at (", bx, ", ", by, ", ", bz, ")");
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -12004,6 +12011,10 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
                               local_coord(bz), lit);
         broadcast_block_update(bx, by, bz, *id);
         redstone_after_world_write(st.settings->world, bx, by, bz);
+        // Lighting is a flag-3 write in vanilla even though LIT does not
+        // change the block's shape; keep the same neighbour fan-out as the
+        // other writes so a fluid beside a waterlogged lit block reschedules.
+        notify_block_neighbours(st.settings->world, bx, by, bz, lit);
 
         use_flint_and_steel();
       }
@@ -12018,6 +12029,10 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
                               local_coord(pz), state);
         broadcast_block_update(px, py, pz, *id);
         redstone_after_world_write(st.settings->world, px, py, pz);
+        // A fire placed through flint and steel is a flag-3 write too: the
+        // fluid beside it gets its scheduled tick before the fire's clock
+        // starts, which is what lets water flow in and douse it.
+        notify_block_neighbours(st.settings->world, px, py, pz, state);
         // `FireBlock.onPlace`: the fire starts its own clock, 30 + nextInt(10)
         // ticks out. Soul fire never schedules itself, so it is left inert.
         if (state.name == mc::world::kFireBlock)
