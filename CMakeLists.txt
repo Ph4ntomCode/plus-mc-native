@@ -1538,6 +1538,19 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/t1_config_test.py
                   $<TARGET_FILE:plusmc>)
+        # The translated break path runs the same post-write neighbour hooks as
+        # the canonical path: a sealed source beside the wall must flow once a
+        # 1.21.11 client removes that wall.
+        add_test(NAME t1-neighbour-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t1_neighbour_test.py
+                  $<TARGET_FILE:plusmc>)
+        # The translated placement path: placing stone into a flowing channel's
+        # source must run the same fan-out and retract the stream.
+        add_test(NAME t1-place-neighbour-wire
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t1_place_neighbour_test.py
+                  $<TARGET_FILE:plusmc>)
       endif()
       # T0 26.1/26.2: their own login/config assets and 775/776 play entry.
       if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.1/clientconfig/tags.bin"
@@ -1548,6 +1561,25 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_config_test.py
                   $<TARGET_FILE:plusmc>)
+        # The same translated break fan-out on both T0 protocol versions.
+        add_test(NAME t0-neighbour-wire-775
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_neighbour_test.py
+                  $<TARGET_FILE:plusmc> 775)
+        add_test(NAME t0-neighbour-wire-776
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_neighbour_test.py
+                  $<TARGET_FILE:plusmc> 776)
+        # The translated placement path on both T0 protocol versions: placing
+        # stone into a flowing channel's source must retract the stream.
+        add_test(NAME t0-place-neighbour-wire-775
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_place_neighbour_test.py
+                  $<TARGET_FILE:plusmc> 775)
+        add_test(NAME t0-place-neighbour-wire-776
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/t0_place_neighbour_test.py
+                  $<TARGET_FILE:plusmc> 776)
       endif()
       # Opt-in real vanilla-client check for T0. It skips (77) unless a
       # 26.1/26.2 jar is supplied explicitly; a supplied jar that cannot reach

@@ -9094,6 +9094,11 @@ void tick_block_ticks(int64_t delta_ticks, const std::shared_ptr<mc::world::Worl
 // `FlowingFluid.tick`, drained beside LevelTicks. Fluid writes use the same
 // broadcast path as placement and fire, and the queue is bounded by one entry
 // per fluid position so a source cannot fan out duplicate work.
+// The translated peers receive block changes through their own protocol table;
+// fluid ticks are world writes too, so they owe those clients the same update
+// the direct placement and dig paths already send.
+void broadcast_legacy_block_state(int x, int y, int z, const mc::world::BlockStateKey& state);
+
 // The fluid level one dispatch mutates, built from the world the same way for
 // both arms (and therefore once per region in the parallel one, so two regions
 // never share the rebound `schedule_tick`).
@@ -9118,6 +9123,7 @@ mc::world::FluidLevel fluid_level_for(const std::shared_ptr<mc::world::WorldInte
     world->set_block_state(cx, cz, lx, y, lz, state);
     if (auto id = mc::world::full_block_states().lookup(state))
       broadcast_block_update(x, y, z, *id);
+    broadcast_legacy_block_state(x, y, z, state);
     redstone_after_world_write(world, x, y, z);
   };
   level.schedule_tick = [](int x, int y, int z, int delay) {
@@ -20724,6 +20730,11 @@ struct LegacyPeer {
   int threshold = -1;
   std::string name;
   int protocol = 0;
+  // The translated chunk window this peer currently tracks. It is updated
+  // after a new batch lands, so a block update cannot be sent for a chunk the
+  // client has not received yet.
+  int view_distance = 0;
+  int view_cx = 0, view_cz = 0;
   // A T0 peer is also an in-world player entity to the other T0 peers. The
   // connection deliberately has no canonical Player, so these fields are the
   // translated tracker's own state: the uuid is the login identity, and the
@@ -21612,10 +21623,17 @@ void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
   }
 }
 
+bool legacy_peer_views_chunk(const LegacyPeer& peer, int cx, int cz) {
+  return std::abs(peer.view_cx - cx) <= peer.view_distance &&
+         std::abs(peer.view_cz - cz) <= peer.view_distance;
+}
+
 void broadcast_legacy_block_state(int x, int y, int z, const mc::world::BlockStateKey& state) {
+  const int cx = tick_chunk_of(x);
+  const int cz = tick_chunk_of(z);
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
-    if (!supports_translated_login(peer.protocol))
+    if (!supports_translated_login(peer.protocol) || !legacy_peer_views_chunk(peer, cx, cz))
       continue;
     const mc::world::BlockStateTable& blocks = translated_block_states(peer.protocol);
     int32_t target = 0;
@@ -22636,6 +22654,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     invalidate_chunk_body(cx, cz);
     broadcast_block_update(px, py, pz, placement.id);
     broadcast_legacy_block_state(px, py, pz, placement.key);
+    // The canonical placement path runs the neighbour and redstone hooks after
+    // the write; translated placement has to do the same or a placed block is
+    // inert until some unrelated edit reaches it.
+    redstone_after_world_write(settings.world, px, py, pz);
+    notify_block_neighbours(settings.world, px, py, pz, placement.key);
     ack(sequence);
     if (settings.gamemode != 1) {
       mc::world::ItemStack after = held;
@@ -22666,6 +22689,11 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     invalidate_chunk_body(cx, cz);
     broadcast_block_update(bx, by, bz, air_state_id());
     broadcast_legacy_block_state(bx, by, bz, {"minecraft:air", ""});
+    // Same post-write hooks as the canonical break path: neighbour updates let
+    // leaves settle and fluids flow into the new opening, and the redstone hook
+    // lets a wire or component beside the broken block react.
+    redstone_after_world_write(settings.world, bx, by, bz);
+    notify_block_neighbours(settings.world, bx, by, bz, {"minecraft:air", ""});
     if (legacy_state.block_menu() &&
         ((legacy_state.open.container &&
           legacy_state.open.container->part_index(mc::world::BlockPosKey{bx, by, bz}) >= 0) ||
@@ -22884,6 +22912,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     self.yaw = position_yaw;
     self.pitch = position_pitch;
     self.on_ground = position_ground;
+    self.view_distance = view_distance;
+    self.view_cx = spawn_cx;
+    self.view_cz = spawn_cz;
     capture_legacy_player_state(legacy_state, self);
 
     // Lock order is g_players -> g_legacy_peers everywhere a canonical event
@@ -23212,6 +23243,18 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           break;
         chunk_cx = cx;
         chunk_cz = cz;
+        {
+          // Keep the broadcast audience on the same window the client just
+          // received, rather than its position at the instant of a later edit.
+          std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+          for (LegacyPeer& peer : g_legacy_peers) {
+            if (peer.io == &io) {
+              peer.view_cx = cx;
+              peer.view_cz = cz;
+              break;
+            }
+          }
+        }
         log::debug("translated play: streamed chunk window around ", cx, ",", cz);
       }
     } else if (pkt_name == "move_player_rot") {
