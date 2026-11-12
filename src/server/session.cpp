@@ -364,6 +364,10 @@ struct Player {
 std::mutex g_players_mutex;
 std::vector<Player> g_players;
 
+// Every player in play, canonical and translated. Defined with the translated
+// registry below; `/list` needs it before that point in the file.
+std::vector<std::string> online_player_names();
+
 // Defined with the translated peer registry below. Each caller holds
 // g_players_mutex; the helpers take g_legacy_peers_mutex, which fixes the
 // registry lock order (canonical players before translated peers).
@@ -13683,6 +13687,32 @@ CommandTree build_command_tree() {
     tree.argument(target_location, "rotation", CommandParser::kRotation, {}, true);
   }
 
+  // /tpa <target>, plus the target's /tpaccept and /tpdeny replies. The
+  // request is held server-side for 60 seconds; accepting moves the requester
+  // through the same queued teleport path as /tp.
+  {
+    const uint32_t command = lit(root, "tpa");
+    entity(command, "target", true, true);
+    const uint32_t accept = lit(root, "tpaccept", true);
+    entity(accept, "requester", true, true, true);
+    const uint32_t deny = lit(root, "tpdeny", true);
+    entity(deny, "requester", true, true, true);
+  }
+
+  // /tags [<registry> [<tag>]]: the built-in tag inspection command. Each
+  // registry is its own literal branch, so the tag argument can advertise the
+  // exact `resource-or-tag-key` parser and registry a client needs for `#tag`
+  // completion. Both parent forms are executable so the command can list the
+  // registries and the tags in one before the caller knows a tag name.
+  {
+    const uint32_t command = lit(root, "tags", true);
+    for (const mc::world::GeneratedTagRegistry& registry : mc::world::kTagMemberRegistries) {
+      const uint32_t kind = lit(command, registry.command_name, true);
+      tree.argument(kind, "tag", CommandParser::kResourceOrTagKey,
+                    resource_properties(registry.registry), true);
+    }
+  }
+
   // /give <player> <item> [count]. ItemArgument accepts the component form the
   // dispatcher's item parser knows (for example potion[potion_contents=...]).
   {
@@ -13735,6 +13765,10 @@ CommandTree build_command_tree() {
     const uint32_t command = lit(root, "kill", true);
     entity(command, "target", false, true, true);
   }
+
+  // /list: every player in play. Vanilla's optional `uuids` form is not
+  // implemented, so the tree advertises only the bare listing.
+  lit(root, "list", true);
 
   // /damage <target> <amount> [type].
   {
@@ -19070,6 +19104,76 @@ struct PendingCommandReply {
 std::mutex g_command_reply_mutex;
 std::vector<PendingCommandReply> g_pending_command_replies;
 
+// /tpa's pending request. One request per target; a newer request replaces the
+// older one, and both sides expire it after 60 seconds. The map's key is the
+// lower-cased target name so the command is case-insensitive like every other
+// player lookup.
+struct PendingTeleportRequest {
+  std::string requester;
+  std::string target;
+  std::chrono::steady_clock::time_point expires;
+};
+std::mutex g_tpa_mutex;
+std::unordered_map<std::string, PendingTeleportRequest> g_tpa_requests;
+
+// The production timeout is 60 seconds. The test hook lets a live suite shrink
+// it instead of sleeping for a minute; malformed or out-of-range values keep
+// the default.
+std::chrono::milliseconds tpa_request_ttl() {
+  static const std::chrono::milliseconds ttl = [] {
+    const char* text = std::getenv("PLUSMC_TPA_TIMEOUT_MS");
+    if (text == nullptr || *text == '\0')
+      return std::chrono::milliseconds(60000);
+    errno = 0;
+    char* end = nullptr;
+    const long long value = std::strtoll(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0' || value <= 0 || value > 3600000)
+      return std::chrono::milliseconds(60000);
+    return std::chrono::milliseconds(value);
+  }();
+  return ttl;
+}
+
+std::string lower_name(std::string_view name) {
+  std::string out(name);
+  for (char& c : out)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+void prune_tpa_requests_locked(std::chrono::steady_clock::time_point now) {
+  for (auto it = g_tpa_requests.begin(); it != g_tpa_requests.end();) {
+    if (now >= it->second.expires)
+      it = g_tpa_requests.erase(it);
+    else
+      ++it;
+  }
+}
+
+void remember_tpa_request(const std::string& requester, const std::string& target) {
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_tpa_mutex);
+  prune_tpa_requests_locked(now);
+  g_tpa_requests[lower_name(target)] =
+      PendingTeleportRequest{requester, target, now + tpa_request_ttl()};
+}
+
+std::optional<PendingTeleportRequest> take_tpa_request(const std::string& target,
+                                                       const std::string& requester) {
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(g_tpa_mutex);
+  prune_tpa_requests_locked(now);
+  const auto found = g_tpa_requests.find(lower_name(target));
+  if (found == g_tpa_requests.end())
+    return std::nullopt;
+  if (!requester.empty() &&
+      !mc::server::cmd::name_equals_ci(found->second.requester, requester))
+    return std::nullopt;
+  const PendingTeleportRequest request = found->second;
+  g_tpa_requests.erase(found);
+  return request;
+}
+
 // A connected player's own entity id, or -1. `g_players` is the registry the
 // login path writes under `g_players_mutex`, and the id is what a queued action
 // addresses (a name can be released and rejoined inside the queue's window).
@@ -19634,6 +19738,169 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, "Teleported to " + std::to_string(*px) + " " + std::to_string(*py) + " " +
                           std::to_string(*pz));
     log::info(st.name, " tp -> ", *px, " ", *py, " ", *pz);
+    return true;
+  }
+  if (cmd == "tpa") {
+    if (toks.size() != 2) {
+      send_feedback(st, "Usage: /tpa <player>");
+      return true;
+    }
+    const std::string target = toks[1];
+    if (mc::server::cmd::name_equals_ci(target, st.name)) {
+      send_feedback(st, "You cannot teleport to yourself");
+      return true;
+    }
+    if (!other_player_connected(target)) {
+      send_feedback(st, "Player '" + target + "' not found");
+      return true;
+    }
+    remember_tpa_request(st.name, target);
+    send_feedback(st, "Teleport request sent to " + target + ".");
+    mc::server::plugin_player_message(
+        target, st.name +
+                    " has requested to teleport to you. Use /tpaccept or /tpdeny within 60 "
+                    "seconds.");
+    log::info(st.name, " tpa -> ", target);
+    return true;
+  }
+  if (cmd == "tpaccept") {
+    if (toks.size() > 2) {
+      send_feedback(st, "Usage: /tpaccept [player]");
+      return true;
+    }
+    const std::string requester = toks.size() == 2 ? toks[1] : std::string();
+    const auto request = take_tpa_request(st.name, requester);
+    if (!request) {
+      send_feedback(st, requester.empty()
+                            ? "No pending teleport request"
+                            : "No pending teleport request from " + requester);
+      return true;
+    }
+    if (!other_player_connected(request->requester)) {
+      send_feedback(st, "Player '" + request->requester + "' is no longer online");
+      return true;
+    }
+    double ax = 0, ay = 0, az = 0;
+    float ayaw = 0, apitch = 0;
+    if (!player_stance_by_name(st.name, &ax, &ay, &az, &ayaw, &apitch)) {
+      send_feedback(st, "Unable to resolve your position");
+      return true;
+    }
+    PendingPlayerAction action;
+    action.kind = PlayerActionKind::kTeleport;
+    action.x = ax;
+    action.y = ay;
+    action.z = az;
+    action.yaw = ayaw;
+    action.pitch = apitch;
+    action.has_rotation = false;
+    action.destination_name = st.name;
+    action.sender_entity_id = current_entity_id(st);
+    if (!queue_player_action(request->requester, std::move(action))) {
+      send_feedback(st, "Player '" + request->requester + "' is no longer online");
+      return true;
+    }
+    send_feedback(st, "Accepted " + request->requester + "'s teleport request");
+    mc::server::plugin_player_message(request->requester,
+                                      "Teleport request accepted by " + st.name + ".");
+    log::info(st.name, " tpaccept ", request->requester);
+    return true;
+  }
+  if (cmd == "tpdeny") {
+    if (toks.size() > 2) {
+      send_feedback(st, "Usage: /tpdeny [player]");
+      return true;
+    }
+    const std::string requester = toks.size() == 2 ? toks[1] : std::string();
+    const auto request = take_tpa_request(st.name, requester);
+    if (!request) {
+      send_feedback(st, requester.empty()
+                            ? "No pending teleport request"
+                            : "No pending teleport request from " + requester);
+      return true;
+    }
+    send_feedback(st, "Denied " + request->requester + "'s teleport request");
+    mc::server::plugin_player_message(request->requester,
+                                      st.name + " denied your teleport request.");
+    log::info(st.name, " tpdeny ", request->requester);
+    return true;
+  }
+  if (cmd == "list") {
+    if (toks.size() != 1) {
+      send_feedback(st, "Usage: /list");
+      return true;
+    }
+    const std::vector<std::string> names = online_player_names();
+    std::string text = "There are " + std::to_string(names.size()) + " of a max of " +
+                       std::to_string(st.settings->max_players) + " players online:";
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      text += i == 0 ? " " : ", ";
+      text += names[i];
+    }
+    send_feedback(st, text);
+    return true;
+  }
+  if (cmd == "tags") {
+    if (toks.size() == 1) {
+      std::string text = "Tag registries:";
+      for (std::size_t i = 0; i < mc::world::kTagMemberRegistryCount; ++i) {
+        text += i == 0 ? " " : ", ";
+        text += mc::world::kTagMemberRegistries[i].command_name;
+      }
+      send_feedback(st, text);
+      return true;
+    }
+    const mc::world::GeneratedTagRegistry* registry = nullptr;
+    for (const mc::world::GeneratedTagRegistry& row : mc::world::kTagMemberRegistries)
+      if (toks[1] == row.command_name) {
+        registry = &row;
+        break;
+      }
+    if (registry == nullptr) {
+      send_feedback(st, "Unknown tag registry '" + toks[1] + "'. Use /tags to list registries");
+      return true;
+    }
+    if (toks.size() == 2) {
+      std::string text = std::string(registry->command_name) + " tags (" +
+                         std::to_string(registry->tag_count) + "):";
+      for (std::size_t i = 0; i < registry->tag_count; ++i) {
+        text += i == 0 ? " " : ", ";
+        text += "#";
+        text += registry->tags[i].name;
+      }
+      send_feedback(st, text);
+      return true;
+    }
+    if (toks.size() != 3) {
+      send_feedback(st, "Usage: /tags [<registry> [<tag>]]");
+      return true;
+    }
+    std::string name = toks[2];
+    if (!name.empty() && name.front() == '#')
+      name.erase(0, 1);
+    if (name.find(':') == std::string::npos)
+      name.insert(0, "minecraft:");
+    const mc::world::GeneratedTagMembers* tag = nullptr;
+    for (std::size_t i = 0; i < registry->tag_count; ++i)
+      if (name == registry->tags[i].name) {
+        tag = &registry->tags[i];
+        break;
+      }
+    if (tag == nullptr) {
+      send_feedback(st, "Tag '#" + name + "' not found in " + toks[1]);
+      return true;
+    }
+    if (tag->member_count == 0) {
+      send_feedback(st, "Tag '#" + name + "' has no members");
+      return true;
+    }
+    std::string text = "#" + name + " (" + std::to_string(tag->member_count) + " members):";
+    for (std::size_t i = 0; i < tag->member_count; ++i) {
+      text += i == 0 ? " " : ", ";
+      text += tag->members[i];
+    }
+    send_feedback(st, text);
+    log::info(st.name, " tags ", toks[1], " #", name, " -> ", tag->member_count);
     return true;
   }
   if (cmd == "give") {
@@ -21747,6 +22014,20 @@ void capture_legacy_player_state(const PlayState& st, LegacyPeer& peer) {
 }
 std::mutex g_legacy_peers_mutex;
 std::vector<LegacyPeer> g_legacy_peers;
+
+std::vector<std::string> online_player_names() {
+  // The registry lock order: canonical players before translated peers.
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+  std::vector<std::string> names;
+  names.reserve(g_players.size() + g_legacy_peers.size());
+  for (const Player& player : g_players)
+    names.push_back(player.name);
+  for (const LegacyPeer& peer : g_legacy_peers)
+    names.push_back(peer.name);
+  std::sort(names.begin(), names.end());
+  return names;
+}
 
 // Ground items created by a translated break. They are deliberately separate
 // from the canonical g_items list: their stack ids and entity metadata are

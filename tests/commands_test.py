@@ -6,7 +6,10 @@ One bot joins, then:
   /gamemode c -> client gets GameEvent + Abilities + PlayerInfoUpdate(gamemode)
   /give self minecraft:stone -> feedback SystemChat and enables block place
   /tp 10 80 10 -> client gets PlayerPosition (0x49) entity teleport
-Each is also exercised via the Play chat_command packet (0x07).
+  tab completion -> built-in root, gamemode, time, item, block, resource,
+                    tag, block-state property, coordinate and entity-selector
+                    suggestions
+Each command is also exercised via the Play chat_command packet (0x07).
 
 A second bot verifies that a SetTime broadcast reaches both players, and then
 takes the cross-session commands: /gamemode, /tp (both forms), /give, /xp,
@@ -226,6 +229,10 @@ def main():
     # and none of it is a survival-tick duration; pinning the clock keeps a
     # later edit from inheriting a wall-clock one.
     env["PLUSMC_SURVIVAL_CLOCK"]="packet"
+    # /tpa requests are real 60-second requests in production. A shorter test
+    # window keeps the expiry case from sleeping for a minute; the accept and
+    # deny steps below stay comfortably inside it.
+    env["PLUSMC_TPA_TIMEOUT_MS"]="3000"
     def wait_listening(proc, timeout=20):
         """The port from the server's own "listening on host:port" line."""
         deadline=time.time()+timeout
@@ -274,6 +281,9 @@ def main():
             payload = varint(len(cmd)) + cmd.encode()
             bot.send(0x09, payload)
 
+        def send_chat_as(client, cmd):
+            client.send(0x09, varint(len(cmd)) + cmd.encode())
+
         # Plain chat: the server must echo a SystemChat whose component is
         # valid network NBT — decoding it is what used to disconnect a real
         # client ("Failed to decode packet 'clientbound/minecraft:system_chat'").
@@ -287,6 +297,157 @@ def main():
         def send_chat_command(cmd_minus_slash):
             payload = varint(len(cmd_minus_slash)) + cmd_minus_slash.encode()
             bot.send(0x07, payload)
+
+        def suggest(command, transaction):
+            """Ask for a tab completion and decode the clientbound 0x0f reply."""
+            bot.send(0x0F, varint(transaction) + varint(len(command)) + command.encode())
+            packets = drain(bot, 1.0)
+            bodies = [body for pid, body in packets if pid == 0x0F]
+            assert len(bodies) == 1, (
+                f"expected one suggestion packet, got {[hex(pid) for pid, _ in packets]}"
+            )
+            body = bodies[0]
+            pos = 0
+            got_transaction, pos = rd_varint(body, pos)
+            start, pos = rd_varint(body, pos)
+            length, pos = rd_varint(body, pos)
+            count, pos = rd_varint(body, pos)
+            values = []
+            for _ in range(count):
+                value, pos = rd_string(body, pos)
+                assert pos < len(body), "suggestion body ended before its tooltip flag"
+                assert body[pos] == 0, "built-in suggestions carry no tooltip"
+                pos += 1
+                values.append(value)
+            assert pos == len(body), f"suggestion body has {len(body) - pos} trailing byte(s)"
+            return got_transaction, start, length, values
+
+        print("-> tab completion: root literals")
+        txn, start, length, values = suggest("/", 100)
+        assert (txn, start, length) == (100, 1, 0), (txn, start, length)
+        assert {"gamemode", "time", "weather"} <= set(values), values
+        print("  OK root literals after a leading slash")
+
+        print("-> tab completion: /gamemode cr")
+        txn, start, length, values = suggest("gamemode cr", 101)
+        assert (txn, start, length) == (101, 9, 2), (txn, start, length)
+        assert values == ["creative"], values
+        print("  OK gamemode argument values")
+
+        print("-> tab completion: /time set ")
+        txn, start, length, values = suggest("time set ", 102)
+        assert (txn, start, length) == (102, 9, 0), (txn, start, length)
+        assert values == ["day", "noon", "night", "midnight"], values
+        print("  OK time argument values")
+
+        print("-> tab completion: /gamemode creative ")
+        txn, start, length, values = suggest("gamemode creative ", 103)
+        assert (txn, start, length) == (103, 18, 0), (txn, start, length)
+        assert "CmdTester" in values, values
+        print("  OK online player names")
+
+        print("-> tab completion: entity selectors")
+        txn, start, length, values = suggest("give @", 104)
+        assert (txn, start, length) == (104, 5, 1), (txn, start, length)
+        assert {"@p", "@a", "@r", "@s"} <= set(values), values
+        assert "@e" not in values, "a player-only argument must not offer @e"
+        print("  OK player selectors on /give")
+
+        print("-> tab completion: coordinates")
+        txn, start, length, values = suggest("tp ", 105)
+        assert (txn, start, length) == (105, 3, 0), (txn, start, length)
+        assert "~" in values and "@p" in values, values
+        txn, start, length, values = suggest("tp ~ ", 106)
+        assert (txn, start, length) == (106, 5, 0), (txn, start, length)
+        assert values == ["~"], values
+        txn, start, length, values = suggest("tp CmdTester ", 107)
+        assert (txn, start, length) == (107, 13, 0), (txn, start, length)
+        assert "~" in values and "@p" in values, values
+        print("  OK coordinate and selector suggestions on /tp")
+
+        print("-> tab completion: item ids")
+        txn, start, length, values = suggest("give CmdTester minecraft:st", 108)
+        assert (txn, start, length) == (108, 15, 12), (txn, start, length)
+        assert "minecraft:stone" in values, values[:20]
+        print("  OK item ids")
+
+        print("-> tab completion: block ids")
+        txn, start, length, values = suggest("setblock ~ ~ ~ minecraft:st", 109)
+        assert (txn, start, length) == (109, 15, 12), (txn, start, length)
+        assert "minecraft:stone" in values, values[:20]
+        print("  OK block ids")
+
+        print("-> tab completion: block state properties")
+        txn, start, length, values = suggest("setblock ~ ~ ~ minecraft:oak_stairs[", 113)
+        assert (txn, start, length) == (113, 15, 21), (txn, start, length)
+        assert "minecraft:oak_stairs[facing=east]" in values, values[:20]
+        assert all(v.startswith("minecraft:oak_stairs[") and v.endswith("]") for v in values)
+        txn, start, length, values = suggest("setblock ~ ~ ~ minecraft:oak_stairs[facing=e", 114)
+        assert (txn, start, length) == (114, 15, 29), (txn, start, length)
+        assert values == ["minecraft:oak_stairs[facing=east]"], values
+        txn, start, length, values = suggest(
+            "setblock ~ ~ ~ minecraft:oak_stairs[facing=east,", 116)
+        assert (txn, start, length) == (116, 15, 33), (txn, start, length)
+        assert values, "a second property after a comma must still complete"
+        assert all(v.startswith("minecraft:oak_stairs[facing=east,") for v in values), values
+        assert "minecraft:oak_stairs[facing=east,half=bottom]" in values, values
+        assert not any(v.startswith("minecraft:oak_stairs[facing=east,facing=") for v in values)
+        txn, start, length, values = suggest(
+            "setblock ~ ~ ~ minecraft:oak_stairs[facing=east,half=b", 119)
+        assert (txn, start, length) == (119, 15, 39), (txn, start, length)
+        assert values == ["minecraft:oak_stairs[facing=east,half=bottom]"], values
+        print("  OK complete block properties, closing the bracket and preserving earlier ones")
+
+        print("-> /tags registry and tag listings")
+        send_chat("/tags")
+        pkts = drain(bot, 2.0)
+        assert any("blocks" in chat_text(b) and "items" in chat_text(b)
+                   for p, b in pkts if p == 0x7C), \
+            f"registry listing missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
+        send_chat("/tags blocks")
+        pkts = drain(bot, 2.0)
+        assert any("#minecraft:stairs" in chat_text(b) for p, b in pkts if p == 0x7C), \
+            f"tag listing missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
+        send_chat("/tags block")
+        pkts = drain(bot, 2.0)
+        assert any("Unknown tag registry 'block'" in chat_text(b) and
+                   "Use /tags to list registries" in chat_text(b)
+                   for p, b in pkts if p == 0x7C), \
+            f"unknown-registry guidance missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
+        print("  OK tag registry and tag listings")
+
+        print("-> tab completion: tag arguments")
+        txn, start, length, values = suggest("tags ", 117)
+        assert (txn, start, length) == (117, 5, 0), (txn, start, length)
+        assert {"blocks", "items", "entity_types"} <= set(values), values[:20]
+        txn, start, length, values = suggest("tags blocks ", 118)
+        assert (txn, start, length) == (118, 12, 0), (txn, start, length)
+        assert "#minecraft:stairs" in values, values[:20]
+        assert all(value.startswith("#") for value in values), values[:20]
+        txn, start, length, values = suggest("tags blocks #minecraft:st", 115)
+        assert (txn, start, length) == (115, 12, 13), (txn, start, length)
+        assert "#minecraft:stairs" in values, values[:20]
+        assert all(value.startswith("#") for value in values), values[:20]
+        print("  OK built-in tag registry and tag completion")
+
+        print("-> /tags blocks #minecraft:stairs")
+        send_chat("/tags blocks #minecraft:stairs")
+        pkts = drain(bot, 2.0)
+        assert any("minecraft:oak_stairs" in chat_text(b) for p, b in pkts if p == 0x7C), \
+            f"tag membership missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
+        print("  OK /tags resolves nested block-tag membership")
+
+        print("-> tab completion: resource ids")
+        txn, start, length, values = suggest("effect give CmdTester minecraft:sp", 110)
+        assert (txn, start, length) == (110, 22, 12), (txn, start, length)
+        assert "minecraft:speed" in values, values[:20]
+        txn, start, length, values = suggest("enchant CmdTester minecraft:sh", 111)
+        assert (txn, start, length) == (111, 18, 12), (txn, start, length)
+        assert "minecraft:sharpness" in values, values[:20]
+        txn, start, length, values = suggest("summon minecraft:zo", 112)
+        assert (txn, start, length) == (112, 7, 12), (txn, start, length)
+        assert "minecraft:zombie" in values, values[:20]
+        print("  OK effect, enchantment and entity-type resources")
 
         # /time set day (expects day->1000, broadcast SetTime, feedback chat)
         print("-> /time set day via chat")
@@ -619,6 +780,78 @@ def main():
         assert has_pid(b_pkts, 0x14), f"target's slot was not re-sent: {[hex(p) for p, _ in b_pkts]}"
         print("  OK /enchant <player> (enchantment component + slot resync at the target)")
 
+        print("-> /tpa CmdViewer, then CmdViewer /tpaccept CmdTester")
+        send_chat("/tp 30 70 30")
+        pump(1.0)
+        send_chat("/tpa CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(a_pkts, "Teleport request sent to CmdViewer"), \
+            f"request feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert said(b_pkts, "CmdTester has requested to teleport to you"), \
+            f"target notification missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        send_chat_as(bot2, "/tpaccept CmdTester")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(b_pkts, "Accepted CmdTester's teleport request"), \
+            f"accept feedback missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert said(a_pkts, "Teleport request accepted by CmdViewer"), \
+            f"requester notification missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        dests = positions(a_pkts)
+        assert any(abs(x - 20) < 1e-6 and abs(y - 70) < 1e-6 and abs(z - 20) < 1e-6
+                   for x, y, z in dests), f"requester not moved to the accepter: {dests}"
+        print("  OK /tpa + /tpaccept (requester teleported to the accepter)")
+
+        print("-> /tpa edge cases: self, unknown, and no pending request")
+        send_chat("/tpa CmdTester")
+        a_pkts, _ = pump(0.7)
+        assert said(a_pkts, "You cannot teleport to yourself"), \
+            f"self-request check missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        send_chat("/tpa Nobody")
+        a_pkts, _ = pump(0.7)
+        assert said(a_pkts, "Player 'Nobody' not found"), \
+            f"unknown-target check missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        send_chat_as(bot2, "/tpaccept Nobody")
+        a_pkts, b_pkts = pump(0.7)
+        assert said(b_pkts, "No pending teleport request from Nobody"), \
+            f"empty-accept check missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        print("  OK self, unknown, and empty-accept replies")
+
+        print("-> duplicate /tpa requests are replaced, not duplicated")
+        send_chat("/tpa CmdViewer")
+        a_pkts, b_pkts = pump(0.7)
+        assert said(b_pkts, "CmdTester has requested to teleport to you")
+        send_chat("/tpa CmdViewer")
+        a_pkts, b_pkts = pump(0.7)
+        assert said(b_pkts, "CmdTester has requested to teleport to you")
+        send_chat_as(bot2, "/tpaccept CmdTester")
+        a_pkts, b_pkts = pump(0.7)
+        assert said(b_pkts, "Accepted CmdTester's teleport request")
+        assert len(positions(a_pkts)) == 1, f"duplicate request moved the requester twice: {positions(a_pkts)}"
+        print("  OK duplicate request replaced by the newer one")
+
+        print("-> /tpa CmdViewer, then CmdViewer /tpdeny CmdTester")
+        send_chat("/tpa CmdViewer")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(b_pkts, "has requested to teleport to you")
+        send_chat_as(bot2, "/tpdeny CmdTester")
+        a_pkts, b_pkts = pump(1.5)
+        assert said(b_pkts, "Denied CmdTester's teleport request"), \
+            f"deny feedback missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert said(a_pkts, "CmdViewer denied your teleport request"), \
+            f"requester denial missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /tpa + /tpdeny")
+
+        print("-> an expired /tpa request cannot be accepted")
+        send_chat("/tpa CmdViewer")
+        a_pkts, b_pkts = pump(0.5)
+        assert said(b_pkts, "CmdTester has requested to teleport to you")
+        pump(3.1)
+        send_chat_as(bot2, "/tpaccept CmdTester")
+        a_pkts, b_pkts = pump(0.5)
+        assert said(b_pkts, "No pending teleport request"), \
+            f"expired-accept check missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert not positions(a_pkts), f"expired request teleported the requester: {positions(a_pkts)}"
+        print("  OK expired request is gone")
+
         print("-> /damage CmdViewer 3")
         send_chat("/damage CmdViewer 3")
         a_pkts, b_pkts = pump(1.5)
@@ -636,6 +869,18 @@ def main():
         assert has_pid(b_pkts, 0x45), f"target got no player_combat_kill: {[hex(p) for p, _ in b_pkts]}"
         assert healths(b_pkts)[-1] == 0.0, healths(b_pkts)
         print("  OK /kill <player> (combat kill + health 0 at the target)")
+
+        print("-> /list")
+        txn, start, length, values = suggest("li", 120)
+        assert (txn, start, length) == (120, 0, 2), (txn, start, length)
+        assert "list" in values, values
+        send_chat("/list")
+        a_pkts, _ = pump(1.0)
+        lines = said(a_pkts, "players online:")
+        assert lines, f"/list reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert "There are 2 of a max of " in lines[-1], lines[-1]
+        assert "CmdTester" in lines[-1] and "CmdViewer" in lines[-1], lines[-1]
+        print("  OK /list is advertised and lists both online players")
 
         print("-> /tp Nobody (unknown target)")
         send_chat("/tp Nobody")
