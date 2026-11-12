@@ -91,6 +91,31 @@ public:
     return true;
   }
 
+  bool player_world(std::string_view player, std::string* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // The CLI has one configured dimension, the same one its world calls use.
+    *out = "minecraft:overworld";
+    return true;
+  }
+
+  bool player_flags(std::string_view player, mc::wasm::PlayerFlags* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // Deterministic distinctions for the three adapter predicates.
+    *out = mc::wasm::PlayerFlags{true, false, true};
+    return true;
+  }
+
+  bool player_status(std::string_view player, mc::wasm::PlayerStatus* out) override {
+    if (host_player_.empty() || player != host_player_ || out == nullptr)
+      return false;
+    // Owner level, hotbar slot 3, flying, with an external menu open; a
+    // deterministic 37 ms round trip and en-us (index 25).
+    *out = mc::wasm::PlayerStatus{4, 3, true, true, 37, 25};
+    return true;
+  }
+
   bool player_health(std::string_view player, float* out) override {
     if (host_player_.empty() || player != host_player_ || out == nullptr)
       return false;

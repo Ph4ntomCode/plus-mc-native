@@ -59,9 +59,9 @@ constexpr std::size_t kMaxTypes = 100000;
 constexpr std::size_t kMaxFunctions = 100000;
 constexpr std::size_t kMaxLocals = 100000;
 constexpr std::size_t kMaxReportedLines = 200;
-// The full-surface fixture emits more than 200 host calls; keep its final
+// The full-surface fixture emits nearly 300 host calls; keep its final
 // overlay flag in the JSON report while still bounding the list.
-constexpr std::size_t kMaxReportedHostCalls = 256;
+constexpr std::size_t kMaxReportedHostCalls = 320;
 // A table is an index space the plugin can grow; keep it in the same order of
 // magnitude as the linear-memory budget rather than letting a header allocate
 // four gigabytes of function references.
@@ -526,6 +526,11 @@ enum class HostId {
   PumpkinPlayerGetYaw,
   PumpkinPlayerGetPitch,
   PumpkinPlayerGetGamemode,
+  PumpkinPlayerGetPermissionLevel,
+  PumpkinPlayerGetWorld,
+  PumpkinPlayerIsSneaking,
+  PumpkinPlayerIsSprinting,
+  PumpkinPlayerIsOnGround,
   PumpkinPlayerGetHealth,
   PumpkinPlayerGetMaxHealth,
   PumpkinPlayerGetFoodLevel,
@@ -536,6 +541,11 @@ enum class HostId {
   PumpkinPlayerGetExperienceProgress,
   PumpkinPlayerGetExperiencePoints,
   PumpkinPlayerGetCameraEntityId,
+  PumpkinPlayerGetSelectedSlot,
+  PumpkinPlayerIsFlying,
+  PumpkinPlayerHasOpenInventory,
+  PumpkinPlayerGetPing,
+  PumpkinPlayerGetLocale,
   PumpkinPlayerChat,
   PumpkinPlayerSendSystemMessage,
   PumpkinServerAllPlayers,
@@ -580,6 +590,22 @@ enum class HostId {
   PumpkinCommandNodeRequire,
   PumpkinCommandNodeSuggest,
   PumpkinCommandNodeThen,
+  PumpkinCommandSenderGetName,
+  PumpkinCommandSenderSendMessage,
+  PumpkinCommandSenderSendSystemMessage,
+  PumpkinCommandSenderSendError,
+  PumpkinCommandSenderSetSuccessCount,
+  PumpkinCommandSenderIsPlayer,
+  PumpkinCommandSenderIsConsole,
+  PumpkinCommandSenderAsPlayer,
+  PumpkinCommandSenderPermissionLevel,
+  PumpkinCommandSenderHasPermissionLevel,
+  PumpkinCommandSenderPosition,
+  PumpkinCommandSenderGetLocale,
+  PumpkinCommandSenderShouldReceiveFeedback,
+  PumpkinCommandSenderShouldBroadcastConsoleToOps,
+  PumpkinCommandSenderShouldTrackOutput,
+  PumpkinConsumedArgsGetValue,
   PumpkinContextGetDataFolder,
   PumpkinContextMarketplaceMetadata,
   PumpkinContextRegisterCommand,
@@ -593,6 +619,8 @@ enum class HostId {
   ResourceDrop,
   ResourceDropCommand,
   ResourceDropCommandNode,
+  ResourceDropCommandSender,
+  ResourceDropConsumedArgs,
   ResourceDropContext,
   ResourceDropPlayer,
   ResourceDropServer,
@@ -704,6 +732,26 @@ bool host_id(const std::string& name, HostId* out) {
       {"command_node_require", HostId::PumpkinCommandNodeRequire},
       {"command_node_suggest", HostId::PumpkinCommandNodeSuggest},
       {"command_node_then", HostId::PumpkinCommandNodeThen},
+      {"command_sender_get_name", HostId::PumpkinCommandSenderGetName},
+      {"command_sender_send_message", HostId::PumpkinCommandSenderSendMessage},
+      {"command_sender_send_system_message", HostId::PumpkinCommandSenderSendSystemMessage},
+      {"command_sender_send_error", HostId::PumpkinCommandSenderSendError},
+      {"command_sender_set_success_count", HostId::PumpkinCommandSenderSetSuccessCount},
+      {"command_sender_is_player", HostId::PumpkinCommandSenderIsPlayer},
+      {"command_sender_is_console", HostId::PumpkinCommandSenderIsConsole},
+      {"command_sender_as_player", HostId::PumpkinCommandSenderAsPlayer},
+      {"command_sender_permission_level", HostId::PumpkinCommandSenderPermissionLevel},
+      {"command_sender_has_permission_level",
+       HostId::PumpkinCommandSenderHasPermissionLevel},
+      {"command_sender_position", HostId::PumpkinCommandSenderPosition},
+      {"command_sender_get_locale", HostId::PumpkinCommandSenderGetLocale},
+      {"command_sender_should_receive_feedback",
+       HostId::PumpkinCommandSenderShouldReceiveFeedback},
+      {"command_sender_should_broadcast_console_to_ops",
+       HostId::PumpkinCommandSenderShouldBroadcastConsoleToOps},
+      {"command_sender_should_track_output",
+       HostId::PumpkinCommandSenderShouldTrackOutput},
+      {"consumed_args_get_value", HostId::PumpkinConsumedArgsGetValue},
       {"pumpkin_context_register_event", HostId::PumpkinContextRegisterEvent},
       {"pumpkin_log", HostId::PumpkinLog},
       {"player_get_id", HostId::PumpkinPlayerGetId},
@@ -712,6 +760,11 @@ bool host_id(const std::string& name, HostId* out) {
       {"player_get_yaw", HostId::PumpkinPlayerGetYaw},
       {"player_get_pitch", HostId::PumpkinPlayerGetPitch},
       {"player_get_gamemode", HostId::PumpkinPlayerGetGamemode},
+      {"player_get_permission_level", HostId::PumpkinPlayerGetPermissionLevel},
+      {"player_get_world", HostId::PumpkinPlayerGetWorld},
+      {"player_is_sneaking", HostId::PumpkinPlayerIsSneaking},
+      {"player_is_sprinting", HostId::PumpkinPlayerIsSprinting},
+      {"player_is_on_ground", HostId::PumpkinPlayerIsOnGround},
       {"player_get_health", HostId::PumpkinPlayerGetHealth},
       {"player_get_max_health", HostId::PumpkinPlayerGetMaxHealth},
       {"player_get_food_level", HostId::PumpkinPlayerGetFoodLevel},
@@ -722,6 +775,11 @@ bool host_id(const std::string& name, HostId* out) {
       {"player_get_experience_progress", HostId::PumpkinPlayerGetExperienceProgress},
       {"player_get_experience_points", HostId::PumpkinPlayerGetExperiencePoints},
       {"player_get_camera_entity_id", HostId::PumpkinPlayerGetCameraEntityId},
+      {"player_get_selected_slot", HostId::PumpkinPlayerGetSelectedSlot},
+      {"player_is_flying", HostId::PumpkinPlayerIsFlying},
+      {"player_has_open_inventory", HostId::PumpkinPlayerHasOpenInventory},
+      {"player_get_ping", HostId::PumpkinPlayerGetPing},
+      {"player_get_locale", HostId::PumpkinPlayerGetLocale},
       {"pumpkin_player_chat", HostId::PumpkinPlayerChat},
       {"pumpkin_player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
       {"pumpkin_server_broadcast", HostId::PumpkinServerBroadcast},
@@ -759,6 +817,8 @@ bool host_id(const std::string& name, HostId* out) {
       {"resource_drop", HostId::ResourceDrop},
       {"resource_drop_command", HostId::ResourceDropCommand},
       {"resource_drop_command_node", HostId::ResourceDropCommandNode},
+      {"resource_drop_command_sender", HostId::ResourceDropCommandSender},
+      {"resource_drop_consumed_args", HostId::ResourceDropConsumedArgs},
       {"resource_drop_context", HostId::ResourceDropContext},
       {"resource_drop_player", HostId::ResourceDropPlayer},
       {"resource_drop_server", HostId::ResourceDropServer},
@@ -841,6 +901,12 @@ bool host_id(const std::string& name, HostId* out) {
       {"world_is_raining", HostId::WorldIsRaining},
       {"world_is_thundering", HostId::WorldIsThundering},
       {"world_set_block", HostId::WorldSetBlock},
+      {"player_get_permission_level", HostId::PumpkinPlayerGetPermissionLevel},
+      {"player_get_selected_slot", HostId::PumpkinPlayerGetSelectedSlot},
+      {"player_is_flying", HostId::PumpkinPlayerIsFlying},
+      {"player_has_open_inventory", HostId::PumpkinPlayerHasOpenInventory},
+      {"player_get_ping", HostId::PumpkinPlayerGetPing},
+      {"player_get_locale", HostId::PumpkinPlayerGetLocale},
       {"player_send_system_message", HostId::PumpkinPlayerSendSystemMessage},
       {"server_broadcast", HostId::PumpkinServerBroadcast},
       {"server_player_by_name", HostId::PumpkinServerPlayer},
@@ -905,7 +971,12 @@ struct HostImport {
 struct TaskResult {
   bool called = false;
   bool ok = true;
-  std::string error;
+  // The flat words the guest passed to `task.return` after the discriminant, in
+  // the export's own result-type layout. The caller decodes them — a lifecycle
+  // `result<_, string>` carries a pointer and length, a command's
+  // `result<s32, command-error>` a success count or the error variant — so this
+  // record never guesses which shape it holds.
+  std::vector<std::uint32_t> payload;
 };
 
 struct GlobalDef {
@@ -2435,7 +2506,11 @@ public:
       return false;
     }
     if (!task_.ok) {
-      *error = task_.error;
+      // A lifecycle `result<_, string>` flattens to the error's pointer and
+      // length; a shorter payload names the failure instead of inventing text.
+      *error = task_.payload.size() >= 2
+                   ? host_string(task_.payload[0], task_.payload[1])
+                   : std::string("the async export returned an error without text");
       return false;
     }
     return true;
@@ -2580,12 +2655,49 @@ public:
     return handle;
   }
 
+  struct CommandSenderValue {
+    std::string name;
+    std::string player_name;
+    bool is_player = false;
+    bool is_console = false;
+    std::int32_t permission_level = 0;
+    std::uint32_t locale = 25;
+    bool has_position = false;
+    PlayerPose position;
+    bool receive_feedback = true;
+    bool broadcast_console_to_ops = true;
+    bool track_output = true;
+  };
+
+  struct CommandArgValue {
+    std::string type; // simple, bool, time
+    std::string text;
+    bool bool_value = false;
+    std::int32_t int_value = 0;
+  };
+
+  using ConsumedArgsValue = std::map<std::string, CommandArgValue>;
+
   void set_task_callback(bool enabled, std::uint32_t function_index, bool returns_status,
                          bool async) {
     task_callback_enabled_ = enabled;
     task_callback_ = function_index;
     task_callback_status_ = returns_status;
     task_callback_async_ = async;
+  }
+
+  void set_command_callback(bool enabled, std::uint32_t function_index, bool async) {
+    command_callback_enabled_ = enabled;
+    command_callback_ = function_index;
+    command_callback_async_ = async;
+  }
+
+  void set_command_suggestion_callback(bool enabled, std::uint32_t function_index,
+                                       bool has_post_return, std::uint32_t post_return) {
+    command_suggestion_callback_enabled_ = enabled;
+    command_suggestion_callback_ = function_index;
+    command_suggestion_post_return_enabled_ = has_post_return;
+    command_suggestion_post_return_ = post_return;
   }
 
   std::uint32_t schedule_task(std::uint32_t handler_id, std::uint64_t delay_ticks,
@@ -2634,7 +2746,18 @@ public:
   }
 
 private:
-  enum class ResourceKind { Context, Server, World, Player, Text, Item, Command, CommandNode };
+  enum class ResourceKind {
+    Context,
+    Server,
+    World,
+    Player,
+    Text,
+    Item,
+    Command,
+    CommandNode,
+    CommandSender,
+    ConsumedArgs,
+  };
 
   struct ScheduledTask {
     std::uint32_t handler_id = 0;
@@ -2661,6 +2784,26 @@ private:
     if (command == command_values_.end())
       trap(std::string(member) + " used a stale command handle");
     return command->second;
+  }
+
+  CommandSenderValue& command_sender_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::CommandSender))
+      trap(std::string(member) + " used an invalid command-sender handle " +
+          std::to_string(handle));
+    const auto sender = command_sender_values_.find(handle);
+    if (sender == command_sender_values_.end())
+      trap(std::string(member) + " used a stale command-sender handle");
+    return sender->second;
+  }
+
+  ConsumedArgsValue& consumed_args_at(std::uint32_t handle, const char* member) {
+    if (!valid_resource(handle, ResourceKind::ConsumedArgs))
+      trap(std::string(member) + " used an invalid consumed-args handle " +
+          std::to_string(handle));
+    const auto args = consumed_args_values_.find(handle);
+    if (args == consumed_args_values_.end())
+      trap(std::string(member) + " used a stale consumed-args handle");
+    return args->second;
   }
 
   CommandNodeValue& command_node_at(std::uint32_t handle, const char* member) {
@@ -2846,7 +2989,320 @@ private:
         command_node_values_.erase(handle);
       else if (kind == ResourceKind::World)
         world_names_.erase(handle);
+      else if (kind == ResourceKind::CommandSender)
+        command_sender_values_.erase(handle);
+      else if (kind == ResourceKind::ConsumedArgs)
+        consumed_args_values_.erase(handle);
     }
+  }
+
+  // Pumpkin v0.2's `command-error` variant (command.wit): 0
+  // invalid-consumption (which carries an `option<string>`), 1
+  // invalid-requirement, 2 permission-denied, 3 command-failed (which carries a
+  // text-component). Naming the case is the projection a client can act on;
+  // reading the variant's first word as a string pointer would report whatever
+  // sits at that offset instead.
+  static const char* command_error_case(std::uint32_t kase) {
+    switch (kase) {
+    case 0:
+      return "invalid-consumption";
+    case 1:
+      return "invalid-requirement";
+    case 2:
+      return "permission-denied";
+    case 3:
+      return "command-failed";
+    default:
+      return nullptr;
+    }
+  }
+
+  // The error text for an async `result<s32, command-error>`. The words are the
+  // variant's canonical flattening: the case, then that case's payload. Only
+  // invalid-consumption has a string, and only when the guest actually passed
+  // the option's presence word, pointer and length; a failed text-component
+  // handle is dropped rather than leaked.
+  std::string command_error_text(const std::vector<std::uint32_t>& payload) {
+    if (payload.empty())
+      return "command-error";
+    const std::uint32_t kase = payload[0];
+    const char* named = command_error_case(kase);
+    if (named == nullptr)
+      return "command-error case " + std::to_string(kase);
+    std::string text(named);
+    if (kase == 0 && payload.size() >= 4 && payload[1] != 0)
+      text += ": " + host_string(payload[2], payload[3]);
+    if (kase == 3 && payload.size() >= 2)
+      drop_resource(payload[1], ResourceKind::Text);
+    return text;
+  }
+
+public:
+  // Calls `handle-command` in either hosted shape. The guest receives a
+  // host-issued sender and consumed-args resource plus the server handle; a
+  // synchronous export writes a `result<s32, command-error>` area and returns
+  // its pointer, while an async (stackful) export returns no core value and
+  // reports the same result through `task.return`.
+  bool call_command(std::uint32_t handler_id, const CommandSender& sender,
+                    const CommandArgs& args, CommandResult* result, std::string* error) {
+    if (!command_callback_enabled_) {
+      *error = "the component has no handle-command export";
+      return false;
+    }
+    *result = CommandResult{};
+    const std::uint32_t sender_handle = new_resource(ResourceKind::CommandSender);
+    CommandSenderValue sender_value;
+    sender_value.name = sender.name;
+    sender_value.player_name = sender.player_name;
+    sender_value.is_player = sender.is_player;
+    sender_value.is_console = sender.is_console;
+    sender_value.permission_level = sender.permission_level;
+    sender_value.locale = sender.locale;
+    sender_value.has_position = sender.has_position;
+    sender_value.position.x = sender.x;
+    sender_value.position.y = sender.y;
+    sender_value.position.z = sender.z;
+    sender_value.receive_feedback = sender.receive_feedback;
+    sender_value.broadcast_console_to_ops = sender.broadcast_console_to_ops;
+    sender_value.track_output = sender.track_output;
+    command_sender_values_[sender_handle] = std::move(sender_value);
+
+    const std::uint32_t args_handle = new_resource(ResourceKind::ConsumedArgs);
+    ConsumedArgsValue args_value;
+    for (const auto& [key, arg] : args) {
+      CommandArgValue value;
+      value.type = arg.type;
+      value.text = arg.text;
+      value.bool_value = arg.bool_value;
+      value.int_value = arg.int_value;
+      args_value[key] = std::move(value);
+    }
+    consumed_args_values_[args_handle] = std::move(args_value);
+    const std::uint32_t server_handle = new_server();
+
+    const auto cleanup = [&] {
+      drop_resource(server_handle, ResourceKind::Server);
+      drop_resource(args_handle, ResourceKind::ConsumedArgs);
+      drop_resource(sender_handle, ResourceKind::CommandSender);
+    };
+
+    if (command_callback_async_) {
+      // The stackful async form: the guest returns no core value, reports its
+      // result through `task.return`, and the host reads it from the task.
+      stack_.clear();
+      frames_.clear();
+      steps_ = 0;
+      task_ = TaskResult{};
+      stack_.push_back(make_i32(handler_id));
+      stack_.push_back(make_i32(sender_handle));
+      stack_.push_back(make_i32(server_handle));
+      stack_.push_back(make_i32(args_handle));
+      call_index(command_callback_);
+      try {
+        execute();
+      } catch (...) {
+        report_->steps += steps_;
+        cleanup();
+        throw;
+      }
+      report_->steps += steps_;
+      if (!task_.called) {
+        cleanup();
+        *error = "the async handle-command returned without calling task.return";
+        return false;
+      }
+      if (!task_.ok) {
+        const std::string named = command_error_text(task_.payload);
+        cleanup();
+        result->ok = false;
+        result->error = "Command failed: " + named;
+        record_host_call("handle_command_async", handler_id);
+        return true;
+      }
+      cleanup();
+      result->ok = true;
+      result->success =
+          task_.payload.empty() ? 0 : static_cast<std::int32_t>(task_.payload[0]);
+      record_host_call("handle_command_async", handler_id);
+      return true;
+    }
+
+    stack_.clear();
+    frames_.clear();
+    steps_ = 0;
+    stack_.push_back(make_i32(handler_id));
+    stack_.push_back(make_i32(sender_handle));
+    stack_.push_back(make_i32(server_handle));
+    stack_.push_back(make_i32(args_handle));
+    call_index(command_callback_);
+    try {
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      cleanup();
+      throw;
+    }
+    report_->steps += steps_;
+    if (stack_.empty()) {
+      cleanup();
+      *error = "handle-command returned no result";
+      return false;
+    }
+    const std::uint32_t area = as_u32(stack_.back());
+    stack_.clear();
+    const std::uint8_t* bytes = memory_at(area, 20);
+    const std::uint8_t result_case = bytes[0];
+    if (result_case == 0) {
+      std::int32_t success = 0;
+      std::memcpy(&success, bytes + 4, sizeof(success));
+      result->ok = true;
+      result->success = success;
+    } else {
+      // The area's payload starts with the `command-error` case. Name it: the
+      // old projection printed a payload byte, which reads as a case only by
+      // accident and says nothing a sender can act on.
+      const std::uint32_t kase = read_u32(area + 4);
+      const char* named = command_error_case(kase);
+      result->ok = false;
+      result->error = named != nullptr
+                          ? std::string("Command failed: ") + named
+                          : "Command failed: command-error case " + std::to_string(kase);
+    }
+    cleanup();
+    record_host_call("handle_command", handler_id);
+    return true;
+  }
+
+  // Calls a synchronous `handle-command-suggestion`. The guest receives a
+  // sender, server and the flattened suggestion-request record, and returns a
+  // pointer to `command-suggestions` (start, length, list pointer, list count).
+  // The exported post-return, when present, releases the returned strings and
+  // list in the guest's own allocator.
+  bool call_command_suggestion(std::uint32_t handler_id, const CommandSender& sender,
+                               const CommandSuggestionRequest& request,
+                               CommandSuggestions* result, std::string* error) {
+    if (!command_suggestion_callback_enabled_) {
+      *error = "the component has no synchronous handle-command-suggestion export";
+      return false;
+    }
+    *result = CommandSuggestions{};
+    const std::uint32_t sender_handle = new_resource(ResourceKind::CommandSender);
+    CommandSenderValue sender_value;
+    sender_value.name = sender.name;
+    sender_value.player_name = sender.player_name;
+    sender_value.is_player = sender.is_player;
+    sender_value.is_console = sender.is_console;
+    sender_value.permission_level = sender.permission_level;
+    sender_value.locale = sender.locale;
+    sender_value.has_position = sender.has_position;
+    sender_value.position.x = sender.x;
+    sender_value.position.y = sender.y;
+    sender_value.position.z = sender.z;
+    sender_value.receive_feedback = sender.receive_feedback;
+    sender_value.broadcast_console_to_ops = sender.broadcast_console_to_ops;
+    sender_value.track_output = sender.track_output;
+    command_sender_values_[sender_handle] = std::move(sender_value);
+    const std::uint32_t server_handle = new_server();
+
+    const auto cleanup = [&] {
+      drop_resource(server_handle, ResourceKind::Server);
+      drop_resource(sender_handle, ResourceKind::CommandSender);
+    };
+
+    const HostImport* allocator = nullptr;
+    for (const HostImport& import : module_.imports) {
+      if (import.has_realloc) {
+        allocator = &import;
+        break;
+      }
+    }
+    if (allocator == nullptr) {
+      cleanup();
+      *error = "handle-command-suggestion needs a realloc to lower its request strings";
+      return false;
+    }
+    const auto allocate_request_string = [&](std::string_view value) {
+      if (value.empty())
+        return std::uint32_t{0};
+      const std::uint32_t pointer =
+          call_realloc(*allocator, 0, 0, 1, static_cast<std::uint32_t>(value.size()));
+      if (pointer == 0)
+        trap("cabi_realloc returned a null suggestion request string");
+      std::memcpy(memory_at(pointer, value.size()), value.data(), value.size());
+      host_bytes_ += value.size();
+      if (host_bytes_ > limits_.max_host_bytes)
+        budget("host message budget exhausted (" + std::to_string(limits_.max_host_bytes) +
+               " bytes)");
+      return pointer;
+    };
+
+    stack_.clear();
+    frames_.clear();
+    steps_ = 0;
+    try {
+      const std::uint32_t input = allocate_request_string(request.input);
+      const std::uint32_t remaining = allocate_request_string(request.remaining);
+      stack_.push_back(make_i32(handler_id));
+      stack_.push_back(make_i32(sender_handle));
+      stack_.push_back(make_i32(server_handle));
+      stack_.push_back(make_i32(input));
+      stack_.push_back(make_i32(static_cast<std::uint32_t>(request.input.size())));
+      stack_.push_back(make_i32(request.cursor));
+      stack_.push_back(make_i32(request.start));
+      stack_.push_back(make_i32(remaining));
+      stack_.push_back(make_i32(static_cast<std::uint32_t>(request.remaining.size())));
+      call_index(command_suggestion_callback_);
+      execute();
+    } catch (...) {
+      report_->steps += steps_;
+      cleanup();
+      throw;
+    }
+    report_->steps += steps_;
+    if (stack_.empty()) {
+      cleanup();
+      *error = "handle-command-suggestion returned no result";
+      return false;
+    }
+    const std::uint32_t area = as_u32(stack_.back());
+    stack_.clear();
+    result->start = read_u32(area);
+    result->length = read_u32(area + 4);
+    const std::uint32_t values = read_u32(area + 8);
+    const std::uint32_t count = read_u32(area + 12);
+    if (count > 100000u) {
+      cleanup();
+      *error = "handle-command-suggestion returned too many values";
+      return false;
+    }
+    result->tooltips.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+      const std::uint32_t base = values + index * 16;
+      memory_at(base, 16);
+      result->values.push_back(host_string(read_u32(base), read_u32(base + 4)));
+      // A tooltip is a live text-component resource. Keep its tree before
+      // dropping the handle; the session serializes it into the response.
+      std::optional<TextComponent> tooltip;
+      if (memory_at(base + 8, 1)[0] != 0) {
+        const std::uint32_t handle = read_u32(base + 12);
+        if (valid_resource(handle, ResourceKind::Text)) {
+          const auto text = text_values_.find(handle);
+          if (text != text_values_.end())
+            tooltip = text->second;
+          drop_resource(handle, ResourceKind::Text);
+        }
+      }
+      result->tooltips.push_back(std::move(tooltip));
+    }
+    if (command_suggestion_post_return_enabled_) {
+      stack_.push_back(make_i32(area));
+      call_index(command_suggestion_post_return_);
+      execute();
+      stack_.clear();
+    }
+    cleanup();
+    record_host_call("handle_command_suggestion", handler_id);
+    return true;
   }
 
   bool call_task(std::uint32_t handler_id, std::uint32_t server, std::string* error) {
@@ -2870,7 +3326,10 @@ private:
         return false;
       }
       if (!task_.ok) {
-        *error = task_.error;
+        // A no-result task's error is `result<_, string>`: pointer then length.
+        *error = task_.payload.size() >= 2
+                     ? host_string(task_.payload[0], task_.payload[1])
+                     : std::string("the async handle-task returned an error without text");
         return false;
       }
       return true;
@@ -4012,6 +4471,43 @@ private:
       record_host_call("player_get_gamemode", gamemode);
       return;
     }
+    case HostId::PumpkinPlayerGetWorld: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player.get-world used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player.get-world used a stale player handle " + std::to_string(arguments[0]));
+      std::string world;
+      if (!host_.player_world(player->second, &world))
+        trap("player.get-world has no live world for " + player->second);
+      const std::uint32_t handle = new_world(std::move(world));
+      push_i32(handle);
+      record_host_call("player_get_world", 1);
+      return;
+    }
+    case HostId::PumpkinPlayerIsSneaking:
+    case HostId::PumpkinPlayerIsSprinting:
+    case HostId::PumpkinPlayerIsOnGround: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player flags used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player flags used a stale player handle " + std::to_string(arguments[0]));
+      PlayerFlags flags;
+      if (!host_.player_flags(player->second, &flags))
+        trap("player flags have no live values for " + player->second);
+      if (import.id == HostId::PumpkinPlayerIsSneaking) {
+        push_i32(flags.sneaking ? 1 : 0);
+        record_host_call("player_is_sneaking", flags.sneaking ? 1 : 0);
+      } else if (import.id == HostId::PumpkinPlayerIsSprinting) {
+        push_i32(flags.sprinting ? 1 : 0);
+        record_host_call("player_is_sprinting", flags.sprinting ? 1 : 0);
+      } else {
+        push_i32(flags.on_ground ? 1 : 0);
+        record_host_call("player_is_on_ground", flags.on_ground ? 1 : 0);
+      }
+      return;
+    }
     case HostId::PumpkinPlayerGetHealth: {
       if (!valid_resource(arguments[0], ResourceKind::Player))
         trap("player.get-health used an invalid player handle " + std::to_string(arguments[0]));
@@ -4065,6 +4561,41 @@ private:
         trap("player.get-camera-entity-id has no live entity id for " + player->second);
       push_i32(static_cast<std::uint32_t>(entity_id));
       record_host_call("player_get_camera_entity_id", entity_id);
+      return;
+    }
+    case HostId::PumpkinPlayerGetPermissionLevel:
+    case HostId::PumpkinPlayerGetSelectedSlot:
+    case HostId::PumpkinPlayerIsFlying:
+    case HostId::PumpkinPlayerHasOpenInventory:
+    case HostId::PumpkinPlayerGetPing:
+    case HostId::PumpkinPlayerGetLocale: {
+      if (!valid_resource(arguments[0], ResourceKind::Player))
+        trap("player state used an invalid player handle " + std::to_string(arguments[0]));
+      const auto player = player_names_.find(arguments[0]);
+      if (player == player_names_.end())
+        trap("player state used a stale player handle " + std::to_string(arguments[0]));
+      PlayerStatus status;
+      if (!host_.player_status(player->second, &status))
+        trap("player state has no live values for " + player->second);
+      if (import.id == HostId::PumpkinPlayerGetPermissionLevel) {
+        push_i32(static_cast<std::uint32_t>(status.permission_level));
+        record_host_call("player_get_permission_level", status.permission_level);
+      } else if (import.id == HostId::PumpkinPlayerGetSelectedSlot) {
+        push_i32(status.selected_slot);
+        record_host_call("player_get_selected_slot", status.selected_slot);
+      } else if (import.id == HostId::PumpkinPlayerIsFlying) {
+        push_i32(status.flying ? 1 : 0);
+        record_host_call("player_is_flying", status.flying ? 1 : 0);
+      } else if (import.id == HostId::PumpkinPlayerHasOpenInventory) {
+        push_i32(status.open_inventory ? 1 : 0);
+        record_host_call("player_has_open_inventory", status.open_inventory ? 1 : 0);
+      } else if (import.id == HostId::PumpkinPlayerGetPing) {
+        push_i32(status.ping_ms);
+        record_host_call("player_get_ping", status.ping_ms);
+      } else {
+        push_i32(status.locale);
+        record_host_call("player_get_locale", status.locale);
+      }
       return;
     }
     case HostId::PumpkinPlayerChat: {
@@ -4517,6 +5048,127 @@ private:
       node.require_handler = arguments[1];
       node.has_require = true;
       record_host_call("command_node_require", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinCommandSenderGetName: {
+      write_string_pair(import, arguments[1],
+                        command_sender_at(arguments[0], "command-sender.get-name").name);
+      record_host_call("command_sender_get_name", 1);
+      return;
+    }
+    case HostId::PumpkinCommandSenderSendMessage:
+    case HostId::PumpkinCommandSenderSendSystemMessage:
+    case HostId::PumpkinCommandSenderSendError: {
+      CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.send");
+      const TextComponent& text = text_at(arguments[1], "command-sender.send");
+      const std::int32_t channel = import.id == HostId::PumpkinCommandSenderSendMessage
+                                       ? 0
+                                       : (import.id ==
+                                                  HostId::PumpkinCommandSenderSendSystemMessage
+                                              ? 1
+                                              : 2);
+      host_.command_message(sender.name, text.plain(), channel);
+      record_host_call("command_sender_send", channel);
+      return;
+    }
+    case HostId::PumpkinCommandSenderSetSuccessCount: {
+      CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.set-success-count");
+      host_.command_success_count(sender.name, static_cast<std::int32_t>(arguments[1]));
+      record_host_call("command_sender_set_success_count", arguments[1]);
+      return;
+    }
+    case HostId::PumpkinCommandSenderIsPlayer:
+    case HostId::PumpkinCommandSenderIsConsole:
+    case HostId::PumpkinCommandSenderShouldReceiveFeedback:
+    case HostId::PumpkinCommandSenderShouldBroadcastConsoleToOps:
+    case HostId::PumpkinCommandSenderShouldTrackOutput: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender flag");
+      bool value = false;
+      if (import.id == HostId::PumpkinCommandSenderIsPlayer)
+        value = sender.is_player;
+      else if (import.id == HostId::PumpkinCommandSenderIsConsole)
+        value = sender.is_console;
+      else if (import.id == HostId::PumpkinCommandSenderShouldReceiveFeedback)
+        value = sender.receive_feedback;
+      else if (import.id == HostId::PumpkinCommandSenderShouldBroadcastConsoleToOps)
+        value = sender.broadcast_console_to_ops;
+      else
+        value = sender.track_output;
+      push_i32(value ? 1 : 0);
+      record_host_call("command_sender_flag", value ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinCommandSenderAsPlayer: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.as-player");
+      std::memset(memory_at(arguments[1], 8), 0, 8);
+      if (sender.is_player && !sender.player_name.empty()) {
+        const std::uint32_t handle = new_player(sender.player_name);
+        write_u32(arguments[1], 1);
+        write_u32(arguments[1] + 4, handle);
+      }
+      record_host_call("command_sender_as_player", sender.is_player ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinCommandSenderPermissionLevel: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.permission-level");
+      push_i32(static_cast<std::uint32_t>(sender.permission_level));
+      record_host_call("command_sender_permission_level", sender.permission_level);
+      return;
+    }
+    case HostId::PumpkinCommandSenderHasPermissionLevel: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.has-permission-level");
+      const bool value = sender.permission_level >= static_cast<std::int32_t>(arguments[1]);
+      push_i32(value ? 1 : 0);
+      record_host_call("command_sender_has_permission_level", value ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinCommandSenderPosition: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.position");
+      std::memset(memory_at(arguments[1], 32), 0, 32);
+      if (sender.has_position) {
+        memory_at(arguments[1], 1)[0] = 1;
+        write_f64(arguments[1] + 8, sender.position.x);
+        write_f64(arguments[1] + 16, sender.position.y);
+        write_f64(arguments[1] + 24, sender.position.z);
+      }
+      record_host_call("command_sender_position", sender.has_position ? 1 : 0);
+      return;
+    }
+    case HostId::PumpkinCommandSenderGetLocale: {
+      const CommandSenderValue& sender =
+          command_sender_at(arguments[0], "command-sender.get-locale");
+      push_i32(sender.locale);
+      record_host_call("command_sender_get_locale", sender.locale);
+      return;
+    }
+    case HostId::PumpkinConsumedArgsGetValue: {
+      const std::string key = host_string(arguments[1], arguments[2]);
+      const ConsumedArgsValue& args =
+          consumed_args_at(arguments[0], "consumed-args.get-value");
+      const auto value = args.find(key);
+      std::memset(memory_at(arguments[3], 32), 0, 32);
+      if (value == args.end()) {
+        record_host_call("consumed_args_get_value_missing", 1);
+        return;
+      }
+      const CommandArgValue& arg = value->second;
+      if (arg.type == "bool") {
+        memory_at(arguments[3], 1)[0] = 1;
+        memory_at(arguments[3] + 8, 1)[0] = arg.bool_value ? 1 : 0;
+      } else if (arg.type == "time") {
+        memory_at(arguments[3], 1)[0] = 2;
+        write_u32(arguments[3] + 8, static_cast<std::uint32_t>(arg.int_value));
+      } else {
+        write_string_pair(import, arguments[3] + 8, arg.text);
+      }
+      record_host_call("consumed_args_get_value", static_cast<std::int64_t>(key.size()));
       return;
     }
     case HostId::PumpkinContextRegisterCommand: {
@@ -5436,12 +6088,17 @@ private:
     case HostId::TaskReturn: {
       if (task_.called)
         trap("task.return was called twice by one async export");
+      if (count < 1)
+        trap("task.return was called without a result discriminant");
       if (arguments[0] != 0 && arguments[0] != 1)
         trap("task.return carries an invalid result discriminant");
       task_.called = true;
       task_.ok = arguments[0] == 0;
-      if (!task_.ok)
-        task_.error = host_string(arguments[1], arguments[2]);
+      // Keep the words verbatim. Their meaning belongs to the export's result
+      // type, and the caller that issued the call is the only place that knows
+      // it; decoding here would report a variant's case index as a string
+      // pointer (a `command-error`'s first word is its case, not an address).
+      task_.payload.assign(arguments + 1, arguments + count);
       return;
     }
     case HostId::TaskReturnVoid:
@@ -5476,6 +6133,12 @@ private:
       return;
     case HostId::ResourceDropCommandNode:
       drop_resource(arguments[0], ResourceKind::CommandNode);
+      return;
+    case HostId::ResourceDropCommandSender:
+      drop_resource(arguments[0], ResourceKind::CommandSender);
+      return;
+    case HostId::ResourceDropConsumedArgs:
+      drop_resource(arguments[0], ResourceKind::ConsumedArgs);
       return;
     case HostId::ResourceDropWorld:
       drop_resource(arguments[0], ResourceKind::World);
@@ -5513,6 +6176,8 @@ private:
   std::map<std::uint32_t, ItemStackValue> item_values_;
   std::map<std::uint32_t, CommandValue> command_values_;
   std::map<std::uint32_t, CommandNodeValue> command_node_values_;
+  std::map<std::uint32_t, CommandSenderValue> command_sender_values_;
+  std::map<std::uint32_t, ConsumedArgsValue> consumed_args_values_;
   std::uint32_t next_resource_ = 1;
   // handler-id by event-type, in registration order-independent form. The
   // tick dispatcher only needs to know whether a tick handler exists.
@@ -5525,6 +6190,13 @@ private:
   std::uint32_t task_callback_ = 0;
   bool task_callback_status_ = false;
   bool task_callback_async_ = false;
+  bool command_callback_enabled_ = false;
+  bool command_callback_async_ = false;
+  std::uint32_t command_callback_ = 0;
+  bool command_suggestion_callback_enabled_ = false;
+  std::uint32_t command_suggestion_callback_ = 0;
+  bool command_suggestion_post_return_enabled_ = false;
+  std::uint32_t command_suggestion_post_return_ = 0;
   std::vector<Value> stack_;
   std::vector<Frame> frames_;
   std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now();
@@ -7293,6 +7965,13 @@ struct Instance::Impl {
   std::uint32_t task_callback = 0;
   bool task_callback_status = false;
   bool task_callback_async = false;
+  bool has_command_callback = false;
+  bool command_callback_async = false;
+  std::uint32_t command_callback = 0;
+  bool has_command_suggestion_callback = false;
+  std::uint32_t command_suggestion_callback = 0;
+  bool has_command_suggestion_post_return = false;
+  std::uint32_t command_suggestion_post_return = 0;
   bool started = false;
   bool stopped = false;
 
@@ -7455,6 +8134,13 @@ std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path
   impl->task_callback = component.task_callback;
   impl->task_callback_status = component.task_callback_status;
   impl->task_callback_async = component.task_callback_async;
+  impl->has_command_callback = component.has_command_callback;
+  impl->command_callback_async = component.command_callback_async;
+  impl->command_callback = component.command_callback;
+  impl->has_command_suggestion_callback = component.has_command_suggestion_callback;
+  impl->command_suggestion_callback = component.command_suggestion_callback;
+  impl->has_command_suggestion_post_return = component.has_command_suggestion_post_return;
+  impl->command_suggestion_post_return = component.command_suggestion_post_return;
   impl->prepared.module.bytes = std::move(component.bytes);
   if (!parse_sections(&impl->prepared.module, limits, error,
                       component.bindings.empty() ? nullptr : &component.bindings)) {
@@ -7471,6 +8157,11 @@ std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path
   impl->machine = std::make_unique<Machine>(impl->prepared.module, limits, host, &impl->report);
   impl->machine->set_task_callback(impl->has_task_callback, impl->task_callback,
                                    impl->task_callback_status, impl->task_callback_async);
+  impl->machine->set_command_callback(impl->has_command_callback, impl->command_callback,
+                                      impl->command_callback_async);
+  impl->machine->set_command_suggestion_callback(
+      impl->has_command_suggestion_callback, impl->command_suggestion_callback,
+      impl->has_command_suggestion_post_return, impl->command_suggestion_post_return);
   impl->machine->set_deadline(
       std::chrono::steady_clock::now() +
       std::chrono::milliseconds(static_cast<std::int64_t>(limits.max_millis)));
@@ -7561,6 +8252,93 @@ bool Instance::tick(std::int32_t tick, std::string* error) {
   } catch (const std::bad_alloc&) {
     impl_->report.ok = false;
     *error = "out of memory executing the tick handler";
+    return false;
+  }
+}
+
+bool Instance::command(std::uint32_t handler_id, const CommandSender& sender,
+                       const CommandArgs& args, CommandResult* result, std::string* error) {
+  if (result == nullptr) {
+    *error = "handle-command needs a result destination";
+    return false;
+  }
+  *result = CommandResult{};
+  if (!impl_->started || impl_->stopped) {
+    *error = "the instance is not running";
+    return false;
+  }
+  if (!impl_->has_command_callback) {
+    *error = "the component has no hosted handle-command callback";
+    return false;
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(static_cast<std::int64_t>(impl_->limits.max_millis));
+  impl_->machine->set_deadline(deadline);
+  try {
+    if (!impl_->machine->call_command(handler_id, sender, args, result, error)) {
+      impl_->report.ok = false;
+      impl_->report.error = impl_->report.file + ": " + *error;
+      return false;
+    }
+    return true;
+  } catch (const Stop& stop) {
+    impl_->report.ok = false;
+    if (stop.kind == StopKind::Refuse) {
+      impl_->report.error = impl_->report.file + ": " + stop.message;
+    } else {
+      impl_->report.trap = stop.message;
+      impl_->report.budget_exhausted = stop.kind == StopKind::Budget;
+    }
+    *error = stop.message;
+    return false;
+  } catch (const std::bad_alloc&) {
+    impl_->report.ok = false;
+    *error = "out of memory executing the command handler";
+    return false;
+  }
+}
+
+bool Instance::suggest(std::uint32_t handler_id, const CommandSender& sender,
+                       const CommandSuggestionRequest& request, CommandSuggestions* result,
+                       std::string* error) {
+  if (result == nullptr) {
+    *error = "handle-command-suggestion needs a result destination";
+    return false;
+  }
+  *result = CommandSuggestions{};
+  if (!impl_->started || impl_->stopped) {
+    *error = "the instance is not running";
+    return false;
+  }
+  if (!impl_->has_command_suggestion_callback) {
+    *error = "the component has no hosted handle-command-suggestion callback";
+    return false;
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(static_cast<std::int64_t>(impl_->limits.max_millis));
+  impl_->machine->set_deadline(deadline);
+  try {
+    if (!impl_->machine->call_command_suggestion(handler_id, sender, request, result, error)) {
+      impl_->report.ok = false;
+      impl_->report.error = impl_->report.file + ": " + *error;
+      return false;
+    }
+    return true;
+  } catch (const Stop& stop) {
+    impl_->report.ok = false;
+    if (stop.kind == StopKind::Refuse) {
+      impl_->report.error = impl_->report.file + ": " + stop.message;
+    } else {
+      impl_->report.trap = stop.message;
+      impl_->report.budget_exhausted = stop.kind == StopKind::Budget;
+    }
+    *error = stop.message;
+    return false;
+  } catch (const std::bad_alloc&) {
+    impl_->report.ok = false;
+    *error = "out of memory executing the command suggestion handler";
     return false;
   }
 }

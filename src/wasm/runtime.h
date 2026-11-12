@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -96,6 +97,27 @@ struct PlayerPose {
   double z = 0.0;
   float yaw = 0.0f;
   float pitch = 0.0f;
+};
+
+// The live stance predicates of one player, read under the registry lock.
+struct PlayerFlags {
+  bool sneaking = false;
+  bool sprinting = false;
+  bool on_ground = false;
+};
+
+// The live permission, hotbar and menu state of one player, read under the
+// registry lock. `permission_level` is the ops.json level (0..4), not a
+// fabricated default; `open_inventory` means a menu beyond the player's own.
+struct PlayerStatus {
+  std::int32_t permission_level = 0;
+  std::uint8_t selected_slot = 0;
+  bool flying = false;
+  bool open_inventory = false;
+  // The live keep-alive round trip in milliseconds and the client's language
+  // as an index into Pumpkin's `common.locale` enum (en-us is 25).
+  std::uint32_t ping_ms = 0;
+  std::uint32_t locale = 25;
 };
 
 // The live vitals of one player, read under the registry lock. `max_health`
@@ -180,6 +202,67 @@ struct CommandRegistration {
   std::vector<CommandNodeRegistration> nodes;
 };
 
+// The invoker a host passes to `handle-command`. The resource the guest sees is
+// built by the runtime from this value; it is not a live session object, so a
+// plugin cannot retain a player handle past the callback.
+struct CommandSender {
+  std::string name;
+  std::string player_name;
+  bool is_player = true;
+  bool is_console = false;
+  std::int32_t permission_level = 0;
+  std::uint32_t locale = 25;
+  bool has_position = false;
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  bool receive_feedback = true;
+  bool broadcast_console_to_ops = true;
+  bool track_output = true;
+};
+
+// The subset of Pumpkin's `arg` variant the host can carry. `simple` is a
+// plain string for literals and unresolved argument types; bool and time keep
+// their real scalar payloads.
+struct CommandArg {
+  std::string type = "simple";
+  std::string text;
+  bool bool_value = false;
+  std::int32_t int_value = 0;
+};
+
+using CommandArgs = std::map<std::string, CommandArg>;
+
+// The guest's `result<s32, command-error>`. An error is kept as text naming the
+// variant case (Pumpkin v0.2's invalid-consumption, invalid-requirement,
+// permission-denied or command-failed) because that is what the sender can act
+// on; the callback still runs and its own messages reach the sender through
+// Host::command_message.
+struct CommandResult {
+  bool ok = false;
+  std::int32_t success = 0;
+  std::string error;
+};
+
+// One live tab-completion request. The guest sees the command prefix, the
+// cursor position, the start of the word being completed, and the remaining
+// word prefix.
+struct CommandSuggestionRequest {
+  std::string input;
+  std::uint32_t cursor = 0;
+  std::uint32_t start = 0;
+  std::string remaining;
+};
+
+// The suggestion record the guest returns. `tooltips` is aligned with
+// `values`; a null entry means the guest supplied no tooltip for that value.
+struct CommandSuggestions {
+  std::uint32_t start = 0;
+  std::uint32_t length = 0;
+  std::vector<std::string> values;
+  std::vector<std::optional<TextComponent>> tooltips;
+};
+
 // Pumpkin v0.2's `marketplace-metadata` record. A host that has not verified a
 // signed plugin returns false, which the runtime lowers to `none`.
 struct MarketplaceMetadata {
@@ -240,6 +323,15 @@ public:
   virtual bool player_pose(std::string_view /*name*/, PlayerPose* /*out*/) {
     return false;
   }
+  // Pumpkin's `player.get-world`. The host answers the dimension name the
+  // player is in; false means the player is no longer in the live registry.
+  virtual bool player_world(std::string_view /*name*/, std::string* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.is-sneaking`, `is-sprinting` and `is-on-ground`.
+  virtual bool player_flags(std::string_view /*name*/, PlayerFlags* /*out*/) {
+    return false;
+  }
   // Pumpkin's `player.get-gamemode`. The WIT enum lowers to a signed 32-bit
   // canonical value; false means the player is no longer in the live registry.
   virtual bool player_gamemode(std::string_view /*name*/, std::int32_t* /*out*/) {
@@ -278,6 +370,12 @@ public:
   // camera, so the live snapshot's entity id is the camera target. False means
   // the handle is stale rather than reporting a fabricated entity.
   virtual bool player_camera_entity_id(std::string_view /*name*/, std::int32_t* /*out*/) {
+    return false;
+  }
+  // Pumpkin's `player.get-permission-level`, `get-selected-slot`, `is-flying`,
+  // `has-open-inventory`, `get-ping` and `get-locale`. One registry read
+  // answers the six scalars; false means the player handle is stale.
+  virtual bool player_status(std::string_view /*name*/, PlayerStatus* /*out*/) {
     return false;
   }
   // Pumpkin's `player.send-system-message(text, overlay)`. `overlay` asks for
@@ -324,6 +422,16 @@ public:
   // Pumpkin's `context.register-command`. The command resource's handle has
   // already been resolved; this is the host's chance to publish it.
   virtual void register_command(const CommandRegistration& /*command*/) {}
+  // A command callback's feedback. `channel` is 0 for chat, 1 for system chat
+  // and 2 for an error; a host without a command channel falls back to the
+  // ordinary message sink.
+  virtual void command_message(std::string_view /*sender*/, std::string_view text,
+                               std::int32_t /*channel*/) {
+    message(text);
+  }
+  // The success count a command reports through its sender. A host that does
+  // not track command output accepts it as a no-op.
+  virtual void command_success_count(std::string_view /*sender*/, std::int32_t /*count*/) {}
   // Pumpkin's `context.get-data-folder`. The runtime gives a plugin no direct
   // filesystem, so the host names the folder it would hand this plugin. The
   // default is deterministic for a host with no per-plugin directory.
@@ -582,6 +690,16 @@ public:
   // `context.register-event`. A plugin with no tick handler, or one that has
   // not started, is a successful no-op.
   bool tick(std::int32_t tick, std::string* error);
+  // Dispatches one registered command to the component's `handle-command`
+  // export. False means this instance has no hosted command callback or the
+  // call itself failed; an executed guest refusal is reported in `result`.
+  bool command(std::uint32_t handler_id, const CommandSender& sender, const CommandArgs& args,
+               CommandResult* result, std::string* error);
+  // Dispatches one registered command suggestion. The request is a live tab
+  // completion prefix; the callback returns the replacement range and values.
+  bool suggest(std::uint32_t handler_id, const CommandSender& sender,
+               const CommandSuggestionRequest& request, CommandSuggestions* result,
+               std::string* error);
   const RunReport& report() const;
 
 private:

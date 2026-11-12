@@ -54,6 +54,23 @@ struct PreparedComponent {
   std::uint32_t task_callback = 0;
   bool task_callback_status = false;
   bool task_callback_async = false;
+  // A hosted `handle-command`: the callback shape writes a
+  // `result<s32, command-error>` area and returns its pointer, and the stackful
+  // async shape returns no core value and reports the same result through
+  // `task.return`, which the host awaits (`command_callback_async`).
+  bool has_command_callback = false;
+  std::uint32_t command_callback = 0;
+  // The export completes through `task.return` (the stackful async form) rather
+  // than writing a result area and returning its pointer. A compiler emits the
+  // callback form for a sync export and the stackful form for an async one.
+  bool command_callback_async = false;
+  // A synchronous `handle-command-suggestion` with the nine-i32 request shape
+  // and a pointer to `command-suggestions` in return. The async v0.2 export is
+  // wider and is not hosted yet.
+  bool has_command_suggestion_callback = false;
+  std::uint32_t command_suggestion_callback = 0;
+  bool has_command_suggestion_post_return = false;
+  std::uint32_t command_suggestion_post_return = 0;
   std::string file;
   std::string sha256;
   std::uint64_t size = 0;

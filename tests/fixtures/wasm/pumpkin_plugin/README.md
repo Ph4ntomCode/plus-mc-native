@@ -8,15 +8,20 @@ trait and calls the generated `pumpkin:plugin` bindings.
 The world keeps Pumpkin v0.2's real package, interface and member names for the
 members the host backs: `logging.log`, `server.get-player-count`, `server.get-all-players`, `server.get-player-count-in-world`, `server.get-players-in-world`, `server.get-motd`,
 `server.get-world-by-name`, `server.get-player-by-name`, `player.get-id`, `player.get-name`,
-`player.get-position`, `player.get-yaw`,`player.get-pitch`, `player.get-gamemode`, `player.get-health`,
-`player.get-max-health`, `player.get-food-level`, `player.get-saturation`,
+`player.get-position`, `player.get-yaw`,`player.get-pitch`, `player.get-gamemode`, `player.get-permission-level`,
+`player.get-world`, `player.is-sneaking`, `player.is-sprinting`, `player.is-on-ground`,
+`player.get-health`, `player.get-max-health`, `player.get-food-level`, `player.get-saturation`,
 `player.get-exhaustion`, `player.get-absorption`, `player.get-experience-level`,
-`player.get-experience-progress`, `player.get-experience-points`, `player.get-camera-entity-id`, `server.broadcast`,
+`player.get-experience-progress`, `player.get-experience-points`, `player.get-camera-entity-id`,
+`player.get-selected-slot`, `player.is-flying`, `player.has-open-inventory`, `server.broadcast`,
 `context.register-event`, `context.register-command`, `context.register-permission`,
-`context.get-marketplace-metadata`, `context.get-data-folder`, the command resource
+`context.get-marketplace-metadata`, `context.get-data-folder`, the command-sender resource (`get-name`, the three send methods, success count, player/console/as-player, permission level, position, locale and feedback flags), `consumed-args.get-value`, the command resource
 (`constructor`, `then`, `execute-with-handler-id`) and its `command-node`
 builder (`literal`, `argument` with all 53 `argument-type` cases, nested `then`,
-execute/suggest/require handlers), the `scheduler` delayed/repeating/cancel calls, `uuid`
+execute/suggest/require handlers; the live server now dispatches the synchronous
+`handle-command` and `handle-command-suggestion` callbacks with those sender/args
+handles and returns the plugin's completion values; the tracked arg variant
+covers simple, bool and time only), the `scheduler` delayed/repeating/cancel calls, `uuid`
 generate/parse/format, `i18n` translation loading/lookup, `item-stack`
 identity/count, durability, enchantment and lore operations,
 `world.get-time-of-day`, `world.is-raining`,
@@ -34,6 +39,8 @@ export init-plugin: func();
 export on-load: func(ctx: context);
 export on-unload: func(ctx: context);
 export handle-event: func(event-id: u32, server: server, event: event) -> event;
+export handle-command: func(command-id: u32, sender: command-sender, server: server, args: consumed-args) -> result<s32, command-error>;
+export handle-command-suggestion: func(handler-id: u32, sender: command-sender, server: server, request: suggestion-request) -> command-suggestions;
 export handle-task: func(handler-id: u32, server: server);
 ```
 
@@ -72,7 +79,7 @@ reads the player count, enumerates all connected players, reads its per-world co
 looks up `minecraft:overworld`, reads time, rain, thunder and a block state id, calls
 `world.set-block` at `(2, 64, -3)` with a real 15-field `block` record (default state
 7), logs the result, calls `server.broadcast("compiled broadcast")`, looks up the
-player named `Buffy`, reads the host-issued handle's UUID, name, position, yaw, pitch, gamemode, health, max health, food, saturation, exhaustion, absorption, experience values and camera entity id
+player named `Buffy`, reads the host-issued handle's UUID, name, position, yaw, pitch, gamemode, world time, sneak/sprint/ground flags, health, max health, food, saturation, exhaustion, absorption, experience values and camera entity id
 (and, with `--host-player Buffy`, builds a styled text resource
 and calls `player.send-system-message` with `overlay=true`) and calls
 `player.chat("compiled player chat")` on that host-issued handle; on load and unload
@@ -82,8 +89,11 @@ the chat and system-message calls are skipped. The handles are typed and
 instance-scoped, and a dropped handle is invalid; there is no fabricated handle. The live server dispatches every
 tick to `handle-event` and to `handle-task`; the delayed and repeating tasks log
 `task 11` / `task 12`, the cancelled task logs nothing, and the fixture logs every
-twentieth tick. `tests/wasm_server_test.py` waits for both callbacks. Unlisted
-interfaces and WASI imports are deterministic stubs.
+twentieth tick. A live `/compiled sub h` tab-completion dispatches suggestion handler 22 and returns
+`hello`/`help`, with a `hello tooltip` text component attached to `hello`; a live `/compiled sub hello` dispatches handler 26,
+reads the sender and the greedy `label` argument, sends a system-chat reply and
+logs the callback. `tests/wasm_server_test.py` waits for the tick, command and
+feedback paths. Unlisted interfaces and WASI imports are deterministic stubs.
 
 ## Rebuild
 
@@ -94,7 +104,7 @@ cp target/wasm32-wasip1/release/compiled_plugin.wasm ../pumpkin_plugin.wasm
 
 `src/bindings.rs` and `target/` are generated by cargo-component and ignored. The
 checked-in binary's SHA-256 is
-`312c9656007e9580d7dad323bd0489e2028a8b6fe4bb16fa9ef83224bd0027be`.
+`ae44be4cd31c4da3543d377b3f0794e99e10812f3bdd59671c8a2f3f69952793`.
 
 cargo-component 0.21.1 generates synchronous Rust wrappers for the async imports
 (`[async method]player.chat`, `[async method]world.set-block` and

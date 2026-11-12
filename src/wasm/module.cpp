@@ -112,6 +112,8 @@ const std::vector<HostFunctionRef>& host_surface() {
       // the same player-chat sink. `player_get_name` takes the handle and the
       // guest's two-word string return area.
       {"player_get_name", "(i32,i32)->()"},
+      {"player_get_ping", "(i32)->(i32)"},
+      {"player_get_locale", "(i32)->(i32)"},
       {"player_get_position", "(i32,i32)->()"},
       {"player_get_yaw", "(i32)->(f32)"},
       {"player_get_pitch", "(i32)->(f32)"},

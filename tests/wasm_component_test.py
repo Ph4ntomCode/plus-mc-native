@@ -271,6 +271,26 @@ def main():
             "plusmc:host/player_get_gamemode" in text
         ), text
         assert (
+            "backed: [method]player.get-permission-level  func() -> permission-level -> "
+            "plusmc:host/player_get_permission_level" in text
+        ), text
+        assert (
+            "backed: [method]player.get-world  func() -> %world -> "
+            "plusmc:host/player_get_world" in text
+        ), text
+        assert (
+            "backed: [method]player.is-sneaking  func() -> bool -> "
+            "plusmc:host/player_is_sneaking" in text
+        ), text
+        assert (
+            "backed: [method]player.is-sprinting  func() -> bool -> "
+            "plusmc:host/player_is_sprinting" in text
+        ), text
+        assert (
+            "backed: [method]player.is-on-ground  func() -> bool -> "
+            "plusmc:host/player_is_on_ground" in text
+        ), text
+        assert (
             "backed: [method]player.get-health  func() -> f32 -> "
             "plusmc:host/player_get_health" in text
         ), text
@@ -309,6 +329,18 @@ def main():
         assert (
             "backed: [method]player.get-camera-entity-id  func() -> u32 -> "
             "plusmc:host/player_get_camera_entity_id" in text
+        ), text
+        assert (
+            "backed: [method]player.get-selected-slot  func() -> u8 -> "
+            "plusmc:host/player_get_selected_slot" in text
+        ), text
+        assert (
+            "backed: [method]player.is-flying  func() -> bool -> "
+            "plusmc:host/player_is_flying" in text
+        ), text
+        assert (
+            "backed: [method]player.has-open-inventory  func() -> bool -> "
+            "plusmc:host/player_has_open_inventory" in text
         ), text
         assert (
             "backed: [method]player.chat  async func(message: string) -> "
@@ -431,6 +463,16 @@ def main():
             "[method]player.get-pitch  func() -> f32 -> plusmc:host/player_get_pitch",
             "[method]player.get-gamemode  func() -> game-mode -> "
             "plusmc:host/player_get_gamemode",
+            "[method]player.get-permission-level  func() -> permission-level -> "
+            "plusmc:host/player_get_permission_level",
+            "[method]player.get-world  func() -> %world -> "
+            "plusmc:host/player_get_world",
+            "[method]player.is-sneaking  func() -> bool -> "
+            "plusmc:host/player_is_sneaking",
+            "[method]player.is-sprinting  func() -> bool -> "
+            "plusmc:host/player_is_sprinting",
+            "[method]player.is-on-ground  func() -> bool -> "
+            "plusmc:host/player_is_on_ground",
             "[method]player.get-health  func() -> f32 -> "
             "plusmc:host/player_get_health",
             "[method]player.get-max-health  func() -> f32 -> "
@@ -451,6 +493,16 @@ def main():
             "plusmc:host/player_get_experience_points",
             "[method]player.get-camera-entity-id  func() -> u32 -> "
             "plusmc:host/player_get_camera_entity_id",
+            "[method]player.get-selected-slot  func() -> u8 -> "
+            "plusmc:host/player_get_selected_slot",
+            "[method]player.is-flying  func() -> bool -> "
+            "plusmc:host/player_is_flying",
+            "[method]player.has-open-inventory  func() -> bool -> "
+            "plusmc:host/player_has_open_inventory",
+            "[method]player.get-ping  func() -> u32 -> "
+            "plusmc:host/player_get_ping",
+            "[method]player.get-locale  func() -> locale -> "
+            "plusmc:host/player_get_locale",
             "[method]player.send-system-message  func(text: text-component, "
             "overlay: bool) -> plusmc:host/player_send_system_message",
             "[method]player.chat  async func(message: string) -> "
@@ -722,6 +774,34 @@ def main():
             for backed in entry["backed"]
         ), compiled_report
         print("PASS compiled full-surface component maps to stubs")
+
+        # The checked-in fixture now declares the command-sender and
+        # consumed-args resources. The adapter must name a host call for each
+        # tracked member even though only a command callback can create the
+        # handles that reach them.
+        fixture = (
+            Path(__file__).resolve().parent
+            / "fixtures"
+            / "wasm"
+            / "pumpkin_plugin.wasm"
+        )
+        fixture_report = json.loads(run(adapt_cli, [fixture, "--json"]).stdout)
+        command_import = next(
+            entry for entry in fixture_report["imports"]
+            if entry["name"].startswith("pumpkin:plugin/command@")
+        )
+        assert command_import["unbacked"] == [], command_import
+        assert any(
+            "[method]command-sender.get-name" in member
+            and member.endswith("plusmc:host/command_sender_get_name")
+            for member in command_import["backed"]
+        ), command_import
+        assert any(
+            "[method]consumed-args.get-value" in member
+            and member.endswith("plusmc:host/consumed_args_get_value")
+            for member in command_import["backed"]
+        ), command_import
+        print("PASS command-sender and consumed-args are mapped")
 
         # A component that imports a tracked interface plus an unlisted one is
         # partial: the unlisted interface is a deterministic stub. The gate

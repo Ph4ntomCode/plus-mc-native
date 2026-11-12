@@ -4,6 +4,7 @@ world plugin {
     use context.{context};
     use event.{event};
     use server.{server};
+    use command.{command-sender, consumed-args, command-error, suggestion-request, command-suggestions};
 
     import logging;
     import command;
@@ -22,5 +23,7 @@ world plugin {
     export on-load: func(ctx: context);
     export on-unload: func(ctx: context);
     export handle-event: func(event-id: u32, server: server, event: event) -> event;
+    export handle-command: func(command-id: u32, sender: command-sender, server: server, args: consumed-args) -> result<s32, command-error>;
+    export handle-command-suggestion: func(handler-id: u32, sender: command-sender, server: server, request: suggestion-request) -> command-suggestions;
     export handle-task: func(handler-id: u32, server: server);
 }

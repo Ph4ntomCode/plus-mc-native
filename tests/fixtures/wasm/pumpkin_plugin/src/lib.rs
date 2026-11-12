@@ -8,7 +8,10 @@ use bindings::pumpkin::plugin::common::{
 };
 use bindings::pumpkin::plugin::data_components::DataComponent;
 use bindings::pumpkin::plugin::enchantments::{AttributeModifierSlot, Enchantment};
-use bindings::pumpkin::plugin::command::{ArgumentType, CommandNode, StringType};
+use bindings::pumpkin::plugin::command::{
+    Arg, ArgumentType, CommandError, CommandNode, CommandSender, CommandSuggestion,
+    CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
+};
 use bindings::pumpkin::plugin::event::{Event, EventPriority, EventType};
 use bindings::pumpkin::plugin::i18n;
 use bindings::pumpkin::plugin::item_stack;
@@ -100,6 +103,21 @@ fn report(ctx: bindings::Context, phase: &str) {
         );
         let gamemode = player.get_gamemode() as u8;
         logging::log(Level::Info, &format!("player gamemode={gamemode}"));
+        let player_world = player.get_world();
+        let player_world_time = player_world.get_time_of_day();
+        logging::log(
+            Level::Info,
+            &format!("player world-time={player_world_time}"),
+        );
+        let sneaking = player.is_sneaking();
+        let sprinting = player.is_sprinting();
+        let on_ground = player.is_on_ground();
+        logging::log(
+            Level::Info,
+            &format!(
+                "player flags sneaking={sneaking} sprinting={sprinting} on-ground={on_ground}"
+            ),
+        );
         let health = player.get_health();
         logging::log(Level::Info, &format!("player health={health}"));
         let max_health = player.get_max_health();
@@ -130,6 +148,22 @@ fn report(ctx: bindings::Context, phase: &str) {
         logging::log(
             Level::Info,
             &format!("player camera-entity={camera_entity_id}"),
+        );
+        let permission_level = player.get_permission_level() as u8;
+        let selected_slot = player.get_selected_slot();
+        let flying = player.is_flying();
+        let open_inventory = player.has_open_inventory();
+        logging::log(
+            Level::Info,
+            &format!(
+                "player state permission={permission_level} slot={selected_slot} flying={flying} open-inventory={open_inventory}"
+            ),
+        );
+        let ping = player.get_ping();
+        let locale = player.get_locale() as u32;
+        logging::log(
+            Level::Info,
+            &format!("player network ping={ping} locale={locale}"),
         );
         let message = TextComponent::text("compiled system message");
         message.add_text(" for Buffy");
@@ -477,12 +511,26 @@ impl Guest for Component {
 
     fn handle_event(
         _event_id: u32,
-        _server: bindings::Server,
+        server: bindings::Server,
         event: Event,
     ) -> Event {
         if let Event::ServerTickStartEvent(data) = &event {
             if data.tick % 20 == 0 {
                 logging::log(Level::Info, &format!("tick {}", data.tick));
+                if let Some(player) = server.get_player_by_name("Buffy") {
+                    let permission = player.get_permission_level() as u8;
+                    let slot = player.get_selected_slot();
+                    let flying = player.is_flying();
+                    let open_inventory = player.has_open_inventory();
+                    let ping = player.get_ping();
+                    let locale = player.get_locale() as u32;
+                    logging::log(
+                        Level::Info,
+                        &format!(
+                            "live player state permission={permission} slot={slot} flying={flying} open-inventory={open_inventory} ping={ping} locale={locale}"
+                        ),
+                    );
+                }
             }
         }
         event
@@ -490,6 +538,63 @@ impl Guest for Component {
 
     fn handle_task(handler_id: u32, _server: bindings::Server) {
         logging::log(Level::Info, &format!("task {handler_id}"));
+    }
+
+    fn handle_command_suggestion(
+        handler_id: u32,
+        sender: CommandSender,
+        _server: bindings::Server,
+        request: SuggestionRequest,
+    ) -> CommandSuggestions {
+        let name = sender.get_name();
+        logging::log(
+            Level::Info,
+            &format!(
+                "suggestion handler={handler_id} sender={name} input={} cursor={} start={} remaining={}",
+                request.input, request.cursor, request.start, request.remaining
+            ),
+        );
+        let values = ["hello", "help"]
+            .iter()
+            .map(|value| CommandSuggestion {
+                value: (*value).to_string(),
+                tooltip: if *value == "hello" {
+                    Some(TextComponent::text("hello tooltip"))
+                } else {
+                    None
+                },
+            })
+            .collect();
+        CommandSuggestions {
+            start: request.start,
+            length: request.remaining.len() as u32,
+            values,
+        }
+    }
+
+    fn handle_command(
+        command_id: u32,
+        sender: CommandSender,
+        _server: bindings::Server,
+        args: ConsumedArgs,
+    ) -> Result<i32, CommandError> {
+        let name = sender.get_name();
+        let player = sender.is_player();
+        let permission = sender.permission_level() as u8;
+        let locale = sender.get_locale() as u32;
+        let label = match args.get_value("label") {
+            Arg::Simple(value) => value,
+            _ => String::new(),
+        };
+        logging::log(
+            Level::Info,
+            &format!(
+                "command id={command_id} sender={name} player={player} permission={permission} locale={locale} label={label}"
+            ),
+        );
+        let message = format!("compiled command {command_id} for {name}");
+        sender.send_message(TextComponent::text(&message));
+        Ok(1)
     }
 }
 

@@ -1,4 +1,75 @@
 interface command {
+    use common.{position, locale};
+    use player.{player};
+    use text.{text-component};
+
+    enum permission-level {
+        zero,
+        one,
+        two,
+        three,
+        four,
+    }
+
+    record suggestion-request {
+        input: string,
+        cursor: u32,
+        start: u32,
+        remaining: string,
+    }
+
+    record command-suggestion {
+        value: string,
+        tooltip: option<text-component>,
+    }
+
+    record command-suggestions {
+        start: u32,
+        length: u32,
+        values: list<command-suggestion>,
+    }
+
+    variant command-error {
+        invalid-consumption(option<string>),
+        invalid-requirement,
+        permission-denied,
+        command-failed(text-component),
+    }
+
+    // The fixture exercises the scalar command arguments. The full upstream
+    // variant is wider; unsupported cases are not fabricated by the host.
+    variant arg {
+        simple(string),
+        %bool(bool),
+        time(s32),
+        // A payload with 8-byte alignment keeps the trimmed fixture's canonical
+        // layout identical to the real v0.2 `arg` variant, where `pos3d` and
+        // other wide cases put the payload at offset 8.
+        pos3d(tuple<f64, f64, f64>),
+    }
+
+    resource command-sender {
+        get-name: func() -> string;
+        send-message: func(text: text-component);
+        send-system-message: func(text: text-component);
+        send-error: func(text: text-component);
+        set-success-count: func(count: s32);
+        is-player: func() -> bool;
+        is-console: func() -> bool;
+        as-player: func() -> option<player>;
+        permission-level: func() -> permission-level;
+        has-permission-level: func(level: permission-level) -> bool;
+        position: func() -> option<position>;
+        get-locale: func() -> locale;
+        should-receive-feedback: func() -> bool;
+        should-broadcast-console-to-ops: func() -> bool;
+        should-track-output: func() -> bool;
+    }
+
+    resource consumed-args {
+        get-value: func(key: string) -> arg;
+    }
+
     enum string-type {
         single-word,
         quotable,

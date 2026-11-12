@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -231,11 +232,11 @@ class ServerHost final : public mc::wasm::Host {
 public:
   ServerHost(std::string name, fs::path config_path, const SessionSettings& settings)
       : name_(std::move(name)), data_folder_(config_path.parent_path() / config_path.stem()),
-        config_(name_, std::move(config_path)), max_players_(settings.max_players),
-        view_distance_(settings.view_distance), simulation_distance_(settings.simulation_distance),
+        config_(name_, std::move(config_path)), motd_(settings.motd),
+        max_players_(settings.max_players), view_distance_(settings.view_distance),
+        simulation_distance_(settings.simulation_distance),
         default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
-        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled),
-        motd_(settings.motd) {}
+        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -320,6 +321,43 @@ public:
     if (!lookup_player_snapshot(std::string(name), &snapshot))
       return false;
     *out = snapshot.gamemode;
+    return true;
+  }
+
+  bool player_world(std::string_view name, std::string* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    *out = snapshot.world;
+    return true;
+  }
+
+  bool player_flags(std::string_view name, mc::wasm::PlayerFlags* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    out->sneaking = snapshot.sneaking;
+    out->sprinting = snapshot.sprinting;
+    out->on_ground = snapshot.on_ground;
+    return true;
+  }
+
+  bool player_status(std::string_view name, mc::wasm::PlayerStatus* out) override {
+    if (out == nullptr)
+      return false;
+    PlayerSnapshot snapshot;
+    if (!lookup_player_snapshot(std::string(name), &snapshot))
+      return false;
+    out->permission_level = snapshot.permission_level;
+    out->selected_slot = snapshot.selected_slot;
+    out->flying = snapshot.flying;
+    out->open_inventory = snapshot.open_inventory;
+    out->ping_ms = snapshot.ping_ms;
+    out->locale = snapshot.locale;
     return true;
   }
 
@@ -583,6 +621,30 @@ public:
     context_player_ = std::move(player);
   }
 
+  void register_command(const mc::wasm::CommandRegistration& command) override {
+    commands_.push_back(command);
+  }
+
+  const std::vector<mc::wasm::CommandRegistration>& commands() const {
+    return commands_;
+  }
+
+  void command_message(std::string_view sender, std::string_view text,
+                       std::int32_t /*channel*/) override {
+    if (sender.empty()) {
+      mc::log::info("wasm: [", name_, "] ", text);
+      return;
+    }
+    const MessageResult result = plugin_player_message(std::string(sender), std::string(text));
+    if (result != MessageResult::Ok)
+      mc::log::warn("wasm: [", name_, "] feedback to ", sender, " refused (",
+                    static_cast<int>(result), ")");
+  }
+
+  void command_success_count(std::string_view /*sender*/, std::int32_t count) override {
+    last_success_count_ = count;
+  }
+
 private:
   std::string name_;
   fs::path data_folder_;
@@ -596,6 +658,8 @@ private:
   std::int32_t difficulty_ = 2;
   bool online_mode_ = true;
   bool whitelist_enabled_ = false;
+  std::vector<mc::wasm::CommandRegistration> commands_;
+  std::int32_t last_success_count_ = 0;
 };
 
 mc::wasm::Limits server_limits() {
@@ -617,12 +681,22 @@ std::string refusal_reasons(const mc::wasm::PackageReport& gate) {
 
 } // namespace
 
+mc::net::ComponentNode wasm_text_node(const mc::wasm::TextComponent& text) {
+  return text_node(text);
+}
+
 struct WasmPlugins::Loaded {
   std::string name;
   std::string version;
   std::string module;
   std::unique_ptr<ServerHost> host;
   std::unique_ptr<mc::wasm::Instance> instance;
+  std::vector<mc::wasm::CommandRegistration> commands;
+};
+
+struct WasmPlugins::CommandRoute {
+  Loaded* plugin = nullptr;
+  mc::wasm::CommandRegistration registration;
 };
 
 WasmPlugins::WasmPlugins() = default;
@@ -713,9 +787,23 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     loaded->module = gate.module.file;
     loaded->host = std::move(host);
     loaded->instance = std::move(instance);
+    loaded->commands = loaded->host->commands();
+    Loaded* loaded_ptr = loaded.get();
     plugins_.push_back(std::move(loaded));
+    for (const mc::wasm::CommandRegistration& registration : loaded_ptr->commands) {
+      auto route = std::make_unique<CommandRoute>();
+      route->plugin = loaded_ptr;
+      route->registration = registration;
+      command_routes_.push_back(std::move(route));
+    }
     info_.push_back(WasmPluginInfo{name, gate.package.version, gate.module.file, true, report.steps,
                                    report.millis});
+  }
+  // The session's cached command packet keys off this counter.
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!command_routes_.empty())
+      ++command_generation_;
   }
   return true;
 }
@@ -723,6 +811,7 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
 void WasmPlugins::tick(std::uint64_t ticks) {
   if (ticks == 0)
     return;
+  std::lock_guard<std::mutex> lock(mutex_);
   ticks_ += ticks;
   for (const auto& plugin : plugins_) {
     std::string error;
@@ -731,7 +820,276 @@ void WasmPlugins::tick(std::uint64_t ticks) {
   }
 }
 
+bool WasmPlugins::run_command(std::string_view name, const std::vector<std::string>& args,
+                              const WasmCommandSender& sender, WasmCommandOutcome* outcome) {
+  if (outcome == nullptr)
+    return false;
+  *outcome = WasmCommandOutcome{};
+  const auto lower = [](std::string text) {
+    for (char& c : text)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const std::string wanted = lower(std::string(name));
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& route : command_routes_) {
+    const mc::wasm::CommandRegistration& registration = route->registration;
+    bool matches = lower(registration.name) == wanted;
+    for (const std::string& alias : registration.aliases)
+      if (!matches)
+        matches = lower(alias) == wanted;
+    if (!matches)
+      continue;
+
+    outcome->handled = true;
+    const std::vector<mc::wasm::CommandNodeRegistration>* children = &registration.nodes;
+    const mc::wasm::CommandNodeRegistration* selected = nullptr;
+    std::vector<std::pair<const mc::wasm::CommandNodeRegistration*, std::string>> consumed;
+    bool valid = true;
+    for (std::size_t index = 0; index < args.size();) {
+      const mc::wasm::CommandNodeRegistration* literal = nullptr;
+      std::vector<const mc::wasm::CommandNodeRegistration*> arguments;
+      for (const mc::wasm::CommandNodeRegistration& node : *children) {
+        if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Literal &&
+            lower(node.name) == lower(args[index])) {
+          literal = &node;
+          break;
+        }
+        if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Argument)
+          arguments.push_back(&node);
+      }
+      const auto accepts = [&args, index](const mc::wasm::CommandNodeRegistration& node) {
+        const std::string& type = node.argument.type;
+        const std::string& token = args[index];
+        if (type == "integer" || type == "long" || type == "time") {
+          std::int64_t parsed = 0;
+          const auto result =
+              std::from_chars(token.data(), token.data() + token.size(), parsed);
+          return result.ec == std::errc() && result.ptr == token.data() + token.size();
+        }
+        if (type == "bool")
+          return token == "true" || token == "false";
+        // A string argument (including the client's greedy form) accepts any
+        // remaining token; it is the fallback for a word the numeric parsers
+        // refused.
+        return true;
+      };
+      const mc::wasm::CommandNodeRegistration* argument = nullptr;
+      for (const mc::wasm::CommandNodeRegistration* candidate : arguments) {
+        if (accepts(*candidate)) {
+          argument = candidate;
+          break;
+        }
+      }
+      const mc::wasm::CommandNodeRegistration* node = literal != nullptr ? literal : argument;
+      if (node == nullptr) {
+        valid = false;
+        break;
+      }
+      if (node->kind == mc::wasm::CommandNodeRegistration::Kind::Argument) {
+        std::string value = args[index++];
+        if (node->argument.type == "string" && node->argument.string_type == 2) {
+          while (index < args.size()) {
+            value += " ";
+            value += args[index++];
+          }
+        }
+        consumed.emplace_back(node, std::move(value));
+      } else {
+        ++index;
+      }
+      selected = node;
+      children = &node->children;
+    }
+
+    if (!valid || (selected != nullptr && !selected->executable)) {
+      outcome->ok = false;
+      outcome->error = "Invalid arguments for /" + registration.name;
+      return true;
+    }
+
+    const std::uint32_t handler =
+        selected != nullptr && selected->execute_handler_id
+            ? *selected->execute_handler_id
+            : registration.handler_id;
+    mc::wasm::CommandArgs values;
+    for (const auto& [node, value] : consumed) {
+      mc::wasm::CommandArg arg;
+      arg.text = value;
+      if (node->argument.type == "bool") {
+        arg.type = "bool";
+        arg.bool_value = value == "true" || value == "1";
+      } else if (node->argument.type == "time") {
+        arg.type = "time";
+        int parsed = 0;
+        const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+        if (result.ec == std::errc() && result.ptr == value.data() + value.size())
+          arg.int_value = parsed;
+      }
+      values[node->name] = std::move(arg);
+    }
+
+    mc::wasm::CommandSender runtime_sender;
+    runtime_sender.name = sender.name;
+    runtime_sender.player_name = sender.player_name;
+    runtime_sender.is_player = sender.is_player;
+    runtime_sender.permission_level = sender.permission_level;
+    runtime_sender.locale = sender.locale;
+    runtime_sender.has_position = sender.has_position;
+    runtime_sender.x = sender.x;
+    runtime_sender.y = sender.y;
+    runtime_sender.z = sender.z;
+
+    mc::wasm::CommandResult result;
+    std::string error;
+    if (!route->plugin->instance->command(handler, runtime_sender, values, &result, &error)) {
+      outcome->ok = false;
+      outcome->error = error.empty() ? "plugin command failed" : error;
+      return true;
+    }
+    outcome->ok = result.ok;
+    outcome->success = result.success;
+    outcome->error = result.error;
+    return true;
+  }
+  return false;
+}
+
+bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
+                          const WasmCommandSender& sender,
+                          WasmCommandSuggestion* suggestion) {
+  if (suggestion == nullptr)
+    return false;
+  *suggestion = WasmCommandSuggestion{};
+  std::string text(input);
+  if (!text.empty() && text[0] == '/')
+    text.erase(0, 1);
+  if (cursor > text.size())
+    cursor = static_cast<std::uint32_t>(text.size());
+  const auto lower = [](std::string value) {
+    for (char& c : value)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return value;
+  };
+
+  struct Token {
+    std::size_t start = 0;
+    std::string text;
+  };
+  std::vector<Token> tokens;
+  for (std::size_t i = 0; i < cursor;) {
+    while (i < cursor && std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    const std::size_t start = i;
+    while (i < cursor && !std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    if (i > start)
+      tokens.push_back(Token{start, text.substr(start, i - start)});
+  }
+  if (tokens.empty())
+    return false;
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& route : command_routes_) {
+    const mc::wasm::CommandRegistration& registration = route->registration;
+    bool matches = lower(registration.name) == lower(tokens[0].text);
+    for (const std::string& alias : registration.aliases)
+      if (!matches)
+        matches = lower(alias) == lower(tokens[0].text);
+    if (!matches)
+      continue;
+
+    // The packet sends the text up to the cursor. A trailing space means the
+    // next token is empty; otherwise the final token is the partial word and
+    // only the complete tokens before it select the node.
+    const bool trailing_space =
+        cursor != 0 && std::isspace(static_cast<unsigned char>(text[cursor - 1]));
+    std::size_t complete = tokens.size();
+    if (!trailing_space && complete > 1)
+      --complete;
+    const std::vector<mc::wasm::CommandNodeRegistration>* children = &registration.nodes;
+    const mc::wasm::CommandNodeRegistration* selected = nullptr;
+    for (std::size_t index = 1; index < complete; ++index) {
+      const mc::wasm::CommandNodeRegistration* literal = nullptr;
+      const mc::wasm::CommandNodeRegistration* argument = nullptr;
+      for (const mc::wasm::CommandNodeRegistration& node : *children) {
+        if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Literal &&
+            lower(node.name) == lower(tokens[index].text)) {
+          literal = &node;
+          break;
+        }
+        if (argument == nullptr && node.kind == mc::wasm::CommandNodeRegistration::Kind::Argument)
+          argument = &node;
+      }
+      selected = literal != nullptr ? literal : argument;
+      if (selected == nullptr)
+        break;
+      children = &selected->children;
+    }
+    if (selected == nullptr || !selected->suggest_handler_id)
+      continue;
+
+    std::size_t start = cursor;
+    while (start > 0 && !std::isspace(static_cast<unsigned char>(text[start - 1])))
+      --start;
+    mc::wasm::CommandSuggestionRequest request;
+    request.input = text;
+    request.cursor = cursor;
+    request.start = static_cast<std::uint32_t>(start);
+    request.remaining = text.substr(start, cursor - start);
+
+    mc::wasm::CommandSender runtime_sender;
+    runtime_sender.name = sender.name;
+    runtime_sender.player_name = sender.player_name;
+    runtime_sender.is_player = sender.is_player;
+    runtime_sender.permission_level = sender.permission_level;
+    runtime_sender.locale = sender.locale;
+    runtime_sender.has_position = sender.has_position;
+    runtime_sender.x = sender.x;
+    runtime_sender.y = sender.y;
+    runtime_sender.z = sender.z;
+    mc::wasm::CommandSuggestions result;
+    std::string error;
+    suggestion->handled = true;
+    if (!route->plugin->instance->suggest(*selected->suggest_handler_id, runtime_sender,
+                                          request, &result, &error)) {
+      suggestion->error = error.empty() ? "plugin command suggestion failed" : error;
+      return true;
+    }
+    suggestion->start = result.start;
+    suggestion->length = result.length;
+    suggestion->values = std::move(result.values);
+    suggestion->tooltips = std::move(result.tooltips);
+    if (suggestion->start > text.size() ||
+        suggestion->length > text.size() - suggestion->start) {
+      suggestion->error = "plugin command suggestion returned an invalid replacement range";
+      suggestion->values.clear();
+    }
+    return true;
+  }
+  return false;
+}
+
+std::vector<mc::wasm::CommandRegistration> WasmPlugins::command_registrations() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<mc::wasm::CommandRegistration> out;
+  out.reserve(command_routes_.size());
+  for (const auto& route : command_routes_)
+    out.push_back(route->registration);
+  return out;
+}
+
+std::uint64_t WasmPlugins::command_generation() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return command_generation_;
+}
+
 void WasmPlugins::unload_all() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!command_routes_.empty())
+    ++command_generation_;
+  command_routes_.clear();
   for (auto it = plugins_.rbegin(); it != plugins_.rend(); ++it) {
     Loaded& plugin = **it;
     std::string error;

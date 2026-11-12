@@ -2405,6 +2405,49 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     if (import.name == "[method]command-node.require-with-handler-id" &&
         signature == "(i32,i32)->()")
       return "command_node_require";
+    if (import.name == "[method]command-sender.get-name" && signature == "(i32,i32)->()")
+      return "command_sender_get_name";
+    if (import.name == "[method]command-sender.send-message" && signature == "(i32,i32)->()")
+      return "command_sender_send_message";
+    if (import.name == "[method]command-sender.send-system-message" &&
+        signature == "(i32,i32)->()")
+      return "command_sender_send_system_message";
+    if (import.name == "[method]command-sender.send-error" && signature == "(i32,i32)->()")
+      return "command_sender_send_error";
+    if (import.name == "[method]command-sender.set-success-count" &&
+        signature == "(i32,i32)->()")
+      return "command_sender_set_success_count";
+    if (import.name == "[method]command-sender.is-player" && signature == "(i32)->(i32)")
+      return "command_sender_is_player";
+    if (import.name == "[method]command-sender.is-console" && signature == "(i32)->(i32)")
+      return "command_sender_is_console";
+    if (import.name == "[method]command-sender.as-player" && signature == "(i32,i32)->()")
+      return "command_sender_as_player";
+    if (import.name == "[method]command-sender.permission-level" && signature == "(i32)->(i32)")
+      return "command_sender_permission_level";
+    if (import.name == "[method]command-sender.has-permission-level" &&
+        signature == "(i32,i32)->(i32)")
+      return "command_sender_has_permission_level";
+    if (import.name == "[method]command-sender.position" && signature == "(i32,i32)->()")
+      return "command_sender_position";
+    if (import.name == "[method]command-sender.get-locale" && signature == "(i32)->(i32)")
+      return "command_sender_get_locale";
+    if (import.name == "[method]command-sender.should-receive-feedback" &&
+        signature == "(i32)->(i32)")
+      return "command_sender_should_receive_feedback";
+    if (import.name == "[method]command-sender.should-broadcast-console-to-ops" &&
+        signature == "(i32)->(i32)")
+      return "command_sender_should_broadcast_console_to_ops";
+    if (import.name == "[method]command-sender.should-track-output" &&
+        signature == "(i32)->(i32)")
+      return "command_sender_should_track_output";
+    if (import.name == "[method]consumed-args.get-value" &&
+        signature == "(i32,i32,i32,i32)->()")
+      return "consumed_args_get_value";
+    if (import.name == "[resource-drop]command-sender" && signature == "(i32)->()")
+      return "resource_drop_command_sender";
+    if (import.name == "[resource-drop]consumed-args" && signature == "(i32)->()")
+      return "resource_drop_consumed_args";
     if (import.name == "[resource-drop]command" && signature == "(i32)->()")
       return "resource_drop_command";
     if (import.name == "[resource-drop]command-node" && signature == "(i32)->()")
@@ -2469,6 +2512,16 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "player_get_pitch";
     if (import.name == "[method]player.get-gamemode" && signature == "(i32)->(i32)")
       return "player_get_gamemode";
+    if (import.name == "[method]player.get-permission-level" && signature == "(i32)->(i32)")
+      return "player_get_permission_level";
+    if (import.name == "[method]player.get-world" && signature == "(i32)->(i32)")
+      return "player_get_world";
+    if (import.name == "[method]player.is-sneaking" && signature == "(i32)->(i32)")
+      return "player_is_sneaking";
+    if (import.name == "[method]player.is-sprinting" && signature == "(i32)->(i32)")
+      return "player_is_sprinting";
+    if (import.name == "[method]player.is-on-ground" && signature == "(i32)->(i32)")
+      return "player_is_on_ground";
     if (import.name == "[method]player.get-health" && signature == "(i32)->(f32)")
       return "player_get_health";
     if (import.name == "[method]player.get-max-health" && signature == "(i32)->(f32)")
@@ -2489,6 +2542,16 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "player_get_experience_points";
     if (import.name == "[method]player.get-camera-entity-id" && signature == "(i32)->(i32)")
       return "player_get_camera_entity_id";
+    if (import.name == "[method]player.get-selected-slot" && signature == "(i32)->(i32)")
+      return "player_get_selected_slot";
+    if (import.name == "[method]player.is-flying" && signature == "(i32)->(i32)")
+      return "player_is_flying";
+    if (import.name == "[method]player.has-open-inventory" && signature == "(i32)->(i32)")
+      return "player_has_open_inventory";
+    if (import.name == "[method]player.get-ping" && signature == "(i32)->(i32)")
+      return "player_get_ping";
+    if (import.name == "[method]player.get-locale" && signature == "(i32)->(i32)")
+      return "player_get_locale";
     if ((import.name == "[method]player.chat" || import.name == "[async method]player.chat") &&
         signature == "(i32,i32,i32)->()")
       return "pumpkin_player_chat";
@@ -2583,10 +2646,14 @@ std::string compiled_core_host(const CoreImportInfo& import) {
   if (name.find("task.return") != std::string::npos ||
       name.find("task-return") != std::string::npos ||
       name.find("task_return") != std::string::npos) {
-    if (signature == "(i32,i32,i32)->()")
-      return "task_return";
+    // The canonical task.return carries the export's flat result, so its arity
+    // is the result's: `result<_, string>` is three values, and a command's
+    // `result<s32, command-error>` is four. A void return ends the task with no
+    // payload.
     if (signature == "()->()")
       return "task_return_void";
+    if (signature.size() >= 4 && signature.compare(signature.size() - 4, 4, "->()") == 0)
+      return "task_return";
   }
   if ((name.find("resource.drop") != std::string::npos ||
        name.find("resource-drop") != std::string::npos ||
@@ -2607,12 +2674,25 @@ bool build_compiled_core_calls(const CoreModuleInfo& module, std::vector<ExportC
   if (!module.signature_of(load_index, &load_signature))
     return fail(error, "the lifecycle export on-load has no declared signature");
 
+  // The lifecycle is async when its own task.return is imported. A component
+  // that serves an async command imports one too, for `handle-command`, so an
+  // import that names another export must not make the lifecycle async.
   bool has_task_return = false;
   for (const CoreImportInfo& import : module.imports) {
-    if (compiled_core_host(import) == "task_return") {
+    if (compiled_core_host(import) != "task_return")
+      continue;
+    std::string named = import.name;
+    for (char& character : named)
+      character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    const bool other_export =
+        named.find("handle-command") != std::string::npos ||
+        named.find("handle_command") != std::string::npos ||
+        named.find("handle-event") != std::string::npos ||
+        named.find("handle_event") != std::string::npos ||
+        named.find("handle-task") != std::string::npos ||
+        named.find("handle_task") != std::string::npos;
+    if (!other_export)
       has_task_return = true;
-      break;
-    }
   }
 
   ExportCall load;
@@ -2765,6 +2845,77 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
         out->tick_callback = event_index;
       }
     }
+    // Both hosted `handle-command` shapes carry the command id, sender handle,
+    // server handle and consumed-args handle; they differ in how the result
+    // comes back. A callback export returns a pointer to its result area, and a
+    // stackful async export returns nothing and completes through
+    // `task.return`, which the host awaits before answering the sender.
+    std::uint32_t command_index = 0;
+    std::string command_name;
+    if (find_core_export(module,
+                         {"handle-command", "handle_command", "[async]handle-command"},
+                         &command_index, &command_name)) {
+      CoreSignature command_signature;
+      if (!module.signature_of(command_index, &command_signature)) {
+        last_error = "the lifecycle module's handle-command has no declared signature";
+        continue;
+      }
+      const std::string command_shape = core_signature_text(command_signature);
+      if (command_shape == "(i32,i32,i32,i32)->(i32)") {
+        // The callback form writes the result area and returns its pointer,
+        // whether the WIT export is sync or `async`.
+        out->has_command_callback = true;
+        out->command_callback = command_index;
+      } else if (command_shape == "(i32,i32,i32,i32)->()") {
+        // The stackful form returns no core value and completes the guest's
+        // async task through `task.return`.
+        bool task_return = false;
+        for (const CoreImportInfo& import : module.imports) {
+          if (compiled_core_host(import) == "task_return") {
+            task_return = true;
+            break;
+          }
+        }
+        if (task_return) {
+          out->has_command_callback = true;
+          out->command_callback = command_index;
+          out->command_callback_async = true;
+        }
+      }
+    }
+    // The synchronous suggestion export takes the handler id, sender, server,
+    // the request's two strings and scalar fields, and returns a pointer to
+    // `command-suggestions`. Its post-return frees the returned strings and
+    // list; both are optional so a component without one still loads.
+    std::uint32_t suggestion_index = 0;
+    std::string suggestion_name;
+    if (find_core_export(module,
+                         {"handle-command-suggestion", "handle_command_suggestion"},
+                         &suggestion_index, &suggestion_name)) {
+      CoreSignature suggestion_signature;
+      if (!module.signature_of(suggestion_index, &suggestion_signature)) {
+        last_error = "the lifecycle module's handle-command-suggestion has no declared signature";
+        continue;
+      }
+      if (core_signature_text(suggestion_signature) ==
+          "(i32,i32,i32,i32,i32,i32,i32,i32,i32)->(i32)") {
+        out->has_command_suggestion_callback = true;
+        out->command_suggestion_callback = suggestion_index;
+        std::uint32_t post_index = 0;
+        std::string post_name;
+        if (find_core_export(module,
+                             {"cabi_post_handle-command-suggestion",
+                              "cabi_post_handle_command_suggestion"},
+                             &post_index, &post_name)) {
+          CoreSignature post_signature;
+          if (module.signature_of(post_index, &post_signature) &&
+              core_signature_text(post_signature) == "(i32)->()") {
+            out->has_command_suggestion_post_return = true;
+            out->command_suggestion_post_return = post_index;
+          }
+        }
+      }
+    }
     // `handle-task` is the scheduler callback. The compiled sync shape takes
     // the handler id and the host-issued server handle; an async no-result
     // export has the same flat core parameters and completes through
@@ -2842,6 +2993,8 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
            binding.host_function == "pumpkin_context_get_data_folder" ||
            binding.host_function == "pumpkin_context_marketplace_metadata" ||
            binding.host_function == "server_motd" ||
+           binding.host_function == "command_sender_get_name" ||
+           binding.host_function == "consumed_args_get_value" ||
            binding.host_function == "pumpkin_context_register_permission") &&
           has_realloc) {
         binding.string_result = binding.host_function == "i18n_translate" ||
@@ -2849,6 +3002,7 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
                                 binding.host_function == "item_stack_get_registry_key" ||
                                 binding.host_function == "player_get_name" ||
                                 binding.host_function == "server_motd" ||
+                                binding.host_function == "command_sender_get_name" ||
                                 binding.host_function == "pumpkin_context_get_data_folder";
         binding.has_realloc = true;
         binding.realloc = realloc;
@@ -2907,6 +3061,22 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
       return fail(error,
                   "[resource-drop]command-node flattens to " + core_signature_text(flattened));
     *host = "resource_drop_command_node";
+    *signature = "(i32)->()";
+    return true;
+  }
+  if (member_name == "[resource-drop]command-sender") {
+    if (core_signature_text(flattened) != "(i32)->()")
+      return fail(error,
+                  "[resource-drop]command-sender flattens to " + core_signature_text(flattened));
+    *host = "resource_drop_command_sender";
+    *signature = "(i32)->()";
+    return true;
+  }
+  if (member_name == "[resource-drop]consumed-args") {
+    if (core_signature_text(flattened) != "(i32)->()")
+      return fail(error,
+                  "[resource-drop]consumed-args flattens to " + core_signature_text(flattened));
+    *host = "resource_drop_consumed_args";
     *signature = "(i32)->()";
     return true;
   }
@@ -3077,9 +3247,17 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
   } else if (adapter == "player_get_yaw" || adapter == "player_get_pitch") {
     // Self handle in, f32 orientation out.
     expected = "(i32)->(f32)";
-  } else if (adapter == "player_get_gamemode" || adapter == "player_get_experience_level" ||
+  } else if (adapter == "player_get_gamemode" || adapter == "player_get_world" ||
+             adapter == "player_is_sneaking" || adapter == "player_is_sprinting" ||
+             adapter == "player_is_on_ground" ||
+             adapter == "player_get_permission_level" ||
+             adapter == "player_get_camera_entity_id" ||
+             adapter == "player_get_selected_slot" || adapter == "player_is_flying" ||
+             adapter == "player_has_open_inventory" || adapter == "player_get_ping" ||
+             adapter == "player_get_locale" ||
+             adapter == "player_get_experience_level" ||
              adapter == "player_get_experience_points") {
-    // Self handle in, enum or experience value out.
+    // Self handle in, enum, world handle, bool, slot or experience value out.
     expected = "(i32)->(i32)";
   } else if (adapter == "player_get_health" || adapter == "player_get_max_health" ||
              adapter == "player_get_saturation" || adapter == "player_get_exhaustion" ||
@@ -3089,9 +3267,6 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32)->(f32)";
   } else if (adapter == "player_get_food_level") {
     // Self handle in, food level (u8 flattened to i32) out.
-    expected = "(i32)->(i32)";
-  } else if (adapter == "player_get_camera_entity_id") {
-    // Self handle in, u32 entity id out.
     expected = "(i32)->(i32)";
   } else if (adapter == "i18n_translate") {
     // key (ptr, len), locale enum, and the guest's string return area.
@@ -3178,6 +3353,31 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
              adapter == "command_node_suggest" || adapter == "command_node_require") {
     // node handle and either the child handle or a handler id.
     expected = "(i32,i32)->()";
+  } else if (adapter == "command_sender_get_name" || adapter == "command_sender_position" ||
+             adapter == "command_sender_as_player") {
+    // Self handle and the guest's return area (string, option<position> or
+    // option<player>).
+    expected = "(i32,i32)->()";
+  } else if (adapter == "command_sender_send_message" ||
+             adapter == "command_sender_send_system_message" ||
+             adapter == "command_sender_send_error" ||
+             adapter == "command_sender_set_success_count") {
+    // Self handle and the text-component handle or success count.
+    expected = "(i32,i32)->()";
+  } else if (adapter == "command_sender_is_player" || adapter == "command_sender_is_console" ||
+             adapter == "command_sender_permission_level" ||
+             adapter == "command_sender_get_locale" ||
+             adapter == "command_sender_should_receive_feedback" ||
+             adapter == "command_sender_should_broadcast_console_to_ops" ||
+             adapter == "command_sender_should_track_output") {
+    // Self handle in, bool, permission level or locale out.
+    expected = "(i32)->(i32)";
+  } else if (adapter == "command_sender_has_permission_level") {
+    // Self handle and the permission-level discriminant; bool out.
+    expected = "(i32,i32)->(i32)";
+  } else if (adapter == "consumed_args_get_value") {
+    // Self handle, key as (ptr, len), and the arg return area.
+    expected = "(i32,i32,i32,i32)->()";
   } else if (adapter == "pumpkin_world_set_block") {
     // pos (x,y,z), block record pointer, update-flags.
     expected = "(i32,i32,i32,i32,i32)->()";
@@ -3880,6 +4080,9 @@ bool prepare_component(const std::filesystem::path& path, PreparedComponent* out
   out->task_callback = 0;
   out->task_callback_status = false;
   out->task_callback_async = false;
+  out->has_command_callback = false;
+  out->command_callback = 0;
+  out->command_callback_async = false;
   if (!gate.ok) {
     *error = gate.error;
     return false;

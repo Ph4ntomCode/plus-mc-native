@@ -1,7 +1,9 @@
 interface player {
-    use common.{position, game-mode};
+    use common.{position, game-mode, locale};
+    use permission.{permission-level};
     use text.{text-component};
     use uuid.{uuid};
+    use %world.{%world};
 
     resource player {
         get-id: func() -> uuid;
@@ -10,6 +12,11 @@ interface player {
         get-yaw: func() -> f32;
         get-pitch: func() -> f32;
         get-gamemode: func() -> game-mode;
+        get-permission-level: func() -> permission-level;
+        get-world: func() -> %world;
+        is-sneaking: func() -> bool;
+        is-sprinting: func() -> bool;
+        is-on-ground: func() -> bool;
         get-health: func() -> f32;
         get-max-health: func() -> f32;
         get-food-level: func() -> u8;
@@ -20,6 +27,11 @@ interface player {
         get-experience-progress: func() -> f32;
         get-experience-points: func() -> s32;
         get-camera-entity-id: func() -> u32;
+        get-selected-slot: func() -> u8;
+        is-flying: func() -> bool;
+        has-open-inventory: func() -> bool;
+        get-ping: func() -> u32;
+        get-locale: func() -> locale;
         chat: async func(message: string);
         send-system-message: func(text: text-component, overlay: bool);
     }

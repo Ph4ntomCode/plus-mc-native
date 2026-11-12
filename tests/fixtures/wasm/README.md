@@ -28,12 +28,13 @@ from Rust, not assembled in Python. Its world uses the real `pumpkin:plugin@0.2.
 package, interface and member names for the backed members (`logging.log`,
 `server.get-player-count`, `server.get-all-players`, `server.get-players-in-world`, `server.get-world-by-name`, `server.get-player-by-name`,
 `server.broadcast`, `player.get-id`, `player.get-name`, `player.get-position`, `player.get-yaw`,
-`player.get-pitch`, `player.get-gamemode`, `player.get-health`,
+`player.get-pitch`, `player.get-gamemode`, `player.get-permission-level`, `player.get-world`, `player.is-sneaking`,
+`player.is-sprinting`, `player.is-on-ground`, `player.get-health`,
 `player.get-max-health`, `player.get-food-level`, `player.get-saturation`,
 `player.get-exhaustion`, `player.get-absorption`, `player.get-experience-level`,
 `player.get-experience-progress`,
-`player.get-experience-points`, `player.get-camera-entity-id`, `context.register-event`,
-the `scheduler` delayed/repeating/cancel
+`player.get-experience-points`, `player.get-camera-entity-id`, `player.get-selected-slot`,
+`player.is-flying`, `player.has-open-inventory`, `context.register-event`, `command-sender` (`get-name`, the three send methods, success count, sender kind/permission/position/locale and feedback flags), `consumed-args.get-value`, the `scheduler` delayed/repeating/cancel
 calls, `uuid` generate/parse/format, `i18n` translation loading/lookup and
 `item-stack` identity/count, durability, enchantment and lore operations,
 `world.get-time-of-day`,
@@ -42,14 +43,14 @@ calls, `uuid` generate/parse/format, `i18n` translation loading/lookup and
 `overlay=true`, and the `text-component` builders including named/RGB colour,
 boolean styles, insertion, font, click and hover-text), a
 synchronous `init-plugin` / `on-load(ctx)` / `on-unload(ctx)` lifecycle, a
-synchronous `handle-event` and a `handle-task` callback. The first 41
+synchronous `handle-event`, `handle-command` / `handle-command-suggestion` and `handle-task` callbacks. The first 41
 `event-type`/`event` cases keep Pumpkin's real names and indices, including
 `server-tick-start-event` at 40. It is a valid subset of the v0.2 WIT, not the full
 world: the full WIT has 132 digit-suffixed identifiers that `wit-parser` rejects, and
 cargo-component 0.21.1 cannot compile async exports. The component imports WASI and
 resource methods, so it takes the explicit compiled-core path. Its source and rebuild
 command live in `pumpkin_plugin/`; SHA-256:
-`312c9656007e9580d7dad323bd0489e2028a8b6fe4bb16fa9ef83224bd0027be`.
+`5c106831635da8819b6c86658a25489f51514968ed45c324c9083a379ee2bd9e`.
 
 Rebuild commands (Rust 1.97.1 and wasm-tools 1.263.0):
 
