@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <utility>
 
 #include "world/item.h"
 
@@ -170,7 +171,11 @@ ItemStack brewing_mix(int32_t ingredient, const ItemStack& source) {
     ItemStack out;
     out.item = mix->to;
     out.count = 1;
-    out.potion_contents = StackPotionContents{potion, {}};
+    // A mix replaces the contents; a bottle's custom colour and name are not
+    // part of PotionBrewing.mix and do not travel with it.
+    StackPotionContents contents;
+    contents.potion = potion;
+    out.potion_contents = std::move(contents);
     return out;
   }
   // Then potion mixes: the same item, a new potion.
@@ -178,7 +183,9 @@ ItemStack brewing_mix(int32_t ingredient, const ItemStack& source) {
     ItemStack out;
     out.item = source.item;
     out.count = 1;
-    out.potion_contents = StackPotionContents{mix->to, {}};
+    StackPotionContents contents;
+    contents.potion = mix->to;
+    out.potion_contents = std::move(contents);
     return out;
   }
   return source;
