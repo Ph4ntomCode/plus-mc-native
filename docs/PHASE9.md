@@ -12,9 +12,10 @@ contents and armour trims — are projected too, potion display colours/names ar
 preserved, and opaque components are forwarded with target type ids. T0 still
 lacks full entity metadata and reverse-direction synched data beyond the skin
 mask; T1 now serves translated 1.21.11 terrain, a real player inventory, block
-placement/breaking, item drops/pickup and nearby item/mob/player tracking, but
-still lacks projected item-component patches, full entity metadata and
-trading.**
+placement/breaking, item drops/pickup, nearby item/mob/player tracking and the
+level's world clock and rain, but still lacks projected item-component patches
+(blocked on 1.21.11 `data_component_type` registry ids this tree does not have),
+full entity metadata and trading.**
 
 This phase maps older clients onto the canonical 26.3 / protocol 777 simulation. The
 tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
@@ -94,6 +95,16 @@ entry path:
   translated stack to the player menu. The component patch is intentionally
   empty for now: item ids and counts are projected, but 1.21.11's older
   component codecs are not yet modelled.
+- **The level's clock and weather reach 1.21.11.** A translated viewer is not a
+  canonical `Player`, so the level-wide broadcasts never reached it: the client
+  sat at its own midnight and never saw rain. Play entry now sends 1.21.11's Set
+  Time (`gameTime`, `dayTime`, `tickDayTime`) and, when the level is raining,
+  the start-raining / rain-level / thunder-level Game Events before the first
+  chunk. A `/time` change fans out to translated viewers in that same shape,
+  and the weather tick's rain events fan out through each release's own Game
+  Event id. 26.x's `clockUpdates` map is **not** sent to a translated viewer:
+  26.1/26.2 keep the canonical map path until their own capture pins the
+  holder ids, so only 774 uses the pair-of-longs shape.
 - **Movement and chat use 774 layouts.** Serverbound Set Player Position (`0x1d`),
   Position and Rotation (`0x1e`), Rotation (`0x1f`) and Movement Flags (`0x20`)
   carry the 1.21.11 flags byte (`0x01` on ground, `0x02` horizontal collision).
@@ -115,9 +126,11 @@ sections must contain non-air terrain, and initial position), the 46-slot
 inventory with its mapped stone stack, placement and breaking of a known block,
 an item-entity spawn with 1.21.11 item metadata, pickup back into the hotbar,
 a movement across a chunk boundary that must stream a full batch around chunk
-`(4, 0)`, a chat message that must return as a 774 `system_chat` line, a
-`/time query daytime` command and its 774 feedback, and the explicit refusal of
-an unsupported command.
+`(4, 0)`, a chat message that must return as a 774 `system_chat` line, the world clock at
+play entry (1.21.11's `gameTime`/`dayTime`/`tickDayTime` Set Time), a `/time
+query daytime` command and its 774 feedback, `/time set 0` and `/time set 1000`
+each arriving as a Set Time carrying that value, `/weather rain 100` arriving as
+the start-raining Game Event, and the explicit refusal of an unsupported command.
 
 ## 4. T0 26.1/26.2 entry
 
@@ -318,10 +331,19 @@ This slice does **not** claim full T0 survival. Still required for T0:
 This slice does **not** claim a T1 client can play. Play entry is not a join;
 still required:
 
-1. **The rest of T1 play:** inventory, entity tracking/metadata and the remaining
-   774 play layouts, then the same for 766–773.
+1. **The rest of T1 play:** the player inventory, drops/pickup, nearby
+   item/mob/player tracking, the world clock and weather are served; full entity
+   metadata and the remaining 774 play layouts, then the same for 766–773, are
+   not.
 2. **Content mapping:** item data-component evolution and per-release registry
-   drift between 1.20.5 and 1.21.11.
+   drift between 1.20.5 and 1.21.11. **Blocked for 1.21.11:** the projected
+   component patch needs that release's `data_component_type` registry ids (the
+   id per component name); the captured 1.21.11 configuration carries only the
+   clientconfig enchantment and trim lists, not that registry, so the patch stays
+   empty and no id is invented. The seam is ready: `t1::write_item_stack` writes
+   count, item and an empty patch, and filling an id table from a real
+   `reports/registries.json` is the only missing input — the per-component
+   encoders the T0 path already uses then emit the patch.
 3. **Feature policy:** degrade or hide 26.x-only content, with an explicit
    default and per-feature override.
 4. **Old-client fixtures:** real 1.20.5 and 1.21.11 play captures, so layout

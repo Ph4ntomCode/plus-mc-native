@@ -6250,15 +6250,26 @@ std::vector<uint8_t> make_game_event_packet(int event, float value) {
   return std::move(w).take();
 }
 
+// The translated fan-outs for the two level-wide broadcasts below. A translated
+// connection is not a canonical `Player`, so neither loop reaches it; the
+// definitions live beside the translated registry, which is much further down
+// this file.
+void fan_out_translated_weather(int event, float value);
+void fan_out_translated_set_time(int64_t total_ticks);
+
 // That packet to every player in play: the weather is the level's, so there is
 // no range to limit it to (vanilla broadcasts it to the whole dimension).
 void broadcast_game_event(int event, float value) {
   const std::vector<uint8_t> payload = make_game_event_packet(event, value);
   SharedFrame frame(payload);
-  std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (const Player& p : g_players)
-    if (p.io)
-      frame.write_to(*p.io, p.threshold);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& p : g_players)
+      if (p.io)
+        frame.write_to(*p.io, p.threshold);
+  }
+  // ...and the level's translated viewers, in their own release's id.
+  fan_out_translated_weather(event, value);
 }
 
 // `WeatherCommand.getDuration` when no duration was given: the mode's own
@@ -14304,9 +14315,14 @@ void broadcast_set_time(int64_t total_ticks) {
   p.f32(0.0f); // partialTick
   p.f32(1.0f); // rate (1.0 = normal)
   std::vector<uint8_t> payload = std::move(p).take();
-  std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (const auto& pl : g_players)
-    write(*pl.io, pl.threshold, payload);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& pl : g_players)
+      write(*pl.io, pl.threshold, payload);
+  }
+  // The clock is the level's, so a translated viewer gets it too — in the
+  // shape its own release still uses.
+  fan_out_translated_set_time(total_ticks);
 }
 
 // Per-player gamemode change: update registry gamemode, send GameEvent +
@@ -22900,6 +22916,53 @@ std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& re
   return std::move(p).take();
 }
 
+// 1.21.11's Set Time is still the pair of longs plus the `tickDayTime` flag:
+// gameTime, dayTime, then whether the client advances its own clock. 26.x
+// replaced the pair with the world-clock registry map that
+// `broadcast_set_time` writes, so this shape is gated on the release that has
+// it rather than guessed for the whole tier.
+std::vector<uint8_t> make_legacy_set_time(int protocol, int64_t total_ticks) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_time"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.i64(total_ticks); // gameTime
+  w.i64(total_ticks); // dayTime: one clock, so the same value
+  w.u8(1);            // tickDayTime: the day cycle is running
+  return std::move(w).take();
+}
+
+void fan_out_translated_set_time(int64_t total_ticks) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    // Only 1.21.11 in this tree still uses the pair-of-longs shape.
+    if (!mc::translation::t1::can_login(peer.protocol))
+      continue;
+    const std::vector<uint8_t> payload = make_legacy_set_time(peer.protocol, total_ticks);
+    if (!payload.empty())
+      write(*peer.io, peer.threshold, payload);
+  }
+}
+
+// The rain events are the same eight Game Event types in every translated
+// release; only the packet id moves, so this maps nothing.
+void fan_out_translated_weather(int event, float value) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    const int id = static_cast<int>(
+        translated_clientbound_id(peer.protocol, mc::protocol::State::Play, "game_event"));
+    if (id < 0)
+      continue;
+    mc::net::Writer w;
+    w.varint(static_cast<uint32_t>(id));
+    w.u8(static_cast<uint8_t>(event));
+    w.f32(value);
+    write(*peer.io, peer.threshold, std::move(w).take());
+  }
+}
+
 bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
                      const std::string& name, const uint8_t uuid[16],
                      const std::vector<ProfileProperty>& properties, int client_protocol,
@@ -24055,6 +24118,34 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     p.u32(0); // relative flags
     if (!write(io, threshold, std::move(p).take()))
       return false;
+  }
+
+  // `PlayerList.sendLevelInfo`'s two level bits, in vanilla's order: the
+  // world clock, then the rain block. They are the level's own state, so a
+  // translated client must not start at a frozen midnight while the canonical
+  // players see the real time, and a client joining into a storm must be told
+  // before its first chunk so the sky renders wet from the first frame.
+  if (mc::translation::t1::can_login(client_protocol)) {
+    const std::vector<uint8_t> clock =
+        make_legacy_set_time(client_protocol, g_world_time.load());
+    if (!clock.empty() && !write(io, threshold, clock))
+      return false;
+  }
+  {
+    const mc::world::Weather weather = weather_snapshot();
+    if (weather.is_raining()) {
+      const auto rain_event = [&](int event, float value) {
+        mc::net::Writer p;
+        p.varint(static_cast<uint32_t>(game_event_id));
+        p.u8(static_cast<uint8_t>(event));
+        p.f32(value);
+        return write(io, threshold, std::move(p).take());
+      };
+      if (!rain_event(kGameEventStartRaining, 0.0f) ||
+          !rain_event(kGameEventRainLevelChange, weather.rain_level_at(1.0f)) ||
+          !rain_event(kGameEventThunderLevelChange, weather.thunder_level_at(1.0f)))
+        return false;
+    }
   }
 
   if (!send_chunk_batch(spawn_cx, spawn_cz))

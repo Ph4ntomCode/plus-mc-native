@@ -59,6 +59,7 @@ PLAY_BLOCK_UPDATE = 0x08
 PLAY_PLAYER_ACTION = 0x28
 PLAY_CONTAINER_SET_CONTENT = 0x12
 PLAY_SET_EXPERIENCE = 0x65
+PLAY_SET_TIME = 0x6F
 PLAY_ADD_ENTITY = 0x01
 PLAY_SET_ENTITY_DATA = 0x61
 PLAY_TAKE_ITEM = 0x7A
@@ -360,6 +361,7 @@ def main() -> None:
         terrain_non_air_sections = None
         terrain_chunk = None
         saw_event = saw_position = saw_batch_start = saw_commands = False
+        saw_clock = None
         batch_count = -1
         while True:
             pid, body = read_packet(sock, threshold)
@@ -381,6 +383,14 @@ def main() -> None:
                         1 for section in decoded["sections"] if section["non_air"])
             elif pid == PLAY_COMMANDS:
                 saw_commands = True
+            elif pid == PLAY_SET_TIME:
+                # 1.21.11's Set Time is gameTime, dayTime and the tickDayTime
+                # flag; 26.x's world-clock map would be a different length.
+                assert len(body) == 17, body.hex()
+                game_time, day_time = struct.unpack(">qq", body[:16])
+                assert body[16] == 1, body[16]
+                assert game_time == day_time, (game_time, day_time)
+                saw_clock = game_time
             elif pid == PLAY_BATCH_FINISHED:
                 batch_count, _ = rd_varint(body)
                 break
@@ -390,6 +400,7 @@ def main() -> None:
         side = 2 * view_distance + 1
         assert saw_event and saw_position and saw_batch_start
         assert saw_commands, "1.21.11 client got no command tree"
+        assert saw_clock is not None, "1.21.11 client got no world clock at entry"
         assert batch_count == side * side == len(chunks), (batch_count, side, len(chunks))
         assert terrain_non_air_sections is not None and terrain_non_air_sections > 0, (
             "the first translated chunk is still all-air void; block-state translation "
@@ -606,6 +617,68 @@ def main() -> None:
             text = read_command_reply(f"command {command!r}")
             assert text == expected, (command, text)
             print(f"command: {text!r}")
+
+        # The clock is the level's, so `/time` reaches this translated viewer in
+        # 1.21.11's own Set Time shape. The server broadcasts it before the
+        # command's own feedback, so the two arrive in that order.
+        def command_with_clock(command, context):
+            send(sock, threshold, PLAY_CHAT_COMMAND,
+                 varint(len(command)) + command.encode() + suffix)
+            clock, reply = None, None
+            while reply is None:
+                pid, body = read_packet(sock, threshold)
+                if pid == PLAY_SET_TIME:
+                    assert len(body) == 17, body.hex()
+                    game_time, day_time = struct.unpack(">qq", body[:16])
+                    assert body[16] == 1, body[16]
+                    assert game_time == day_time, (game_time, day_time)
+                    clock = game_time
+                elif pid == PLAY_SYSTEM_CHAT:
+                    reply = chat_text(body)
+                elif pid == PLAY_DISCONNECT:
+                    reason, _ = rd_nbt_component(body)
+                    raise AssertionError(f"T1 {context} disconnected: {reason}")
+            return clock, reply
+
+        for value in (0, 1000):
+            clock, text = command_with_clock(f"time set {value}", f"time set {value}")
+            assert clock == value, (value, clock)
+            assert text == f"Set time to {value}", text
+            print(f"clock: /time set {value} -> set_time {clock}")
+
+        # `/weather rain` changes the level's rain; the weather tick's own
+        # broadcasts must reach this translated viewer as 774 Game Events. The
+        # levels ramp over the following ticks, so the start-raining event is
+        # the deterministic one to wait for.
+        command = "weather rain 100"
+        send(sock, threshold, PLAY_CHAT_COMMAND,
+             varint(len(command)) + command.encode() + suffix)
+        events, reply = [], None
+        deadline = time.time() + 8
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(0.5)
+        try:
+            # The command's own reply arrives at once; `isRaining` reads the ramp,
+            # which crosses its threshold about a second later, so wait for the
+            # event rather than for the reply.
+            while time.time() < deadline and 1 not in events:
+                try:
+                    pid, body = read_packet(sock, threshold)
+                except socket.timeout:
+                    continue
+                if pid == PLAY_GAME_EVENT:
+                    assert len(body) == 5, body.hex()
+                    events.append(body[0])
+                elif pid == PLAY_SYSTEM_CHAT:
+                    reply = chat_text(body)
+                elif pid == PLAY_DISCONNECT:
+                    reason, _ = rd_nbt_component(body)
+                    raise AssertionError(f"T1 weather disconnected: {reason}")
+        finally:
+            sock.settimeout(previous_timeout)
+        assert reply == "Set the weather to rain", reply
+        assert 1 in events, f"no start-raining event reached the T1 client: {events}"
+        print(f"weather: game events {events}")
 
         sock.close()
         sock = None
