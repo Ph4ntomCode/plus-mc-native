@@ -894,6 +894,18 @@ def main():
         assert all(len(entry) == 36 and entry.count("-") == 4 for entry in listed), listed
         print("  OK /list and /list uuids list both players")
 
+        print("-> /say")
+        txn, start, length, values = suggest("sa", 122)
+        assert (txn, start, length) == (122, 0, 2), (txn, start, length)
+        assert values == ["say"], values
+        send_chat("/say hello from the server")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(a_pkts, "[Server] hello from the server"), \
+            f"sender did not receive /say: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert said(b_pkts, "[Server] hello from the server"), \
+            f"other player did not receive /say: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        print("  OK /say is advertised and broadcasts to both players")
+
         print("-> /tp Nobody (unknown target)")
         send_chat("/tp Nobody")
         a_pkts, _ = pump(1.0)

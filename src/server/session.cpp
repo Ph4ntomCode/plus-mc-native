@@ -1768,6 +1768,8 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
 // ---------------------------------------------------------------------------
 
 void broadcast_system_chat(const std::string& rendered);
+// A server-authored line (`/say`) for both canonical and translated players.
+void broadcast_server_message(const std::string& rendered);
 // `PlayerAdvancements.award`'s `announce_to_chat`: the completion is announced
 // to every player, like a death message (defined beside broadcast_system_chat).
 void broadcast_advancement_announcement(const mc::world::GeneratedAdvancementDisplay& display,
@@ -13799,6 +13801,12 @@ CommandTree build_command_tree() {
     lit(command, "uuids", true);
   }
 
+  // /say <message>: a server-authored chat line to every player.
+  {
+    const uint32_t command = lit(root, "say");
+    tree.argument(command, "message", CommandParser::kMessage, {}, true);
+  }
+
   // /damage <target> <amount> [type].
   {
     const uint32_t command = lit(root, "damage");
@@ -19885,6 +19893,20 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, text);
     return true;
   }
+  if (cmd == "say") {
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /say <message>");
+      return true;
+    }
+    std::string message = toks[1];
+    for (std::size_t i = 2; i < toks.size(); ++i) {
+      message += ' ';
+      message += toks[i];
+    }
+    broadcast_server_message("[Server] " + message);
+    log::info(st.name, " say: ", message);
+    return true;
+  }
   if (cmd == "tags") {
     if (toks.size() == 1) {
       std::string text = "Tag registries:";
@@ -23100,17 +23122,17 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
-  // The translated command path is intentionally narrow for now. `/time` and
-  // `/weather` are world-level commands that need only text feedback; the
-  // remaining commands depend on translated inventory, entity or block play
-  // layouts that this slice does not have. They get an explicit refusal rather
-  // than a silent drop.
+  // The translated command path is intentionally narrow for now. `/time`,
+  // `/weather` and `/say` are server-level commands that need only text
+  // feedback; the remaining commands depend on translated inventory, entity or
+  // block play layouts that this slice does not have. They get an explicit
+  // refusal rather than a silent drop.
   auto handle_translated_command = [&](const std::string& line) {
     const auto toks = mc::server::cmd::split_ws(line);
     if (toks.empty())
       return;
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
-    if (command == "time" || command == "weather") {
+    if (command == "time" || command == "weather" || command == "say") {
       handle_command(legacy_state, "/" + line);
       return;
     }
@@ -25525,6 +25547,23 @@ void broadcast_system_chat(const std::string& rendered) {
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   for (const auto& player : g_players)
     write(*player.io, player.threshold, payload);
+}
+
+void broadcast_server_message(const std::string& rendered) {
+  const std::vector<uint8_t> payload = system_chat_line(rendered);
+  {
+    std::lock_guard<std::mutex> players_lock(g_players_mutex);
+    for (const Player& player : g_players)
+      write(*player.io, player.threshold, payload);
+  }
+  // Translated play peers have their own registry and their own System Chat
+  // packet id, so the canonical broadcast above cannot reach them.
+  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    const std::vector<uint8_t> translated = make_legacy_system_chat(peer.protocol, rendered);
+    if (!translated.empty())
+      write(*peer.io, peer.threshold, translated);
+  }
 }
 
 // The `announce_to_chat` half of a completion. Like a death message it goes to
