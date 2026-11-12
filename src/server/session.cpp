@@ -136,6 +136,11 @@ struct InventoryMirror {
 struct Player {
   mc::net::Stream* io = nullptr; // raw connection or per-session cipher stream
   std::string name;
+  // `/reply`'s other side. It lives on the registry entry rather than the
+  // session's PlayState because the recipient's session updates it when a
+  // message arrives, and that session may be a translated peer with no
+  // canonical Player entry.
+  std::string last_message_peer;
   uint8_t uuid[16]{};
   int threshold = -1; // this player's compression threshold
   int32_t entity_id = 0;
@@ -368,6 +373,12 @@ std::vector<Player> g_players;
 // Defined with the translated registry below; `/list` needs it before that
 // point in the file.
 std::vector<std::string> online_player_entries(bool uuids);
+
+// `/reply`'s correspondent, stored on whichever registry entry (canonical or
+// translated) owns `player`. The helpers take the registry locks in the same
+// players -> translated order every bridge uses.
+void remember_reply_peer(const std::string& player, const std::string& peer);
+std::string last_reply_peer(const std::string& player);
 
 // Defined with the translated peer registry below. Each caller holds
 // g_players_mutex; the helpers take g_legacy_peers_mutex, which fixes the
@@ -13815,6 +13826,14 @@ CommandTree build_command_tree() {
     tree.argument(targets, "message", CommandParser::kMessage, {}, true);
   }
 
+  // /reply|/r <message>: answer the last player on either side of a direct
+  // message. The correspondent is held by the same registry /msg resolves, so
+  // this works across canonical and translated connections.
+  for (const char* name : {"reply", "r"}) {
+    const uint32_t command = lit(root, name);
+    tree.argument(command, "message", CommandParser::kMessage, {}, true);
+  }
+
   // /say <message>: a server-authored chat line to every player.
   {
     const uint32_t command = lit(root, "say");
@@ -19996,9 +20015,40 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
         send_feedback(st, "Player '" + target + "' is no longer online");
         return true;
       }
+      // The recipient can answer with /reply even when it is a translated
+      // session whose PlayState is local to another connection.
+      remember_reply_peer(target, st.name);
     }
+    remember_reply_peer(st.name, targets.back());
     send_feedback(st, "You whisper to " + target_list + ": " + message);
     log::info(st.name, " msg -> ", target_list, ": ", message);
+    return true;
+  }
+  if (cmd == "reply" || cmd == "r") {
+    if (toks.size() < 2) {
+      send_feedback(st, "Usage: /reply <message>");
+      return true;
+    }
+    const std::string target = last_reply_peer(st.name);
+    if (target.empty()) {
+      send_feedback(st, "No one to reply to");
+      return true;
+    }
+    std::string message = toks[1];
+    for (std::size_t i = 2; i < toks.size(); ++i) {
+      message += ' ';
+      message += toks[i];
+    }
+    const mc::server::MessageResult result = mc::server::plugin_player_message(
+        target, st.name + " whispers to you: " + message);
+    if (result != mc::server::MessageResult::Ok) {
+      send_feedback(st, "Player '" + target + "' is no longer online");
+      return true;
+    }
+    remember_reply_peer(target, st.name);
+    remember_reply_peer(st.name, target);
+    send_feedback(st, "You whisper to " + target + ": " + message);
+    log::info(st.name, " reply -> ", target, ": ", message);
     return true;
   }
   if (cmd == "say") {
@@ -22163,6 +22213,10 @@ struct LegacyPeer {
   mc::net::Stream* io = nullptr;
   int threshold = -1;
   std::string name;
+  // The translated connection's `/reply` correspondent, mirrored here because
+  // its PlayState is local to the connection and another session updates this
+  // entry when it sends a direct message.
+  std::string last_message_peer;
   int protocol = 0;
   // The translated chunk window this peer currently tracks. It is updated
   // after a new batch lands, so a block update cannot be sent for a chunk the
@@ -22238,6 +22292,39 @@ std::vector<std::string> online_player_entries(bool uuids) {
     add(peer.name, peer.uuid);
   std::sort(entries.begin(), entries.end());
   return entries;
+}
+
+void remember_reply_peer(const std::string& player, const std::string& peer) {
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  for (Player& player_entry : g_players) {
+    if (!mc::server::cmd::name_equals_ci(player_entry.name, player))
+      continue;
+    player_entry.last_message_peer = peer;
+    return;
+  }
+  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+  for (LegacyPeer& peer_entry : g_legacy_peers) {
+    if (!mc::server::cmd::name_equals_ci(peer_entry.name, player))
+      continue;
+    peer_entry.last_message_peer = peer;
+    return;
+  }
+}
+
+std::string last_reply_peer(const std::string& player) {
+  std::lock_guard<std::mutex> players_lock(g_players_mutex);
+  for (const Player& player_entry : g_players) {
+    if (!mc::server::cmd::name_equals_ci(player_entry.name, player))
+      continue;
+    return player_entry.last_message_peer;
+  }
+  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer_entry : g_legacy_peers) {
+    if (!mc::server::cmd::name_equals_ci(peer_entry.name, player))
+      continue;
+    return peer_entry.last_message_peer;
+  }
+  return {};
 }
 
 // Ground items created by a translated break. They are deliberately separate
@@ -23244,7 +23331,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
   // The translated command path is intentionally narrow. `/time`, `/weather`,
-  // `/say`, `/seed` and the direct-message aliases need only text feedback and
+  // `/say`, `/seed` and the direct-message commands need only text feedback and
   // the shared player registries; the remaining commands depend on translated
   // inventory, entity or block play layouts this slice does not have. They get
   // an explicit refusal rather than a silent drop.
@@ -23254,7 +23341,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return;
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
     if (command == "time" || command == "weather" || command == "say" ||
-        command == "seed" || command == "msg" || command == "tell" || command == "w") {
+        command == "seed" || command == "msg" || command == "tell" || command == "w" ||
+        command == "reply" || command == "r") {
       handle_command(legacy_state, "/" + line);
       return;
     }

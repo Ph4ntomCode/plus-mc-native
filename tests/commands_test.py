@@ -929,9 +929,19 @@ def main():
         lines = said(a_pkts, "Commands:")
         assert lines, f"/help reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         advertised = lines[-1]
-        assert all(command in advertised for command in ("help", "msg", "seed", "gamemode")), \
+        assert all(command in advertised for command in ("help", "msg", "reply", "seed", "gamemode")), \
             advertised
         print("  OK /help lists the advertised root commands")
+
+        print("-> /reply before any direct message")
+        txn, start, length, values = suggest("rep", 128)
+        assert (txn, start, length) == (128, 0, 3), (txn, start, length)
+        assert values == ["reply"], values
+        send_chat("/reply hi")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "No one to reply to"), \
+            f"empty /reply feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /reply is advertised and reports an empty correspondent")
 
         print("-> /msg CmdViewer,CmdTester multi hello")
         txn, start, length, values = suggest("ms", 127)
@@ -967,6 +977,24 @@ def main():
         assert said(b_pkts, "CmdTester whispers to you: private hello"), \
             f"target whisper missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         print("  OK /msg delivers private chat to both players")
+
+        print("-> /reply from the target")
+        send_chat_as(bot2, "/reply reply hello")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(b_pkts, "You whisper to CmdTester: reply hello"), \
+            f"reply sender missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert said(a_pkts, "CmdViewer whispers to you: reply hello"), \
+            f"reply delivery missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        print("  OK /reply answers the player who last messaged you")
+
+        print("-> /r alias")
+        send_chat("/r alias hello")
+        a_pkts, b_pkts = pump(1.0)
+        assert said(a_pkts, "You whisper to CmdViewer: alias hello"), \
+            f"reply alias sender missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        assert said(b_pkts, "CmdTester whispers to you: alias hello"), \
+            f"reply alias delivery missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        print("  OK /r is an alias for /reply")
 
         print("-> /tell Nobody (alias and unknown target)")
         txn, start, length, values = suggest("te", 125)

@@ -862,7 +862,39 @@ def run_direct_message_checks(port, sock, threshold, protocol, name, case):
                 raise AssertionError(f"{context}: translated target disconnected: {reason}")
         else:
             raise AssertionError(f"{context}: translated target did not receive the message")
-        print(f"{context}: /msg both directions")
+
+        reply = send_translated_command(sock, threshold, "reply translated reply",
+                                        f"{context} translated /reply")
+        assert reply == f"You whisper to {target_name}: translated reply", reply
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if any(pid == CANONICAL_SYSTEM_CHAT and
+                   chat_text(body) == f"{name} whispers to you: translated reply"
+                   for pid, body in captured):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"{context}: translated /reply did not reach the canonical target")
+
+        command = "reply canonical reply"
+        target.send(craft_test.SB_CHAT_COMMAND,
+                    craft_test.varint(len(command)) + command.encode())
+        packets = craft_test.drain(target, 1.5)
+        assert any(pid == CANONICAL_SYSTEM_CHAT and
+                   chat_text(body) == f"You whisper to {name}: canonical reply"
+                   for pid, body in packets), f"{context}: canonical /reply feedback missing"
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            pid, body = read_packet(sock, threshold)
+            if pid == PLAY_SYSTEM_CHAT and \
+                    chat_text(body) == f"{target_name} whispers to you: canonical reply":
+                break
+            if pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(body)
+                raise AssertionError(f"{context}: translated target disconnected: {reason}")
+        else:
+            raise AssertionError(f"{context}: translated /reply target did not receive the answer")
+        print(f"{context}: /msg and /reply both directions")
     finally:
         target.close()
 
