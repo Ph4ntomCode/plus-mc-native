@@ -880,7 +880,17 @@ def main():
         assert lines, f"/list reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         assert "There are 2 of a max of " in lines[-1], lines[-1]
         assert "CmdTester" in lines[-1] and "CmdViewer" in lines[-1], lines[-1]
-        print("  OK /list is advertised and lists both online players")
+        txn, start, length, values = suggest("list u", 121)
+        assert (txn, start, length) == (121, 5, 1), (txn, start, length)
+        assert values == ["uuids"], values
+        send_chat("/list uuids")
+        a_pkts, _ = pump(1.0)
+        lines = said(a_pkts, "players online:")
+        assert lines, f"/list uuids reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        listed = lines[-1].split("online:", 1)[1].strip().split(", ")
+        assert len(listed) == 2, listed
+        assert all(len(entry) == 36 and entry.count("-") == 4 for entry in listed), listed
+        print("  OK /list and /list uuids list both players")
 
         print("-> /tp Nobody (unknown target)")
         send_chat("/tp Nobody")

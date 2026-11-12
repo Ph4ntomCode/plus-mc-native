@@ -364,9 +364,10 @@ struct Player {
 std::mutex g_players_mutex;
 std::vector<Player> g_players;
 
-// Every player in play, canonical and translated. Defined with the translated
-// registry below; `/list` needs it before that point in the file.
-std::vector<std::string> online_player_names();
+// Every player in play, canonical and translated, as names or UUID strings.
+// Defined with the translated registry below; `/list` needs it before that
+// point in the file.
+std::vector<std::string> online_player_entries(bool uuids);
 
 // Defined with the translated peer registry below. Each caller holds
 // g_players_mutex; the helpers take g_legacy_peers_mutex, which fixes the
@@ -13792,9 +13793,11 @@ CommandTree build_command_tree() {
     entity(command, "target", false, true, true);
   }
 
-  // /list: every player in play. Vanilla's optional `uuids` form is not
-  // implemented, so the tree advertises only the bare listing.
-  lit(root, "list", true);
+  // /list [uuids]: every player in play, by name or by UUID.
+  {
+    const uint32_t command = lit(root, "list", true);
+    lit(command, "uuids", true);
+  }
 
   // /damage <target> <amount> [type].
   {
@@ -19857,16 +19860,17 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     return true;
   }
   if (cmd == "list") {
-    if (toks.size() != 1) {
-      send_feedback(st, "Usage: /list");
+    const bool uuids = toks.size() == 2 && mc::server::cmd::lower_ascii(toks[1]) == "uuids";
+    if (toks.size() > 2 || (toks.size() == 2 && !uuids)) {
+      send_feedback(st, "Usage: /list [uuids]");
       return true;
     }
-    const std::vector<std::string> names = online_player_names();
-    std::string text = "There are " + std::to_string(names.size()) + " of a max of " +
+    const std::vector<std::string> entries = online_player_entries(uuids);
+    std::string text = "There are " + std::to_string(entries.size()) + " of a max of " +
                        std::to_string(st.settings->max_players) + " players online:";
-    for (std::size_t i = 0; i < names.size(); ++i) {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
       text += i == 0 ? " " : ", ";
-      text += names[i];
+      text += entries[i];
     }
     send_feedback(st, text);
     return true;
@@ -22046,18 +22050,21 @@ void capture_legacy_player_state(const PlayState& st, LegacyPeer& peer) {
 std::mutex g_legacy_peers_mutex;
 std::vector<LegacyPeer> g_legacy_peers;
 
-std::vector<std::string> online_player_names() {
+std::vector<std::string> online_player_entries(bool uuids) {
   // The registry lock order: canonical players before translated peers.
   std::lock_guard<std::mutex> players_lock(g_players_mutex);
   std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
-  std::vector<std::string> names;
-  names.reserve(g_players.size() + g_legacy_peers.size());
+  std::vector<std::string> entries;
+  entries.reserve(g_players.size() + g_legacy_peers.size());
+  const auto add = [uuids, &entries](const std::string& name, const uint8_t uuid[16]) {
+    entries.push_back(uuids ? mc::server::format_uuid(uuid) : name);
+  };
   for (const Player& player : g_players)
-    names.push_back(player.name);
+    add(player.name, player.uuid);
   for (const LegacyPeer& peer : g_legacy_peers)
-    names.push_back(peer.name);
-  std::sort(names.begin(), names.end());
-  return names;
+    add(peer.name, peer.uuid);
+  std::sort(entries.begin(), entries.end());
+  return entries;
 }
 
 // Ground items created by a translated break. They are deliberately separate
