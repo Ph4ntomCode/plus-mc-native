@@ -13818,6 +13818,10 @@ CommandTree build_command_tree() {
   // /help: the root commands the client's command packet advertises.
   lit(root, "help", true);
 
+  // /clear: empty the sender's own inventory. The target form waits until the
+  // cross-session action queue can carry an inventory write safely.
+  lit(root, "clear", true);
+
   // /msg|/tell|/w <targets> <message>: a private message to one or more
   // players, comma-separated.
   for (const char* name : {"msg", "tell", "w"}) {
@@ -19955,6 +19959,24 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     }
     send_feedback(st, text);
     log::info(st.name, " help (", commands.size(), " commands)");
+    return true;
+  }
+  if (cmd == "clear") {
+    if (toks.size() != 1) {
+      send_feedback(st, "Usage: /clear");
+      return true;
+    }
+    st.inventory.clear_all();
+    st.cursor.clear();
+    // The client cannot predict an inventory write, and an open menu's revision
+    // must move with it; the full content packet is what re-states every slot.
+    bump_state_id(st);
+    (void)send_container_content(st);
+    (void)send_cursor_item(st);
+    push_armor_change(st);
+    publish_inventory_snapshot(st);
+    send_feedback(st, "Cleared your inventory");
+    log::info(st.name, " clear");
     return true;
   }
   if (cmd == "msg" || cmd == "tell" || cmd == "w") {

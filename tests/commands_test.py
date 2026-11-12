@@ -929,7 +929,7 @@ def main():
         lines = said(a_pkts, "Commands:")
         assert lines, f"/help reply missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         advertised = lines[-1]
-        assert all(command in advertised for command in ("help", "msg", "reply", "seed", "gamemode")), \
+        assert all(command in advertised for command in ("help", "msg", "reply", "clear", "seed", "gamemode")), \
             advertised
         print("  OK /help lists the advertised root commands")
 
@@ -1012,6 +1012,24 @@ def main():
         assert said(a_pkts, "Player 'Nobody' not found"), \
             f"not-found feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         print("  OK not-found reply")
+
+        print("-> /give then /clear")
+        send_chat("/give CmdTester minecraft:stone 4")
+        pump(1.0)
+        txn, start, length, values = suggest("cl", 129)
+        assert (txn, start, length) == (129, 0, 2), (txn, start, length)
+        assert values == ["clear"], values
+        send_chat("/clear")
+        a_pkts, _ = pump(1.0)
+        assert said(a_pkts, "Cleared your inventory"), \
+            f"/clear feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
+        contents = [b for p, b in a_pkts if p == 0x12]
+        assert contents, f"/clear must resync the menu, got {[hex(p) for p, _ in a_pkts]}"
+        cid, state, slots, carried = decode_container_content(contents[-1])
+        assert cid == 0 and len(slots) == 46, (cid, len(slots))
+        assert all(s is None for s in slots[5:]), slots
+        assert carried is None, carried
+        print("  OK /clear empties the inventory and resyncs the menu")
 
         # Unknown command feedback
         print("-> /boguscmd should feedback unknown")
