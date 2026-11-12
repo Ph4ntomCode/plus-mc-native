@@ -180,6 +180,8 @@ constexpr int kPlaySystemChatId = checked_packet_id(clientbound_id(State::Play, 
 // completions. Every translated play profile carries the same packet name at
 // wire id 0x10 as well, so one encoder serves all supported clients.
 constexpr int kPlayCommandsId = checked_packet_id(clientbound_id(State::Play, "commands"));
+constexpr int kPlayCommandSuggestionsId =
+    checked_packet_id(clientbound_id(State::Play, "command_suggestions"));
 // boss_event (ClientboundBossEventPacket): the boss HUD's add, remove and
 // progress messages, keyed by the bar's UUID.
 constexpr int kPlayBossEventId = checked_packet_id(clientbound_id(State::Play, "boss_event"));

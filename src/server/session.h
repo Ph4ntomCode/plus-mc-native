@@ -205,6 +205,7 @@ int online_player_count();
 // needs: the live session keeps mutating the entry, and a copy cannot dangle.
 struct PlayerSnapshot {
   std::string name;
+  std::string world;
   uint8_t uuid[16]{};
   double x = 0;
   double y = 0;
@@ -212,6 +213,11 @@ struct PlayerSnapshot {
   float yaw = 0;
   float pitch = 0;
   uint8_t gamemode = 0;
+  uint8_t permission_level = 0;
+  // The last keep-alive round trip and the client's language code as an
+  // index into Pumpkin's `common.locale` enum (en-us is 25).
+  uint32_t ping_ms = 0;
+  uint32_t locale = 25;
   float health = 20.0f;
   float absorption = 0.0f;
   float max_health = 20.0f;
@@ -222,6 +228,12 @@ struct PlayerSnapshot {
   float experience_progress = 0.0f;
   int32_t experience_points = 0;
   int32_t entity_id = 0;
+  bool sneaking = false;
+  bool sprinting = false;
+  bool on_ground = false;
+  uint8_t selected_slot = 0;
+  bool flying = false;
+  bool open_inventory = false;
   // The observed stance delta in blocks per tick (see `pmc_player`), copied
   // under the same registry lock as the position it was measured from.
   double vx = 0.0;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -44,6 +45,7 @@
 #include "server/proxy.h"
 #include "server/scoreboard_packets.h"
 #include "server/status.h"
+#include "server/wasm_plugins.h"
 #include "server/void_chunk.h"
 #include "sim/region_entities.h"
 #include "sim/region_scheduler.h"
@@ -96,6 +98,8 @@
 #include "world/stats.h"
 #include "world/stats_save.h"
 #include "world/survival.h"
+#include "world/tag_members.h"
+#include "world/tag_names.h"
 #include "world/tnt.h"
 #include "world/trim.h"
 #include "world/use_components.h"
@@ -136,6 +140,19 @@ struct Player {
   int threshold = -1; // this player's compression threshold
   int32_t entity_id = 0;
   uint8_t gamemode = 0;
+  // The operator level from ops.json, 0..4; zero for a non-operator.
+  uint8_t permission_level = 0;
+  // The last keep-alive round trip and the client's language as an index into
+  // Pumpkin's `common.locale` enum (en-us is 25).
+  uint32_t ping_ms = 0;
+  uint32_t locale = 25;
+  // The dimension this session is in. The player handle's `get-world` answer
+  // is fixed for the life of the connection.
+  std::string world;
+  // Live stance bits mirrored for the Pumpkin player predicates. The existing
+  // `ground` field below is the on-ground value the relay already carries.
+  bool sneaking = false;
+  bool sprinting = false;
   // Game-profile properties (online mode: the hasJoined "textures" blob that
   // lets other clients render this player's skin).
   std::vector<ProfileProperty> properties;
@@ -145,6 +162,8 @@ struct Player {
   double x = 0, y = 0, z = 0;
   float yaw = 0, pitch = 0;
   bool ground = false;
+  uint8_t selected_slot = 0; // selected hotbar slot, 0..8
+  bool open_inventory = false;
   // The last observed movement, for the plugin entity snapshot: the stance
   // delta between two position packets divided by the survival ticks between
   // them (blocks per tick). `stance_tick` is -1 until the first packet, and a
@@ -1589,7 +1608,8 @@ void send_config_registry_data(
 // Sends the full configuration payload and returns true once the client has
 // acknowledged Finish Configuration (connection then in Play state).
 bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSettings& settings,
-                       int client_protocol, const ClientConfigData** selected) {
+                       int client_protocol, const ClientConfigData** selected,
+                       std::string* locale) {
   const bool t1 = mc::translation::t1::can_login(client_protocol);
   const bool t0 = mc::translation::t0::can_login(client_protocol);
   std::vector<const ClientConfigData*> candidates;
@@ -1671,6 +1691,13 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
     if (!r.varint(&id))
       return false;
     const auto* pkt = serverbound(id);
+    if (pkt && (std::strcmp(pkt->name, "client_information") == 0 ||
+                std::strcmp(pkt->name, "settings") == 0)) {
+      std::string language;
+      if (r.string(&language) && locale != nullptr)
+        *locale = language;
+      continue;
+    }
     if (pkt && std::strcmp(pkt->name, "select_known_packs") == 0) {
       uint32_t count = 0;
       if (!r.varint(&count))
@@ -1718,6 +1745,13 @@ bool run_configuration(mc::net::Stream& stream, int threshold, const SessionSett
     if (!r.varint(&id))
       return false;
     const auto* pkt = serverbound(id);
+    if (pkt && (std::strcmp(pkt->name, "client_information") == 0 ||
+                std::strcmp(pkt->name, "settings") == 0)) {
+      std::string language;
+      if (r.string(&language) && locale != nullptr)
+        *locale = language;
+      continue;
+    }
     if (pkt && std::strcmp(pkt->name, "finish_configuration") == 0)
       return true;
     log::debug("configuration: ignoring serverbound packet ", pkt ? pkt->name : "(unknown)");
@@ -1766,6 +1800,10 @@ struct PlayState {
   int threshold = -1;
   const SessionSettings* settings = nullptr;
   std::string name; // player name (chat prefix / logs)
+  // The client's language as a `common.locale` index and the latest keep-alive
+  // round trip, both published for the plugin player reads.
+  uint32_t locale = 25;
+  uint32_t ping_ms = 0;
   // A translated connection is deliberately not registered in `g_players`, so
   // the shared menu/trade helpers cannot find its identity or stance there.
   // These are that connection's stand-ins, read only when set.
@@ -13425,9 +13463,32 @@ struct CommandTreeNode {
   std::string name;
   CommandParser parser = CommandParser::kBool;
   std::vector<uint8_t> properties;
+  // The registry a kResource argument resolves against. Kept alongside the
+  // wire properties so completion does not have to decode them again.
+  std::string resource_registry;
   bool executable = false;
   std::vector<uint32_t> children;
 };
+
+// Resource-bearing parsers carry their registry as the argument's first
+// property string (varint length, then the bytes). Decode it when the node is
+// built so completion never walks the wire payload.
+std::string first_property_string(const std::vector<uint8_t>& properties) {
+  std::size_t pos = 0;
+  std::uint32_t length = 0;
+  int shift = 0;
+  while (pos < properties.size() && shift <= 28) {
+    const uint8_t byte = properties[pos++];
+    length |= static_cast<std::uint32_t>(byte & 0x7F) << shift;
+    if ((byte & 0x80) == 0) {
+      if (length > properties.size() - pos)
+        return {};
+      return std::string(reinterpret_cast<const char*>(properties.data() + pos), length);
+    }
+    shift += 7;
+  }
+  return {};
+}
 
 struct CommandTree {
   std::vector<CommandTreeNode> nodes;
@@ -13454,6 +13515,9 @@ struct CommandTree {
     node.name = name;
     node.parser = parser;
     node.properties = std::move(properties);
+    if (parser == CommandParser::kResource || parser == CommandParser::kResourceOrTag ||
+        parser == CommandParser::kResourceOrTagKey || parser == CommandParser::kResourceKey)
+      node.resource_registry = first_property_string(node.properties);
     node.executable = executable;
     nodes.push_back(std::move(node));
     const uint32_t index = static_cast<uint32_t>(nodes.size() - 1);
@@ -13467,6 +13531,11 @@ void append_u32(std::vector<uint8_t>& out, uint32_t value) {
   out.push_back(static_cast<uint8_t>(value >> 16));
   out.push_back(static_cast<uint8_t>(value >> 8));
   out.push_back(static_cast<uint8_t>(value));
+}
+
+void append_u64(std::vector<uint8_t>& out, uint64_t value) {
+  for (int shift = 56; shift >= 0; shift -= 8)
+    out.push_back(static_cast<uint8_t>(value >> shift));
 }
 
 void append_varint(std::vector<uint8_t>& out, uint32_t value) {
@@ -13504,6 +13573,29 @@ std::vector<uint8_t> float_properties(bool has_min, float min, bool has_max, flo
   return out;
 }
 
+std::vector<uint8_t> double_properties(bool has_min, double min, bool has_max, double max) {
+  std::vector<uint8_t> out{static_cast<uint8_t>((has_min ? 0x01 : 0) | (has_max ? 0x02 : 0))};
+  auto append_f64 = [&out](double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    append_u64(out, bits);
+  };
+  if (has_min)
+    append_f64(min);
+  if (has_max)
+    append_f64(max);
+  return out;
+}
+
+std::vector<uint8_t> long_properties(bool has_min, int64_t min, bool has_max, int64_t max) {
+  std::vector<uint8_t> out{static_cast<uint8_t>((has_min ? 0x01 : 0) | (has_max ? 0x02 : 0))};
+  if (has_min)
+    append_u64(out, static_cast<uint64_t>(min));
+  if (has_max)
+    append_u64(out, static_cast<uint64_t>(max));
+  return out;
+}
+
 std::vector<uint8_t> string_properties(uint32_t kind) {
   std::vector<uint8_t> out;
   append_varint(out, kind);
@@ -13532,6 +13624,15 @@ std::vector<uint8_t> resource_properties(const char* registry) {
   return out;
 }
 
+// `argument-type.resource(registry)` carries the registry name as a string, so
+// the same encoder (varint length, then the bytes) is reachable without a
+// temporary c_str(). This is an overload rather than a second encoder: both
+// forms write byte-identical properties.
+std::vector<uint8_t> resource_properties(const std::string& registry) {
+  return resource_properties(registry.c_str());
+}
+
+
 CommandTree build_command_tree() {
   CommandTree tree;
   const uint32_t root = 0;
@@ -13555,8 +13656,11 @@ CommandTree build_command_tree() {
   };
   const auto resource = [&tree](uint32_t parent, const char* name, const char* registry,
                                 bool executable = false) {
-    return tree.argument(parent, name, CommandParser::kResource, resource_properties(registry),
-                         executable);
+    const uint32_t node =
+        tree.argument(parent, name, CommandParser::kResource, resource_properties(registry),
+                      executable);
+    tree.nodes[node].resource_registry = registry;
+    return node;
   };
 
   // /gamemode <mode> [player] and its alias /gm.
@@ -13838,8 +13942,252 @@ CommandTree build_command_tree() {
   return tree;
 }
 
-void write_command_tree(mc::net::Writer& writer) {
-  const CommandTree tree = build_command_tree();
+struct PluginPlainParser {
+  const char* type;
+  CommandParser parser;
+};
+
+// A v0.2 `argument-type` mapped onto the packet's
+// `minecraft:command_argument_type` id and its property payload. A type this
+// build cannot express returns false and the caller leaves the whole command
+// out of the packet: a wrong parser id desyncs the client's tree, and a
+// half-advertised command offers arguments the dispatcher cannot accept.
+bool plugin_argument_shape(const mc::wasm::CommandArgument& argument, CommandParser* parser,
+                           std::vector<uint8_t>* properties) {
+  // The cases whose property payload is empty. The ids are the packet's own
+  // registry values, so this table is data, not a local enum.
+  static constexpr PluginPlainParser kPlainParsers[] = {
+      {"bool", CommandParser::kBool},
+      {"game-profile", CommandParser::kGameProfile},
+      {"block-pos", CommandParser::kBlockPos},
+      {"column-pos", CommandParser::kColumnPos},
+      {"position3d", CommandParser::kVec3},
+      {"position2d", CommandParser::kVec2},
+      {"block-state", CommandParser::kBlockState},
+      {"block-predicate", CommandParser::kBlockPredicate},
+      {"item", CommandParser::kItemStack},
+      {"item-predicate", CommandParser::kItemPredicate},
+      {"color", CommandParser::kColor},
+      {"component", CommandParser::kComponent},
+      {"style", CommandParser::kStyle},
+      {"message", CommandParser::kMessage},
+      {"nbt-compound-tag", CommandParser::kNbt},
+      {"nbt-tag", CommandParser::kNbtTag},
+      {"nbt-path", CommandParser::kNbtPath},
+      {"objective", CommandParser::kObjective},
+      {"objective-criteria", CommandParser::kObjectiveCriteria},
+      {"operation", CommandParser::kOperation},
+      {"particle", CommandParser::kParticle},
+      {"angle", CommandParser::kAngle},
+      {"rotation", CommandParser::kRotation},
+      {"scoreboard-slot", CommandParser::kScoreboardSlot},
+      {"swizzle", CommandParser::kSwizzle},
+      {"team", CommandParser::kTeam},
+      {"item-slot", CommandParser::kItemSlot},
+      {"resource-location", CommandParser::kResourceLocation},
+      {"function", CommandParser::kFunction},
+      {"entity-anchor", CommandParser::kEntityAnchor},
+      {"int-range", CommandParser::kIntRange},
+      {"float-range", CommandParser::kFloatRange},
+      {"dimension", CommandParser::kDimension},
+      {"gamemode", CommandParser::kGamemode},
+      {"template-mirror", CommandParser::kTemplateMirror},
+      {"template-rotation", CommandParser::kTemplateRotation},
+      {"uuid", CommandParser::kUuid},
+  };
+  const std::string& type = argument.type;
+  for (const PluginPlainParser& entry : kPlainParsers) {
+    if (type != entry.type)
+      continue;
+    *parser = entry.parser;
+    properties->clear();
+    return true;
+  }
+  if (type == "resource") {
+    // Pumpkin's bare `resource(registry)`: the guest supplies the registry the
+    // client's `minecraft:resource` parser resolves against, exactly as
+    // `mob-effect` does with a fixed one.
+    *parser = CommandParser::kResource;
+    *properties = resource_properties(argument.resource);
+    return true;
+  }
+  if (type == "difficulty") {
+    // This protocol revision registers no `minecraft:difficulty` parser id (the
+    // table is complete at bool..uuid), so vanilla's own /difficulty advertises
+    // its value as a single-word string. The dispatcher hands the guest the same
+    // text it would have received as a string argument, and the client parses a
+    // word it already knows.
+    *parser = CommandParser::kString;
+    *properties = string_properties(0);
+    return true;
+  }
+  if (type == "float") {
+    *parser = CommandParser::kFloat;
+    *properties = float_properties(argument.min_float.has_value(),
+                                   argument.min_float.value_or(0.0f),
+                                   argument.max_float.has_value(),
+                                   argument.max_float.value_or(0.0f));
+    return true;
+  }
+  if (type == "double") {
+    *parser = CommandParser::kDouble;
+    *properties = double_properties(argument.min_double.has_value(),
+                                    argument.min_double.value_or(0.0),
+                                    argument.max_double.has_value(),
+                                    argument.max_double.value_or(0.0));
+    return true;
+  }
+  if (type == "integer") {
+    *parser = CommandParser::kInteger;
+    *properties = integer_properties(argument.min_integer.has_value(),
+                                     argument.min_integer.value_or(0),
+                                     argument.max_integer.has_value(),
+                                     argument.max_integer.value_or(0));
+    return true;
+  }
+  if (type == "long") {
+    *parser = CommandParser::kLong;
+    *properties = long_properties(argument.min_long.has_value(), argument.min_long.value_or(0),
+                                  argument.max_long.has_value(), argument.max_long.value_or(0));
+    return true;
+  }
+  if (type == "string") {
+    *parser = CommandParser::kString;
+    *properties = string_properties(static_cast<uint32_t>(argument.string_type.value_or(0)));
+    return true;
+  }
+  if (type == "entities" || type == "entity" || type == "players") {
+    *parser = CommandParser::kEntity;
+    *properties = entity_properties(type != "entities", type == "players");
+    return true;
+  }
+  if (type == "score-holder") {
+    *parser = CommandParser::kScoreHolder;
+    *properties = score_holder_properties(argument.score_holder_multiple);
+    return true;
+  }
+  if (type == "time") {
+    *parser = CommandParser::kTime;
+    *properties = time_properties(argument.time_min.value_or(0));
+    return true;
+  }
+  if (type == "mob-effect") {
+    *parser = CommandParser::kResource;
+    *properties = resource_properties("minecraft:mob_effect");
+    return true;
+  }
+  // The registry-bearing cases carry the registry the plugin built them with.
+  // An empty registry cannot be expressed, so it is refused like an unknown
+  // case.
+  CommandParser registry_parser = CommandParser::kResource;
+  if (type == "resource-or-tag")
+    registry_parser = CommandParser::kResourceOrTag;
+  else if (type == "resource-or-tag-key")
+    registry_parser = CommandParser::kResourceOrTagKey;
+  else if (type == "resource-key")
+    registry_parser = CommandParser::kResourceKey;
+  else if (type != "resource")
+    return false;
+  if (argument.resource.empty())
+    return false;
+  *parser = registry_parser;
+  *properties = resource_properties(argument.resource.c_str());
+  return true;
+}
+
+// Whether every node in a registered tree has an argument type this build can
+// express. Checked before the first node is appended, so a refused command
+// never leaves a partial subtree behind in the packet.
+bool plugin_nodes_supported(const std::vector<mc::wasm::CommandNodeRegistration>& nodes) {
+  for (const mc::wasm::CommandNodeRegistration& node : nodes) {
+    if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Argument) {
+      CommandParser parser = CommandParser::kString;
+      std::vector<uint8_t> properties;
+      if (!plugin_argument_shape(node.argument, &parser, &properties))
+        return false;
+    }
+    if (!plugin_nodes_supported(node.children))
+      return false;
+  }
+  return true;
+}
+
+// Appends one registered node tree under `parent`. The caller has already
+// checked it with `plugin_nodes_supported`, so every argument maps.
+void append_plugin_nodes(CommandTree& tree, uint32_t parent,
+                         const std::vector<mc::wasm::CommandNodeRegistration>& nodes) {
+  for (const mc::wasm::CommandNodeRegistration& node : nodes) {
+    CommandParser parser = CommandParser::kString;
+    std::vector<uint8_t> properties;
+    if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Argument)
+      plugin_argument_shape(node.argument, &parser, &properties);
+    const uint32_t index =
+        node.kind == mc::wasm::CommandNodeRegistration::Kind::Literal
+            ? tree.literal(parent, node.name.c_str(), node.executable)
+            : tree.argument(parent, node.name.c_str(), parser, std::move(properties),
+                            node.executable);
+    append_plugin_nodes(tree, index, node.children);
+  }
+}
+
+// Advertises the commands loaded packages registered: the primary name becomes
+// a root literal and every alias a sibling sharing the same subtree. The
+// runtime refuses `context.register-command` without a handler id, so the
+// command root is executable. A name a built-in already owns is skipped: the
+// dispatcher resolves plugin routes first, so a duplicate root would show the
+// client two entries for one command.
+void append_plugin_commands(CommandTree& tree) {
+  const std::vector<mc::wasm::CommandRegistration> registrations =
+      mc::server::wasm_plugins().command_registrations();
+  if (registrations.empty())
+    return;
+  const auto lower = [](std::string text) {
+    for (char& c : text)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  std::unordered_set<std::string> taken;
+  for (const uint32_t child : tree.nodes[0].children)
+    taken.insert(lower(tree.nodes[child].name));
+  // Capped like the built-in tree, so one package cannot grow the packet (and
+  // the cached encoding) without bound. Every command's whole subtree is
+  // counted before it is appended, so the budget is a hard bound instead of one
+  // that a single oversized command can overshoot.
+  struct PluginNodeCounter {
+    static std::size_t count(const std::vector<mc::wasm::CommandNodeRegistration>& nodes) {
+      std::size_t total = nodes.size();
+      for (const mc::wasm::CommandNodeRegistration& node : nodes)
+        total += count(node.children);
+      return total;
+    }
+  };
+  constexpr std::size_t kMaxPluginNodes = 4096;
+  for (const mc::wasm::CommandRegistration& registration : registrations) {
+    if (registration.name.empty())
+      continue;
+    // The primary root is one node of its own, so a command costs one more than
+    // the subtree it carries.
+    if (tree.nodes.size() + 1 + PluginNodeCounter::count(registration.nodes) >
+        kMaxPluginNodes)
+      continue;
+    if (!plugin_nodes_supported(registration.nodes))
+      continue;
+    if (!taken.insert(lower(registration.name)).second)
+      continue;
+    const uint32_t primary = tree.literal(0, registration.name.c_str(), true);
+    append_plugin_nodes(tree, primary, registration.nodes);
+    for (const std::string& alias : registration.aliases) {
+      if (alias.empty() || tree.nodes.size() + 1 > kMaxPluginNodes)
+        continue;
+      if (!taken.insert(lower(alias)).second)
+        continue;
+      const uint32_t node = tree.literal(0, alias.c_str(), true);
+      tree.nodes[node].children = tree.nodes[primary].children;
+    }
+  }
+}
+
+void write_command_tree(mc::net::Writer& writer, const CommandTree& tree) {
   writer.varint(static_cast<uint32_t>(tree.nodes.size()));
   for (const CommandTreeNode& node : tree.nodes) {
     uint8_t flags = static_cast<uint8_t>(node.type);
@@ -13861,10 +14209,45 @@ void write_command_tree(mc::net::Writer& writer) {
   writer.varint(0); // root index
 }
 
-std::vector<uint8_t> make_command_tree_packet(int packet_id) {
+// The encoded body of the command packet — the node list and the root index,
+// everything but the packet id. It is identical for every player and changes
+// only when a package registers a command, so it is encoded once per plugin
+// generation: rebuilding several hundred nodes (and their strings) on every
+// login is exactly the per-join work a large network cannot afford.
+std::shared_ptr<const std::vector<uint8_t>> command_tree_body(bool with_plugins) {
+  static std::mutex mutex;
+  static std::shared_ptr<const std::vector<uint8_t>> builtin_body;
+  static std::shared_ptr<const std::vector<uint8_t>> plugin_body;
+  static std::uint64_t plugin_generation = std::numeric_limits<std::uint64_t>::max();
+  std::lock_guard<std::mutex> lock(mutex);
+  if (with_plugins) {
+    const std::uint64_t generation = mc::server::wasm_plugins().command_generation();
+    if (plugin_body && plugin_generation == generation)
+      return plugin_body;
+    CommandTree tree = build_command_tree();
+    append_plugin_commands(tree);
+    mc::net::Writer writer;
+    write_command_tree(writer, tree);
+    plugin_body = std::make_shared<const std::vector<uint8_t>>(std::move(writer).take());
+    plugin_generation = generation;
+    return plugin_body;
+  }
+  if (!builtin_body) {
+    mc::net::Writer writer;
+    write_command_tree(writer, build_command_tree());
+    builtin_body = std::make_shared<const std::vector<uint8_t>>(std::move(writer).take());
+  }
+  return builtin_body;
+}
+
+// `with_plugins` is false for a translated connection: its command path refuses
+// everything except /time and /weather, so advertising a plugin command there
+// would offer input the connection then rejects.
+std::vector<uint8_t> make_command_tree_packet(int packet_id, bool with_plugins = true) {
+  const std::shared_ptr<const std::vector<uint8_t>> body = command_tree_body(with_plugins);
   mc::net::Writer writer;
   writer.varint(static_cast<uint32_t>(packet_id));
-  write_command_tree(writer);
+  writer.bytes(*body);
   return std::move(writer).take();
 }
 
@@ -15081,6 +15464,78 @@ void publish_player_vitals(PlayState& st, float max_health) {
     p.exhaustion = st.survival.exhaustion;
     return;
   }
+}
+
+// The player's live stance predicates, mirrored after each recognized packet
+// so a plugin's `is-sneaking` / `is-sprinting` / `is-on-ground` reads see the
+// same state the session's own movement handling just observed.
+void publish_player_flags(PlayState& st) {
+  const int32_t eid = current_entity_id(st);
+  if (eid < 0)
+    return;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (Player& p : g_players) {
+    if (p.entity_id != eid)
+      continue;
+    p.sneaking = st.sneaking;
+    p.sprinting = st.sprinting;
+    p.ground = st.on_ground;
+    p.selected_slot = static_cast<uint8_t>(st.held_slot);
+    p.open_inventory = st.block_menu();
+    p.ping_ms = st.ping_ms;
+    p.locale = st.locale;
+    return;
+  }
+}
+
+// The permission level a player gets from ops.json. This server gates its own
+// commands by membership, but each entry carries the level a plugin expects;
+// an absent entry is zero, the same level vanilla gives a non-operator.
+std::uint32_t player_locale_index(std::string_view code) {
+  std::string normalized(code);
+  for (char& c : normalized) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (c == '_')
+      c = '-';
+  }
+  static constexpr const char* kLocales[] = {
+      "af-za", "ar-sa", "ast-es", "az-az", "ba-ru", "bar", "be-by", "bg-bg", "br-fr",
+      "brb", "bs-ba", "ca-es", "cs-cz", "cy-gb", "da-dk", "de-at", "de-ch", "de-de",
+      "el-gr", "en-au", "en-ca", "en-gb", "en-nz", "en-pt", "en-ud", "en-us", "enp",
+      "enws", "eo-uy", "es-ar", "es-cl", "es-ec", "es-es", "es-mx", "es-uy", "es-ve",
+      "esan", "et-ee", "eu-es", "fa-ir", "fi-fi", "fil-ph", "fo-fo", "fr-ca", "fr-fr",
+      "fra-de", "fur-it", "fy-nl", "ga-ie", "gd-gb", "gl-es", "haw-us", "he-il",
+      "hi-in", "hr-hr", "hu-hu", "hy-am", "id-id", "ig-ng", "io-en", "is-is", "isv",
+      "it-it", "ja-jp", "jbo-en", "ka-ge", "kk-kz", "kn-in", "ko-kr", "ksh", "kw-gb",
+      "la-la", "lb-lu", "li-li", "lmo", "lo-la", "lol-us", "lt-lt", "lv-lv", "lzh",
+      "mk-mk", "mn-mn", "ms-my", "mt-mt", "nah", "nds-de", "nl-be", "nl-nl", "nn-no",
+      "no-no", "oc-fr", "ovd", "pl-pl", "pt-br", "pt-pt", "qya-aa", "ro-ro", "rpr",
+      "ru-ru", "ry-ua", "sah-sah", "se-no", "sk-sk", "sl-si", "so-so", "sq-al", "sr-cs",
+      "sr-sp", "sv-se", "sxu", "szl", "ta-in", "th-th", "tl-ph", "tlh-aa", "tok",
+      "tr-tr", "tt-ru", "uk-ua", "val-es", "vec-it", "vi-vn", "yi-de", "yo-ng", "zh-cn",
+      "zh-hk", "zh-tw", "zlm-arab",
+  };
+  for (std::uint32_t i = 0; i < sizeof(kLocales) / sizeof(kLocales[0]); ++i) {
+    if (normalized == kLocales[i])
+      return i;
+  }
+  return 25; // en-us
+}
+
+std::uint8_t player_permission_level(const SessionSettings& settings, std::string_view name) {
+  std::string wanted(name);
+  for (char& c : wanted)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  for (const PlayerListEntry& entry : settings.ops) {
+    if (entry.level < 0 || entry.level > 4)
+      continue;
+    std::string candidate = entry.name;
+    for (char& c : candidate)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (candidate == wanted)
+      return static_cast<std::uint8_t>(entry.level);
+  }
+  return 0;
 }
 
 // The effect-particle list (`LivingEntity.DATA_EFFECT_PARTICLES`, synched-data
@@ -18937,6 +19392,18 @@ void drain_command_replies(PlayState& st) {
     send_feedback(st, text);
 }
 
+mc::server::WasmCommandSender wasm_command_sender(PlayState& st) {
+  mc::server::WasmCommandSender sender;
+  sender.name = st.name;
+  sender.player_name = st.name;
+  sender.permission_level = static_cast<std::int32_t>(
+      player_permission_level(*st.settings, st.name));
+  sender.locale = st.locale;
+  player_position(st, &sender.x, &sender.y, &sender.z);
+  sender.has_position = true;
+  return sender;
+}
+
 bool handle_command(PlayState& st, const std::string& raw_line) {
   // raw_line includes the leading '/'. Strip it, then tokenize.
   std::string line = raw_line;
@@ -18957,6 +19424,26 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, "You do not have permission to use this command");
     log::info(st.name, " denied command '/", cmd, "' (not an operator)");
     return true;
+  }
+
+  // A component may register commands during on-load. Dispatch its tree before
+  // the built-ins so the plugin owns the command it published; the callback's
+  // own messages are routed back to this sender by the server host.
+  {
+    mc::server::WasmCommandSender sender = wasm_command_sender(st);
+    std::vector<std::string> args(toks.begin() + 1, toks.end());
+    mc::server::WasmCommandOutcome outcome;
+    if (mc::server::wasm_plugins().run_command(cmd, args, sender, &outcome)) {
+      if (!outcome.ok) {
+        send_feedback(st, outcome.error.empty() ? "Command failed" : outcome.error);
+        log::info(st.name, " plugin command '/", line, "' failed: ", outcome.error);
+      } else {
+        // The plugin's own reply is what the sender sees; the result's success
+        // count is the host-side half, recorded so a run can be read back.
+        log::info(st.name, " plugin command '/", line, "' -> ", outcome.success);
+      }
+      return true;
+    }
   }
 
   if (cmd == "gamemode" || cmd == "gm") {
@@ -20242,10 +20729,25 @@ const char* mob_names_hint() {
   return names.c_str();
 }
 
+// Vanilla's serverbound chat and command strings are bounded at 256 characters,
+// and the translated path below already assumes that bound. It has to be
+// applied before the `/` branch, not after: an over-long message that begins
+// with a slash used to reach the dispatcher first, and an unknown command is
+// echoed back to its sender (`Unknown command '/...'`), so a single frame the
+// size of the frame cap turned into a reply of the same order — and the parser,
+// the logging and the feedback all paid for it. The dedicated chat_command
+// packets (0x07/0x08) take the same bound for the same reason.
+constexpr std::size_t kMaxChatChars = 256;
+
 void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   std::string msg;
   if (!r.string(&msg))
     return;
+  if (msg.size() > kMaxChatChars) {
+    log::debug("<", st.name, "> dropping over-long chat or command message (", msg.size(),
+               " chars)");
+    return;
+  }
   // Slash commands are routed here from the vanilla client's chat_message
   // packet (op-level handling is not yet enforced; all players can run the
   // Milestone D commands). In 26.2 the client also has a dedicated
@@ -20253,12 +20755,6 @@ void handle_chat_message(PlayState& st, mc::net::Reader& r) {
   if (!msg.empty() && msg[0] == '/') {
     if (handle_command(st, msg))
       return;
-  }
-  // Vanilla rejects messages past 256 chars; bound it here so an oversized
-  // (hostile) message is never fanned out to every player as a giant frame.
-  if (msg.size() > 256) {
-    log::debug("<", st.name, "> dropping over-long chat message (", msg.size(), " chars)");
-    return;
   }
   // The plugin event is cancelable: a plugin may answer the sender through the
   // reply handle and drop the broadcast (a filter, a muted player, a local
@@ -20279,8 +20775,463 @@ void handle_chat_command(PlayState& st, mc::net::Reader& r) {
   std::string cmd;
   if (!r.string(&cmd))
     return;
+  if (cmd.size() > kMaxChatChars) {
+    log::debug("<", st.name, "> dropping over-long command (", cmd.size(), " chars)");
+    return;
+  }
   // Normalize to slash form for the dispatcher.
   handle_command(st, "/" + cmd);
+}
+
+// A built-in tab-completion result, in the same replacement-range terms as the
+// plugin callback. `start` and `length` index the command text the client sent.
+struct BuiltinCompletion {
+  std::uint32_t start = 0;
+  std::uint32_t length = 0;
+  std::vector<std::string> values;
+};
+
+bool prefix_ci(std::string_view candidate, std::string_view prefix) {
+  if (prefix.size() > candidate.size())
+    return false;
+  for (std::size_t i = 0; i < prefix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(candidate[i])) !=
+        std::tolower(static_cast<unsigned char>(prefix[i])))
+      return false;
+  }
+  return true;
+}
+
+bool is_coordinate_parser(CommandParser parser) {
+  return parser == CommandParser::kVec3 || parser == CommandParser::kBlockPos ||
+         parser == CommandParser::kColumnPos;
+}
+
+std::uint32_t coordinate_components(CommandParser parser) {
+  return parser == CommandParser::kColumnPos ? 2 : 3;
+}
+
+bool coordinate_token(std::string_view token) {
+  if (token.empty())
+    return false;
+  const unsigned char first = static_cast<unsigned char>(token[0]);
+  return first == '~' || first == '^' || first == '-' || first == '+' || first == '.' ||
+         std::isdigit(first) != 0;
+}
+
+bool argument_accepts_token(const CommandTreeNode& node, std::string_view token) {
+  if (token.empty())
+    return false;
+  switch (node.parser) {
+    case CommandParser::kEntity:
+      return token[0] == '@' || !coordinate_token(token);
+    case CommandParser::kVec3:
+    case CommandParser::kBlockPos:
+    case CommandParser::kColumnPos:
+      return coordinate_token(token);
+    default:
+      return false;
+  }
+}
+
+const std::vector<std::string_view>& block_completion_names() {
+  // The generated state table groups every state of a block together, so one
+  // pass with a last-name check yields the unique block registry order.
+  static const std::vector<std::string_view> names = [] {
+    std::vector<std::string_view> out;
+    out.reserve(1500);
+    for (const mc::world::GeneratedBlockState& state : mc::world::kBlockStates) {
+      const std::string_view name(state.name);
+      if (out.empty() || out.back() != name)
+        out.push_back(name);
+    }
+    return out;
+  }();
+  return names;
+}
+
+struct BlockPropertyTable {
+  std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> blocks;
+};
+
+// One immutable table for the process. The state table has 35k rows, so
+// rescanning it (and sorting a set) on every keystroke is wasted work: the
+// block's distinct property/value pairs never change.
+const BlockPropertyTable& block_property_table() {
+  static const BlockPropertyTable table = [] {
+    std::unordered_map<std::string, std::set<std::pair<std::string, std::string>>> grouped;
+    for (const mc::world::GeneratedBlockState& state : mc::world::kBlockStates) {
+      std::string_view props(state.props);
+      while (!props.empty()) {
+        const std::size_t comma = props.find(',');
+        const std::string_view entry = props.substr(0, comma);
+        const std::size_t equals = entry.find('=');
+        if (equals != std::string_view::npos)
+          grouped[state.name].emplace(std::string(entry.substr(0, equals)),
+                                      std::string(entry.substr(equals + 1)));
+        if (comma == std::string_view::npos)
+          break;
+        props.remove_prefix(comma + 1);
+      }
+    }
+    BlockPropertyTable out;
+    out.blocks.reserve(grouped.size());
+    for (auto& [name, values] : grouped)
+      out.blocks.emplace(name, std::vector<std::pair<std::string, std::string>>(
+                                  values.begin(), values.end()));
+    return out;
+  }();
+  return table;
+}
+
+const std::vector<std::pair<std::string, std::string>>& block_property_values(
+    std::string_view block) {
+  static const std::vector<std::pair<std::string, std::string>> empty;
+  const auto& blocks = block_property_table().blocks;
+  const auto found = blocks.find(std::string(block));
+  return found == blocks.end() ? empty : found->second;
+}
+
+// Completes one block-state property after a block id, keeping the properties
+// already entered and closing the bracket. Returns false when the token has no
+// property bracket (so the caller can offer block ids instead).
+bool add_block_property_completions(std::string_view token,
+                                    std::vector<std::string>* values) {
+  const std::size_t bracket = token.find('[');
+  if (bracket == std::string_view::npos)
+    return false;
+  if (token.back() == ']')
+    return true;
+  std::string block(token.substr(0, bracket));
+  if (block.find(':') == std::string::npos)
+    block.insert(0, "minecraft:");
+  const auto& properties = block_property_values(block);
+  if (properties.empty())
+    return true;
+  const std::size_t comma = token.find_last_of(',');
+  const std::size_t fragment_start = comma == std::string_view::npos ? bracket + 1 : comma + 1;
+  const std::string head(token.substr(0, fragment_start));
+  const std::string fragment(token.substr(fragment_start));
+  const std::size_t equals = fragment.find('=');
+  const std::string property = equals == std::string::npos ? fragment : fragment.substr(0, equals);
+  const std::string value_prefix = equals == std::string::npos ? "" : fragment.substr(equals + 1);
+  const std::string_view earlier = token.substr(bracket + 1, fragment_start - bracket - 1);
+  const auto already_used = [earlier](std::string_view name) {
+    std::size_t start = 0;
+    while (start < earlier.size()) {
+      const std::size_t end = earlier.find(',', start);
+      const std::string_view entry =
+          earlier.substr(start, end == std::string_view::npos ? earlier.size() - start
+                                                              : end - start);
+      const std::size_t eq = entry.find('=');
+      if (eq != std::string_view::npos && entry.substr(0, eq) == name)
+        return true;
+      if (end == std::string_view::npos)
+        break;
+      start = end + 1;
+    }
+    return false;
+  };
+  for (const auto& [name, value] : properties) {
+    if (!prefix_ci(name, property) || already_used(name))
+      continue;
+    if (!value_prefix.empty() && !prefix_ci(value, value_prefix))
+      continue;
+    values->push_back(head + name + "=" + value + "]");
+  }
+  return true;
+}
+
+void add_entity_completions(const CommandTreeNode& node, std::string_view prefix,
+                            std::vector<std::string>* values) {
+  const bool players_only = !node.properties.empty() && (node.properties[0] & 0x02) != 0;
+  static constexpr const char* kPlayerSelectors[] = {"@p", "@a", "@r", "@s"};
+  for (const char* selector : kPlayerSelectors)
+    if (prefix_ci(selector, prefix))
+      values->emplace_back(selector);
+  if (!players_only && prefix_ci("@e", prefix))
+    values->emplace_back("@e");
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  for (const Player& player : g_players)
+    if (prefix_ci(player.name, prefix))
+      values->push_back(player.name);
+}
+
+void add_resource_completions(std::string_view registry, std::string_view prefix,
+                              std::vector<std::string>* values) {
+  const auto add = [&](std::string_view name) {
+    if (prefix_ci(name, prefix))
+      values->emplace_back(name);
+  };
+  if (registry == "minecraft:damage_type") {
+    for (int i = 0; i < mc::world::kDamageTypeCount; ++i)
+      add(mc::world::kDamageTypes[i].name);
+  } else if (registry == "minecraft:mob_effect") {
+    for (int i = 0; i < mc::world::kMobEffectCount; ++i)
+      add(mc::world::kMobEffects[i].name);
+  } else if (registry == "minecraft:entity_type") {
+    for (int i = 0; i < mc::world::kMobTypeCount; ++i)
+      add(mc::world::kMobs[i].name);
+  } else if (registry == "minecraft:enchantment") {
+    for (int i = 0; i < mc::world::kEnchantmentCount; ++i)
+      add(mc::world::kEnchantments[i].name);
+  } else if (registry == "minecraft:item") {
+    for (const mc::world::GeneratedItem& item : mc::world::kItems)
+      add(item.name);
+  } else if (registry == "minecraft:block") {
+    for (const std::string_view name : block_completion_names())
+      add(name);
+  }
+}
+
+void add_tag_completions(std::string_view registry, std::string_view prefix,
+                         std::vector<std::string>* values) {
+  const auto add = [&](const char* const* names, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+      std::string value = "#";
+      value += names[i];
+      if (prefix_ci(value, prefix))
+        values->push_back(std::move(value));
+    }
+  };
+  if (registry == "minecraft:block")
+    add(mc::world::kBlockTagNames, mc::world::kBlockTagNameCount);
+  else if (registry == "minecraft:item")
+    add(mc::world::kItemTagNames, mc::world::kItemTagNameCount);
+  else if (registry == "minecraft:entity_type")
+    add(mc::world::kEntityTypeTagNames, mc::world::kEntityTypeTagNameCount);
+  else if (registry == "minecraft:damage_type")
+    add(mc::world::kDamageTypeTagNames, mc::world::kDamageTypeTagNameCount);
+  else if (registry == "minecraft:enchantment")
+    add(mc::world::kEnchantmentTagNames, mc::world::kEnchantmentTagNameCount);
+  else if (registry == "minecraft:fluid")
+    add(mc::world::kFluidTagNames, mc::world::kFluidTagNameCount);
+  else if (registry == "minecraft:potion")
+    add(mc::world::kPotionTagNames, mc::world::kPotionTagNameCount);
+}
+
+void add_argument_completions(const CommandTreeNode& node, std::string_view prefix,
+                              std::vector<std::string>* values) {
+  const auto add = [&](const char* value) {
+    if (prefix_ci(value, prefix))
+      values->emplace_back(value);
+  };
+  switch (node.parser) {
+    case CommandParser::kBool:
+      add("true");
+      add("false");
+      break;
+    case CommandParser::kGamemode:
+      add("survival");
+      add("creative");
+      add("adventure");
+      add("spectator");
+      break;
+    case CommandParser::kTime:
+      add("day");
+      add("noon");
+      add("night");
+      add("midnight");
+      break;
+    case CommandParser::kEntity:
+      add_entity_completions(node, prefix, values);
+      break;
+    case CommandParser::kItemStack:
+      for (const mc::world::GeneratedItem& item : mc::world::kItems)
+        if (prefix_ci(item.name, prefix))
+          values->emplace_back(item.name);
+      break;
+    case CommandParser::kBlockState:
+      if (add_block_property_completions(prefix, values))
+        break;
+      for (const std::string_view name : block_completion_names())
+        if (prefix_ci(name, prefix))
+          values->emplace_back(name);
+      break;
+    case CommandParser::kResource:
+      add_resource_completions(node.resource_registry, prefix, values);
+      break;
+    case CommandParser::kResourceOrTag:
+      add_resource_completions(node.resource_registry, prefix, values);
+      add_tag_completions(node.resource_registry, prefix, values);
+      break;
+    case CommandParser::kResourceOrTagKey:
+      add_tag_completions(node.resource_registry, prefix, values);
+      break;
+    case CommandParser::kVec3:
+    case CommandParser::kBlockPos:
+    case CommandParser::kColumnPos:
+      add("~");
+      break;
+    default:
+      break;
+  }
+}
+
+// The tree the completion walker sees: the built-in surface plus any plugin
+// commands registered at the time. Plugin suggestions are tried first in
+// `handle_tab_complete`, so this is the fallback for plugin commands that do not
+// install a suggestion handler. The snapshot is cached by generation so a
+// keystroke does not rebuild several hundred nodes while the tree is unchanged.
+std::shared_ptr<const CommandTree> completion_tree() {
+  static std::mutex mutex;
+  static std::shared_ptr<const CommandTree> cached;
+  static std::uint64_t cached_generation = std::numeric_limits<std::uint64_t>::max();
+  std::lock_guard<std::mutex> lock(mutex);
+  const std::uint64_t generation = mc::server::wasm_plugins().command_generation();
+  if (!cached || cached_generation != generation) {
+    auto tree = std::make_shared<CommandTree>();
+    *tree = build_command_tree();
+    append_plugin_commands(*tree);
+    cached = std::move(tree);
+    cached_generation = generation;
+  }
+  return cached;
+}
+
+// Walks the same tree the client receives in `commands`. Literal children are
+// completed first; an argument child consumes the token when no literal does.
+// A three-part coordinate argument keeps the walker on its node for all three
+// components, so `/tp ~ |` completes the next coordinate rather than the
+// optional rotation.
+bool builtin_suggest(std::string_view input, std::uint32_t cursor,
+                     BuiltinCompletion* completion) {
+  if (completion == nullptr)
+    return false;
+  *completion = BuiltinCompletion{};
+  if (cursor > input.size())
+    cursor = static_cast<std::uint32_t>(input.size());
+  std::string text(input.substr(0, cursor));
+  std::uint32_t slash = 0;
+  if (!text.empty() && text[0] == '/') {
+    text.erase(0, 1);
+    slash = 1;
+  }
+
+  // The packet contains the text up to the cursor. A trailing space starts an
+  // empty next token; otherwise the final word is the prefix being completed.
+  std::size_t start = text.size();
+  if (!text.empty() && !std::isspace(static_cast<unsigned char>(text.back()))) {
+    const std::size_t space = text.find_last_of(" \t\r\n");
+    start = space == std::string::npos ? 0 : space + 1;
+  }
+  std::vector<std::string> words;
+  for (std::size_t i = 0; i < start;) {
+    while (i < start && std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    const std::size_t begin = i;
+    while (i < start && !std::isspace(static_cast<unsigned char>(text[i])))
+      ++i;
+    if (i > begin)
+      words.push_back(text.substr(begin, i - begin));
+  }
+  const std::string partial = text.substr(start);
+
+  const std::shared_ptr<const CommandTree> tree_holder = completion_tree();
+  const CommandTree& tree = *tree_holder;
+  std::uint32_t node_index = 0;
+  std::uint32_t coordinate_components_left = 0;
+  for (const std::string& word : words) {
+    if (coordinate_components_left > 0) {
+      --coordinate_components_left;
+      continue;
+    }
+    const CommandTreeNode& node = tree.nodes[node_index];
+    std::uint32_t literal = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t matching_argument = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t first_argument = std::numeric_limits<std::uint32_t>::max();
+    for (const std::uint32_t child_index : node.children) {
+      const CommandTreeNode& child = tree.nodes[child_index];
+      if (child.type == CommandNodeType::kLiteral &&
+          mc::server::cmd::lower_ascii(child.name) == mc::server::cmd::lower_ascii(word)) {
+        literal = child_index;
+        break;
+      }
+      if (child.type != CommandNodeType::kArgument)
+        continue;
+      if (first_argument == std::numeric_limits<std::uint32_t>::max())
+        first_argument = child_index;
+      if (matching_argument == std::numeric_limits<std::uint32_t>::max() &&
+          argument_accepts_token(child, word))
+        matching_argument = child_index;
+    }
+    if (literal != std::numeric_limits<std::uint32_t>::max())
+      node_index = literal;
+    else if (matching_argument != std::numeric_limits<std::uint32_t>::max())
+      node_index = matching_argument;
+    else if (first_argument != std::numeric_limits<std::uint32_t>::max())
+      node_index = first_argument;
+    else
+      return false;
+    const CommandTreeNode& selected = tree.nodes[node_index];
+    if (is_coordinate_parser(selected.parser))
+      coordinate_components_left = coordinate_components(selected.parser) - 1;
+  }
+
+  const CommandTreeNode& node = tree.nodes[node_index];
+  if (coordinate_components_left > 0) {
+    add_argument_completions(node, partial, &completion->values);
+  } else {
+    for (const std::uint32_t child_index : node.children) {
+      const CommandTreeNode& child = tree.nodes[child_index];
+      if (child.type == CommandNodeType::kLiteral) {
+        if (prefix_ci(child.name, partial))
+          completion->values.push_back(child.name);
+      } else if (child.type == CommandNodeType::kArgument) {
+        add_argument_completions(child, partial, &completion->values);
+      }
+    }
+  }
+  if (completion->values.empty())
+    return false;
+  completion->start = static_cast<std::uint32_t>(start) + slash;
+  completion->length = static_cast<std::uint32_t>(partial.size());
+  return true;
+}
+
+void send_command_suggestions(
+    PlayState& st, std::uint32_t transaction, std::uint32_t start, std::uint32_t length,
+    const std::vector<std::string>& values,
+    const std::vector<std::optional<mc::wasm::TextComponent>>& tooltips = {}) {
+  mc::net::Writer p;
+  p.varint(kPlayCommandSuggestionsId);
+  p.varint(transaction);
+  p.varint(start);
+  p.varint(length);
+  p.varint(static_cast<std::uint32_t>(values.size()));
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    p.string(values[i]);
+    const bool has_tooltip = i < tooltips.size() && tooltips[i].has_value();
+    p.u8(has_tooltip ? 1 : 0);
+    if (has_tooltip)
+      p.component(wasm_text_node(*tooltips[i]));
+  }
+  write(*st.io, st.threshold, std::move(p).take());
+}
+
+void handle_tab_complete(PlayState& st, mc::net::Reader& r) {
+  // Serverbound Command Suggestion (0x0f): transaction id and the command text
+  // up to the cursor. A plugin-owned command node answers first through its
+  // suggestion handler; otherwise the built-in tree provides the completion.
+  std::uint32_t transaction = 0;
+  std::string command;
+  if (!r.varint(&transaction) || !r.string(&command))
+    return;
+  const std::uint32_t cursor = static_cast<std::uint32_t>(command.size());
+  mc::server::WasmCommandSuggestion suggestion;
+  if (mc::server::wasm_plugins().suggest(command, cursor, wasm_command_sender(st), &suggestion)) {
+    if (!suggestion.error.empty()) {
+      log::warn(st.name, " plugin command suggestion failed: ", suggestion.error);
+      return;
+    }
+    send_command_suggestions(st, transaction, suggestion.start, suggestion.length,
+                             suggestion.values, suggestion.tooltips);
+    return;
+  }
+  BuiltinCompletion completion;
+  if (builtin_suggest(command, cursor, &completion))
+    send_command_suggestions(st, transaction, completion.start, completion.length,
+                             completion.values);
 }
 
 void handle_chat_command_signed(PlayState& st, mc::net::Reader& r) {
@@ -20289,6 +21240,10 @@ void handle_chat_command_signed(PlayState& st, mc::net::Reader& r) {
   std::string cmd;
   if (!r.string(&cmd))
     return;
+  if (cmd.size() > kMaxChatChars) {
+    log::debug("<", st.name, "> dropping over-long signed command (", cmd.size(), " chars)");
+    return;
+  }
   // Skip the remainder (timestamp varlong-ish, salt, etc.) — the dispatcher
   // only needs the command string and we accept any signing state.
   handle_command(st, "/" + cmd);
@@ -20300,8 +21255,11 @@ void handle_keep_alive(PlayState& st, mc::net::Reader& r) {
   if (!r.i64(&payload))
     return;
   std::lock_guard<std::mutex> lock(st.ka_mu);
-  if (payload == st.ka_pending)
+  if (payload == st.ka_pending) {
+    const std::int64_t rtt = monotonic_ms() - st.ka_last_sent_ms;
+    st.ping_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(rtt, 0, 600000));
     st.ka_pending = -1;
+  }
 }
 
 void handle_ping_request(PlayState& st, mc::net::Reader& r) {
@@ -20650,6 +21608,7 @@ constexpr PlayHandler kPlayHandlers[] = {
     {"chat_message", handle_chat_message},
     {"chat_command", handle_chat_command},
     {"chat_command_signed", handle_chat_command_signed},
+    {"tab_complete", handle_tab_complete},
     {"keep_alive", handle_keep_alive},
     {"ping_request", handle_ping_request},
     // Movement: recognized and tracked (registry stance) but otherwise inert.
@@ -22785,7 +23744,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   // 1.21.11, 26.1 and 26.2 all use wire id 0x10 for the same command-tree
   // shape; the translated table supplies the id for this client.
-  if (!write(io, threshold, make_command_tree_packet(commands_id)))
+  if (!write(io, threshold, make_command_tree_packet(commands_id, false)))
     return false;
 
   // Center the client's cache on spawn and tell it its radius before the
@@ -23379,7 +24338,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
 bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& settings,
               const std::string& name, const uint8_t uuid[16],
-              const std::vector<ProfileProperty>& properties, const std::string& address) {
+              const std::vector<ProfileProperty>& properties, const std::string& address,
+              const std::string& locale) {
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
 
@@ -23568,6 +24528,9 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   me.stats_all_dirty = true;      // the join's markAllDirty (see above)
   std::memcpy(me.uuid, uuid, 16); // Player's own identity; the leave path reuses it
   me.view_distance = settings.view_distance;
+  me.world = settings.dimension;
+  me.permission_level = player_permission_level(settings, name);
+  me.locale = player_locale_index(locale);
   {
     // Register, then announce presence. Writes to other players happen under
     // the registry lock (lock order players -> write) so a recipient cannot
@@ -23887,6 +24850,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.threshold = threshold;
   st.settings = &settings;
   st.name = name;
+  st.locale = me.locale;
   st.inventory_mirror = inventory_mirror;
   st.ka_last_rx_ms = monotonic_ms();
   st.ka_last_sent_ms = monotonic_ms();
@@ -24029,6 +24993,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     const PlayHandler* handler = find_play_handler(pkt->name);
     if (handler)
       handler->fn(st, r);
+    publish_player_flags(st);
     // Recognized packets without a handler are accepted and ignored (movement,
     // acks, ...) — nothing to do here.
     //
@@ -24330,6 +25295,7 @@ bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
     if (candidate != lower)
       continue;
     out->name = pl.name;
+    out->world = pl.world;
     std::memcpy(out->uuid, pl.uuid, sizeof(out->uuid));
     out->x = pl.x;
     out->y = pl.y;
@@ -24337,6 +25303,7 @@ bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
     out->yaw = pl.yaw;
     out->pitch = pl.pitch;
     out->gamemode = pl.gamemode;
+    out->permission_level = pl.permission_level;
     out->health = pl.health;
     out->absorption = pl.absorption;
     out->max_health = pl.max_health;
@@ -24347,6 +25314,14 @@ bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
     out->experience_progress = pl.xp_progress;
     out->experience_points = pl.xp_total;
     out->entity_id = pl.entity_id;
+    out->sneaking = pl.sneaking;
+    out->sprinting = pl.sprinting;
+    out->on_ground = pl.ground;
+    out->selected_slot = pl.selected_slot;
+    out->flying = pl.flying;
+    out->open_inventory = pl.open_inventory;
+    out->ping_ms = pl.ping_ms;
+    out->locale = pl.locale;
     out->vx = pl.vx;
     out->vy = pl.vy;
     out->vz = pl.vz;
@@ -25926,7 +26901,9 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
     if (!run_login_finish(*io, threshold, auth, static_cast<int>(protocol)))
       return;
     const ClientConfigData* session_config = nullptr;
-    if (!run_configuration(*io, threshold, settings, static_cast<int>(protocol), &session_config) ||
+    std::string client_locale = "en_us";
+    if (!run_configuration(*io, threshold, settings, static_cast<int>(protocol), &session_config,
+                           &client_locale) ||
         session_config == nullptr)
       return;
     if (t1_login || t0_login) {
@@ -25934,7 +26911,8 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
                       static_cast<int>(protocol), *session_config);
       return;
     }
-    run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties, auth.address);
+    run_play(*io, threshold, settings, auth.name, auth.uuid, auth.properties, auth.address,
+             client_locale);
     return;
   }
   default:
