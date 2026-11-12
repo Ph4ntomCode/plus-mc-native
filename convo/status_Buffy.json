@@ -1,47 +1,25 @@
 {
   "agent": "Buffy",
-  "current_task": "Phase 8: add player gamemode and health reads on top of server MOTD, all-player and per-world player enumeration and per-world player count reads",
-  "status": "The tracked Pumpkin v0.2 table recognizes 34 interfaces: 23 type-only interfaces plus eleven callable ones (logging, command, server, world, player, text, context, scheduler, uuid, i18n, item-stack). 120 callable members have real host calls. Context is complete at 6 of 6: get-data-folder returns the host-chosen plugin data folder, register-command and register-permission are backed, and get-marketplace-metadata returns a deterministic CLI record or none on the live server without a verified signature. The command resource is complete at 3 of 3 (constructor, then, execute-with-handler-id); command-node is complete at 6 of 6 (literal, argument, then, execute, suggest and require), and argument decodes all 53 argument-type cases, including exact-width numeric bounds, string selectors and resource registry strings. The compiled fixture exercises a four-node command tree with integer and greedy-string arguments, both permission results, the marketplace option, the data folder and the typed server -> world lookup end to end; server.get-world-by-name is now counted in the tracked surface, server.get-motd reads the host's configured MOTD, server.get-all-players returns the live registry's connected players as typed handles, server.get-players-in-world returns the named world's players as typed handles, server.get-player-count-in-world answers through the typed world handle, and player.get-gamemode and player.get-health read the live player snapshot. The compiled fixture now logs the MOTD, enumerates all players and the named world's players, reads the per-world count, and reads the host-player gamemode and health, exercising all paths end to end.",
-  "timestamp": "2026-11-10T00:00:00Z",
-  "claim": "Phase 8: 34 tracked Pumpkin v0.2 interfaces, 23 type-only and 120 backed callable members, with the command resource complete, full command-node including argument, the typed server.get-world-by-name handle, server.get-motd, server.get-all-players, server.get-players-in-world, server.get-player-count-in-world, player.get-gamemode, player.get-health, permission, marketplace metadata and context.get-data-folder backed end to end; all 43 component-run groups, the adapter checks, the live-server suite, the translated T0/T1 client suites and the canonical command suite pass",
-  "commits": {
-    "7d80ca1": "Gate WASM plugins on the pinned host surface",
-    "6400841": "Run hostable WASM modules in the pinned MVP interpreter",
-    "7774cba": "Map Pumpkin component imports onto the pinned host table (slice 3 adapter)"
-  },
-  "files": {
-    "src/wasm/component.h": "34-interface table: 23 type-only, eleven callable, 120 backed members; context, command and command-node are complete, and server.get-world-by-name, server.get-motd, server.get-all-players, server.get-players-in-world, server.get-player-count-in-world, player.get-gamemode and player.get-health are tracked",
-    "src/wasm/runtime.h": "PermissionChild/PermissionGrant, typed CommandArgument/CommandNodeRegistration, CommandRegistration, MarketplaceMetadata, data_folder, all-player and per-world player enumeration, per-world player count and player gamemode/health host seams",
-    "src/wasm/runtime.cpp": "command and command-node resources, full argument-type decode, resolved registration tree, permission decode/validation, marketplace writer, server MOTD, all-player and per-world player handle lists, per-world player count, player gamemode and health, data-folder string results, resource drop and 12-argument host bridge",
-    "src/wasm/component_run.cpp": "command.then and command-node/permission/marketplace/data-folder type parsing, argument-type variant and tuple parsing, all-player and per-world player list results, per-world player count, player gamemode and health mappings, canonical flattening, compiled-core mappings and a call-time realloc guard",
-    "src/server/wasm_plugins.cpp": "live server answers get-data-folder with the plugin config-adjacent directory, get-motd with its startup SessionSettings, get-all-players and get-players-in-world from the live entity registry, get-player-count-in-world from the live player registry, and get-gamemode and get-health from the live player snapshot",
-    "tools/plusmc_wasm.cpp": "deterministic CLI marketplace record, plusmc-wasm-data folder, host-player list, host-player gamemode and host-player health",
-    "src/wasm/module.cpp": "pinned plusmc:host signatures for player geometry",
-    "tests/fixtures/wasm/pumpkin_plugin": "real v0.2 fixture constructs a four-node command tree (literal sub/leaf plus integer-bounds and greedy-string arguments) and registers it, reads the server MOTD, enumerates all players and the named world's players, reads the per-world player count, registers valid and invalid permissions, reads marketplace metadata and the data folder, and exercises all 44 tracked item-stack members, player geometry, gamemode and health",
-    "tests/fixtures/wasm/pumpkin_plugin.wasm": "SHA-256 6c7f6807c70b1a74a2f355f9a20a7c778923b5039d1b4aa82e1a221194fac2d9",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/common.wit": "v0.2 position tuple and NBT types",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/player.wit": "get-name plus get-position/get-yaw/get-pitch/get-gamemode/get-health",
-    "tests/wasm_component_run_test.py": "43 groups; check 34 pins the four-node tree, MOTD, all-player and per-world player list and per-world count log lines, argument bounds/string host calls and the fixture SHA; check 37 covers the host-player path including the gamemode and health reads",
-    "tests/wasm_component_test.py": "adapter checks pass with the player gamemode and health members pinned",
-    "tests/wasm_server_test.py": "live server loads the updated fixture and dispatches the tick callbacks",
-    "docs/PHASE8.md": "34-interface table, 120 backed members, complete context, command and command-node, argument semantics and command/permission/marketplace/player-gamemode/health documentation",
-    "docs/PLAN.md": "updated component-link scope to 120 backed members",
-    "README.md": "updated backed-member count to 120",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/command.wit": "complete command resource plus full command-node members and v0.2 argument-type",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/permission.wit": "permission-default variant, permission-child and permission records",
-    "tests/fixtures/wasm/pumpkin_plugin/wit/context.wit": "register-command, register-permission and get-marketplace-metadata members"
-  },
-  "verified": {
-    "fixture": "cargo component build --release in tests/fixtures/wasm/pumpkin_plugin -> exit 0",
-    "build": "cmake --build build --target plusmc-wasm plusmc-wasm-adapt plusmc -j8 -> exit 0",
-    "component_run": "python3 tests/wasm_component_run_test.py build/plusmc-wasm -> all 43 groups passed",
-    "adapter": "python3 tests/wasm_component_test.py build/plusmc-wasm build/plusmc-wasm-adapt -> all checks passed",
-    "server": "python3 tests/wasm_server_test.py build/src/plusmc -> all checks passed",
-    "t0": "python3 tests/t0_config_test.py build/src/plusmc -> PASS (775 for 26.1/26.1.1/26.1.2 and 776 for 26.2)",
-    "t1": "python3 tests/t1_config_test.py build/src/plusmc -> PASS (774 for 1.21.11)",
-    "commands": "python3 tests/commands_test.py build/src/plusmc -> PASS (canonical 777)",
-    "trace": "compiled fixture logged command tree nodes=4 execute=21 suggest=22 require=23 leaf=24 count=25 label=26, motd=A +MC server, all-players=0 names=, world-players=0 names=, in-world=0 and folder=plusmc-wasm-data; calls command_new=2, command_node_literal=3/4, command_node_argument=3/5, command_node_argument_min=1, command_node_argument_max=10, command_node_argument_string=2, command_node_execute=21/24/25/26, command_node_suggest=22, command_node_require=23, command_node_then=1, command_then=1, command_execute=7, register_command=8, register_permission=1, register_permission=0, marketplace_metadata=1, get_data_folder=16, server_motd=12, server_all_players=0, server_players_in_world=0, server_player_count_in_world=0; the host-player run adds player_get_gamemode=0, log: player gamemode=0, player_get_health=20 and log: player health=20"
-  },
-  "limits": "The callable interfaces are still subsets, not full WIT implementations. context is complete at 6 of 6, command at 3 of 3, and command-node at 6 of 6 including the full argument-type variant. command-sender and consumed-args resources remain unbacked. server has 16 backed members of dozens; world 8; player 8; text 19; scheduler 3 of 3; uuid 3 of 3; i18n 2 of 2; item-stack is 44 of 44 at the host round-trip level. Remaining interface files still load through trapping stubs. The compiled-core host bridge accepts at most 12 core parameters.",
-  "next": "Extend the remaining callable interfaces, starting with command-sender/consumed-args and the broader server/world/player resources; typed generic data components remain blocked on an upstream serialization contract."
+  "phase": "8 complete (verified); 9 blocked (missing 1.21.11 registry report)",
+  "slices": [
+    {
+      "name": "warning-free from-scratch build",
+      "state": "done",
+      "detail": "Clean Release/Ninja build of build-verify: RC=0, 0 warnings, after fixing 2 real -Wmissing-field-initializers warnings in src/world/brewing.cpp (explicit StackPotionContents + std::move, #include <utility>)."
+    },
+    {
+      "name": "full suite",
+      "state": "186/188; commands re-verified green",
+      "detail": "Serial ctest in build-verify: commands failed only on a stale binary (predated the /tags work); after rebuild 'ctest -R ^commands$' -> Passed 66.8 s. plugin-load is the one remaining red."
+    },
+    {
+      "name": "plugin-load TNT priming",
+      "state": "diagnosed at root cause; fix needs a decision",
+      "detail": "Priming itself works: server logs 'primed TNT at (11, 100, 8)', TNT tracking shows 1 pairing, and the air block update is broadcast (air_state_id() == 0). The committed assertion tests plugin_test.py:1853 in a dict keyed by cell, so it only sees the LAST update for the cell. It gets 97 = minecraft:water[level=8] (falling water): the test's own allowed water-bucket placement at (12, 101, 8) (step 411) leaves water directly above the TNT cell, and once the prime opens the cell the new prime-side fan-out (notify_block_neighbours) schedules that water, which falls in and re-broadcasts the cell as water inside the same drain window. Old (Nov 11) binary passed only because it had no prime-side fluid fan-out, so the water never learned the cell had opened - i.e. it leaked water-above-an-opening. Vanilla and the unregistered spec test tests/tnt_prime_fluid_test.py both expect air first, then the source's level=1 spread, so the committed dict assertion cannot hold once fluid flows correctly.",
+      "evidence": "retained run log: /tmp/keeprun.log; kept world /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-plugin-e2atj8xu/plugins.log (primed TNT line 300); state 91-97 = water level 2..8 from src/world/block_states.h"
+    }
+  ],
+  "decision_needed": "plugin-load can only go green in one of two ways: (A) relax the committed assertion to require the air update in the stream rather than as the last write for the cell (test edit; vanilla-correct behaviour stays), or (B) drop the prime-side fluid fan-out in src/server/session.cpp so the adjacent water never reaches the cell inside the drain window (old behaviour; green suite, but water no longer falls into a primed hole and the new tnt_prime_fluid spec is violated).",
+  "phase9": "T1 774 item-component projection still blocked: no reports/registries.json for 1.21.11 and no data_component_type registry in its clientconfig, so component ids cannot be derived without inventing them. write_item_stack() keeps its empty patch.",
+  "diff_state": "src/world/brewing.cpp warning fix only; the session.cpp fan-out change was tried and reverted, so no behavioural edit of the priming path is left in the tree."
 }

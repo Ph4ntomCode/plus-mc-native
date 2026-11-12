@@ -1223,7 +1223,7 @@ unbacked member with its real WIT signature. Statuses are `mapped`, `blocked`,
 `not-component` and `unreadable`; an untracked interface (including real Pumpkin ones
 such as `gui`) or a component without `on-load` is blocked with the name in the report,
 and `--require-mapped`/`--require-full` are the CI gates. `plusmc-wasm run` then links
-the subset the 130 backed members need: instance imports, member aliases, `canon
+the subset the 156 backed members need: instance imports, member aliases, `canon
 lower`, one core instantiation, core-export aliases, `canon lift`, canonical option
 validation, and a linked lifecycle whose numeric host calls are reported. That
 includes `logging.log`'s enum and string through `plusmc:host/log_level`,
@@ -1264,6 +1264,31 @@ a broken package is logged and skipped, an unreadable directory is a startup err
 five CLI suites also pass under ASan/UBSan. The interpreter's innermost-loop branch path
 measures 45 ms against 69 ms for 5,000,001 steps (median of 15 interleaved runs).
 
+**Phase 8 command dispatch landed.** A component command registered through
+`context.register-command` now reaches the live session: the server matches the
+registered tree, creates typed command-sender and consumed-args handles, calls the
+component's `handle-command` (the callback form, or the async stackful form whose
+`task.return` result it awaits), and routes its feedback to the invoking player; a
+`command-error` result is reported to the sender by its variant case name. The checked-in cargo-component fixture proves `/compiled sub hello` end to end,
+including the greedy argument and the SystemChat reply. Its suggestion handler answers
+live tab-completion, and every loaded package's command tree is advertised in the
+client's `commands` packet, encoded once per plugin generation and shared by every
+join. Requests no plugin owns fall back to the canonical built-in tree for literals,
+gamemode, time and boolean values, item/block/registry ids, coordinates and
+online-player/entity selectors. Plugin suggestion tooltips are serialized into the
+suggestion packet's component field.
+
+**Phase 8 command surface completed.** Both v0.2 command exports are hosted: the
+callback form and the async stackful form that reports through `task.return`. Every
+argument type the runtime can produce is advertised with a real parser id and property
+payload (`difficulty` as a single-word string, the only type this revision has no
+parser id for), and the node budget is checked against each command's whole subtree so
+the cached packet body cannot be overshot. The live suite proves the async path end to
+end — a `/asyncprobe` command whose guest returns through `task.return` executes and
+reaches the player — and asserts the advertised parser id and payload length for
+integer, string (both kinds), entity, score holder, resource and time arguments, the
+built-in name collision, and the node cap.
+
 **Phase 9 started — T1 status, 1.21.11 login/configuration and play entry.** The tier
 table maps release protocols to T0/T1 and classifies the rest as unsupported. Status
 ping advertises each T1 client's own protocol; canonical 26.3 / 777 keeps the
@@ -1275,9 +1300,74 @@ Game, the load-start event, a view-distance batch of translated terrain, initial
 position and a keep-alive. Movement, chat, the player inventory, block
 placement/breaking, item drops/pickup and nearby item/mob/player tracking are
 implemented; projected item-component patches, full entity metadata and trading
-remain pending. Protocols 766–773 still fail closed. `ctest -R status-t1` and
-`ctest -R t1-config` pin the boundary. Tracker: `docs/PHASE9.md`. Next: project
-1.21.11 item components and complete entity metadata.
+remain pending. Protocols 766–773 still fail closed. The 774 path also carries
+the level's world clock (Set Time in 1.21.11's `gameTime`/`dayTime`/`tickDayTime`
+shape, at entry and on every `/time`) and the weather tick's rain Game Events, so
+a translated sky matches the canonical one instead of a frozen midnight. `ctest
+-R status-t1` and `ctest -R t1-config` pin the boundary. Tracker:
+`docs/PHASE9.md`. Projecting 1.21.11 item components stays blocked on that
+release's `data_component_type` registry ids, which the captured configuration
+does not contain — no id is invented; the remaining implementable item is full
+entity metadata.
+
+**Phase 10 started — the JVM bridge's plugin front end.** Nothing can be enabled
+in an embedded JVM before the host knows which jars exist, what each declares and
+in which order they may be enabled, so that half landed first
+(`src/bridge/plugin_loader.*`, `docs/PHASE10.md`). It discovers every `*.jar` in
+a plugins directory, reads `plugin.yml` / `paper-plugin.yml` through the bounded
+ZIP reader (identity, `api-version`, `load`, `depend`, `softdepend`, `loadbefore`,
+`libraries`, and Paper's nested `dependencies:` block), and produces a
+reproducible enable order: a duplicate name refuses the later jar, a missing or
+refused hard dependency refuses its dependents by name, a hard cycle is refused
+with the cycle spelled out, and `softdepend`/`loadbefore` only order with a
+soft-cycle broken by name and a warning. Library coordinates travel with their
+plugin for the host to resolve and a malformed one is warned about by name.
+`ctest -R bridge-loader` drives `plusmc-bridge-plan plan <dir>` over real jars
+built in Python — no JDK, no plugin binaries, no fixtures. Slice 2 puts that
+same plan on the server's startup path: `--bridge-plugins <dir>` (default
+`<config-dir>/plugins`, the folder Bukkit itself uses) makes boot log the enable
+order, every refusal by name and the declared Maven libraries, while a refused
+plugin is logged and the server keeps serving — Bukkit's own behaviour, and the
+plan the JVM host will consume. An explicit flag that is not a directory refuses
+to boot under the same typo rule as `--plugins`/`--wasm-plugins`;
+`ctest -R bridge-startup` drives the real binary for the good set, a missing hard
+dependency, a duplicate name, a corrupt jar and the typo rule. Still blocked, with
+the missing artifact named in `docs/PHASE10.md`: the embedded JVM and JNI host
+need a JDK, the FFM/protobuf contract needs `protoc`, runtime library resolution
+needs network egress and a repository, and the anchor catalog needs the
+third-party anchor jars supplied to CI. That is Phase 10's artifact boundary.
+
+**Phase 11 started — hardening, first slice.** The security pass found a real
+amplification hole on the canonical play path: the 256-character bound on a
+serverbound chat message was applied *after* a `/`-prefixed message was routed to
+the command dispatcher, and the two dedicated command packets (0x07, 0x08) had no
+bound at all — while an unknown command is echoed back to its sender as
+`Unknown command '/<everything>'`. A single frame at the 8 MiB frame cap
+therefore became a reply of the same order, with the tokenizer, the per-command
+logging and the feedback writer all paying for it. Vanilla's 256-character bound
+now applies before anything else on all three packets, with a debug line and no
+reply. `ctest -R hostile-command` drives a real join: a 400 000-character string
+on each packet must produce no SystemChat over 4 KiB and no echo, ordinary
+`/time` and chat must still work on the same connection, and the payload must
+never reach the log.
+
+**Phase 11's second slice is the robustness suite itself.**
+`ctest -R protocol-robustness` (about 37 s, fixed seed, every case bounded by a
+wall clock) boots the real binary at `--view-distance 1` and drives it with six
+seeded bodies for each of the 69 declared serverbound play ids, 11 cases aimed
+at attacker-controlled slots, entity ids, block positions and window ids, oversized
+string lengths, eight malformed frames (zero length, past the cap, `dataLength`
+zero/high/low, corrupt zlib, a 64 MiB decompression bomb, a body truncated
+mid-frame), play packets sent in status and login, and duplicated or
+out-of-order acknowledgements and non-finite moves — then requires a fresh
+client to join and run `/time` afterwards. It found no remaining server defect:
+everything it aims at is already bounded (`read_frame`'s caps and bounded
+inflate, `Reader::string`'s `remaining` check, `ItemRegistry::by_id`'s range
+guard, `Inventory::valid`, the finite/±30 000 000 clamps), and the first
+failures were the harness misreading a JSON disconnect and a hand-built desync.
+The phase's remaining items — a fuzz pass in CI, the crash/leak soak, packaging
+and the data-refresh upgrade story — each need a CI runner, a quiet measurement
+box or an owner decision, named per item in `docs/PHASE11.md`.
 
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200
