@@ -19168,6 +19168,16 @@ std::chrono::milliseconds tpa_request_ttl() {
   return ttl;
 }
 
+std::string tpa_timeout_text() {
+  const long long milliseconds = tpa_request_ttl().count();
+  if (milliseconds % 1000 == 0) {
+    const long long seconds = milliseconds / 1000;
+    return std::to_string(seconds) + (seconds == 1 ? " second" : " seconds");
+  }
+  return std::to_string(milliseconds) +
+         (milliseconds == 1 ? " millisecond" : " milliseconds");
+}
+
 std::string lower_name(std::string_view name) {
   std::string out(name);
   for (char& c : out)
@@ -19792,8 +19802,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     send_feedback(st, "Teleport request sent to " + target + ".");
     mc::server::plugin_player_message(
         target, st.name +
-                    " has requested to teleport to you. Use /tpaccept or /tpdeny within 60 "
-                    "seconds.");
+                    " has requested to teleport to you. Use /tpaccept or /tpdeny within " +
+                    tpa_timeout_text() + ".");
     log::info(st.name, " tpa -> ", target);
     return true;
   }
@@ -19886,8 +19896,9 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       return true;
     }
     const mc::world::GeneratedTagRegistry* registry = nullptr;
+    const std::string registry_name = mc::server::cmd::lower_ascii(toks[1]);
     for (const mc::world::GeneratedTagRegistry& row : mc::world::kTagMemberRegistries)
-      if (toks[1] == row.command_name) {
+      if (registry_name == row.command_name) {
         registry = &row;
         break;
       }

@@ -404,7 +404,7 @@ def main():
         assert any("blocks" in chat_text(b) and "items" in chat_text(b)
                    for p, b in pkts if p == 0x7C), \
             f"registry listing missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
-        send_chat("/tags blocks")
+        send_chat("/tags BLOCKS")
         pkts = drain(bot, 2.0)
         assert any("#minecraft:stairs" in chat_text(b) for p, b in pkts if p == 0x7C), \
             f"tag listing missing: {[chat_text(b) for p, b in pkts if p == 0x7C]}"
@@ -789,6 +789,8 @@ def main():
             f"request feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         assert said(b_pkts, "CmdTester has requested to teleport to you"), \
             f"target notification missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
+        assert said(b_pkts, "within 3 seconds"), \
+            f"target notification used the wrong timeout: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         send_chat_as(bot2, "/tpaccept CmdTester")
         a_pkts, b_pkts = pump(1.5)
         assert said(b_pkts, "Accepted CmdTester's teleport request"), \
