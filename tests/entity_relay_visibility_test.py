@@ -348,6 +348,18 @@ def pump(bot, timeout=2.0, stop=None, slice_s=0.05):
             return fresh
 
 
+def tnt_pairing_complete(packets):
+    """Add Entity and its fuse metadata arrive as two consecutive packets.
+
+    Stopping at the spawn alone races the next write: under load the metadata
+    can still be in the socket when the assertion runs. Wait for both halves
+    of the pairing burst.
+    """
+    tnt = spawn_of(packets, TYPE_PRIMED_TNT)
+    return any(data_for(body, spawn["entity"])
+               for spawn in tnt for body in all_of(packets, CB_SET_ENTITY_DATA))
+
+
 def command(bot, text, timeout=0.7):
     bot.send(SB_CHAT_COMMAND, varint(len(text)) + text.encode())
     return drain(bot, timeout)
@@ -503,7 +515,7 @@ def run_arm(binary, data_root, fixtures, gated):
         flint = give(a, "flint_and_steel")
         select(a, flint)
         a.click(*TNT_CELL)
-        lit = pump(a, timeout=2.0, stop=lambda f: bool(spawn_of(f, TYPE_PRIMED_TNT)))
+        lit = pump(a, timeout=10.0, stop=tnt_pairing_complete)
         tnt = spawn_of(lit, TYPE_PRIMED_TNT)
         assert tnt, (f"A primed a TNT block and saw no Add Entity (saw types "
                      f"{[s['type'] for s in spawns(lit)]}, feedback {feedback(lit)!r})")
@@ -530,7 +542,7 @@ def run_arm(binary, data_root, fixtures, gated):
         move_to(a, BLAST_CLEAR, settle=0.3)
 
         step("-> B walks inside the range and back out; the sweep decides")
-        pair = walk_until(b, NEAR_TNT, lambda f: bool(spawn_of(f, TYPE_PRIMED_TNT)))
+        pair = walk_until(b, NEAR_TNT, tnt_pairing_complete, timeout=5.0)
         if gated:
             assert spawn_of(pair, TYPE_PRIMED_TNT), (
                 "B walked inside 48 blocks of the TNT but was never paired")
