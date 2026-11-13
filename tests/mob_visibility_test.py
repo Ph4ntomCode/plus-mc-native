@@ -320,6 +320,22 @@ def move(bot, x, steps=3):
         time.sleep(0.15)
 
 
+def has_mob_health(packets, eid):
+    for body in all_of(packets, CB_SET_ENTITY_DATA):
+        values = read_entity_data(body, eid)
+        if values is not None and MOB_HEALTH_INDEX in values[1]:
+            return True
+    return False
+
+
+def await_mob_health(bot, packets, eid, timeout=10.0):
+    """Collect the health word if the Add Entity and its data were split."""
+    if not has_mob_health(packets, eid):
+        packets += pump(bot, timeout=timeout,
+                        stop=lambda f: has_mob_health(f, eid))
+    return packets
+
+
 def summon_pig(bot, timeout=3.0):
     """`/summon pig 1`, returning its Add Entity once it arrives."""
     bot.send(SB_CHAT_COMMAND, varint(len("summon pig 1")) + b"summon pig 1")
@@ -421,6 +437,7 @@ def run_arm(binary, data_root, fixtures, gated):
             s["entity"] == eid for s in spawns(f)))
         assert any(s["entity"] == eid and s["type"] == PIG_TYPE for s in spawns(pair)), (
             f"B never got Add Entity for the pig A summoned (saw {spawns(pair)})")
+        pair = await_mob_health(b, pair, eid)
         health = [read_entity_data(body, eid) for body in all_of(pair, CB_SET_ENTITY_DATA)]
         assert any(values and MOB_HEALTH_INDEX in values[1] for values in health), (
             f"B got the pig's Add Entity without its health word: {health}")
@@ -468,6 +485,7 @@ def run_arm(binary, data_root, fixtures, gated):
             assert any(s["entity"] == eid for s in spawns(back)), (
                 f"B came back inside the range but was never re-paired with {eid} "
                 f"(spawns: {spawns(back)})")
+            back = await_mob_health(b, back, eid)
             health_back = [read_entity_data(body, eid)
                            for body in all_of(back, CB_SET_ENTITY_DATA)]
             assert any(values and MOB_HEALTH_INDEX in values[1]

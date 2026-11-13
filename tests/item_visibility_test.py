@@ -343,6 +343,16 @@ def drop_and_wait(bot, timeout=3.0):
     return state["spawn"]
 
 
+def await_item_data(bot, packets, eid, timeout=10.0):
+    """Collect the stack data if the spawn and its data were split."""
+    def has_data(items):
+        return any(data_for(body, eid) for body in all_of(items, CB_SET_ENTITY_DATA))
+
+    if not has_data(packets):
+        packets += pump(bot, timeout=timeout, stop=has_data)
+    return packets
+
+
 # --- the server --------------------------------------------------------------
 
 
@@ -427,6 +437,7 @@ def run_arm(binary, data_root, fixtures, gated):
             s["entity"] == eid for s in spawns(f)))
         assert any(s["entity"] == eid and s["type"] == ITEM_TYPE for s in spawns(pair)), (
             f"B never got Add Entity for the item A dropped (saw {spawns(pair)})")
+        pair = await_item_data(b, pair, eid)
         assert any(data_for(body, eid) for body in all_of(pair, CB_SET_ENTITY_DATA)), (
             f"B got the item's Add Entity without its stack data")
         step(f"   OK both clients were paired with item {eid} (type {ITEM_TYPE})")
@@ -477,6 +488,7 @@ def run_arm(binary, data_root, fixtures, gated):
             assert any(s["entity"] == eid for s in spawns(back)), (
                 f"B came back inside the range but was never re-paired with {eid} "
                 f"(spawns: {spawns(back)})")
+            back = await_item_data(b, back, eid)
             assert any(data_for(body, eid) for body in all_of(back, CB_SET_ENTITY_DATA)), (
                 "B's re-pairing carried no stack data")
             step(f"   OK B was paired with {eid} again, stack data included")

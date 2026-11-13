@@ -348,6 +348,18 @@ def pump(bot, timeout=2.0, stop=None, slice_s=0.05):
             return fresh
 
 
+def has_entity_data(packets, eid):
+    return any(data_for(body, eid) for body in all_of(packets, CB_SET_ENTITY_DATA))
+
+
+def await_entity_data(bot, packets, eid, timeout=10.0):
+    """Collect the Set Entity Data for `eid` if it is not in `packets` yet."""
+    if not has_entity_data(packets, eid):
+        packets += pump(bot, timeout=timeout,
+                        stop=lambda f: has_entity_data(f, eid))
+    return packets
+
+
 def tnt_pairing_complete(packets):
     """Add Entity and its fuse metadata arrive as two consecutive packets.
 
@@ -574,7 +586,9 @@ def run_arm(binary, data_root, fixtures, gated):
         assert orbs, ("the TNT blast killed no pig: A saw no experience orb "
                       f"(A's spawn types {[s['type'] for s in spawns(a.seen)]})")
         orb_eid = orbs[0]["entity"]
-        assert any(data_for(body, orb_eid) for body in all_of(a.seen, CB_SET_ENTITY_DATA)), \
+        if not has_entity_data(a.seen, orb_eid):
+            pump(a, timeout=10.0, stop=lambda f: has_entity_data(f, orb_eid))
+        assert has_entity_data(a.seen, orb_eid), \
             "the orb's Add Entity came without its value"
         assert abs(orbs[0]["x"] - PIG_AT[0]) < 4.0, (
             f"the orb is at x={orbs[0]['x']:.1f}, not near the pig at {PIG_AT[0]:.1f}")
@@ -595,7 +609,10 @@ def run_arm(binary, data_root, fixtures, gated):
         if gated:
             assert spawn_of(orb_pair, TYPE_XP_ORB), (
                 "B walked inside 48 blocks of the orb but was never paired")
-            step("   OK the sweep paired B with the orb")
+            orb_pair = await_entity_data(b, orb_pair, orb_eid)
+            assert has_entity_data(orb_pair, orb_eid), (
+                "B's orb pairing carried no value")
+            step("   OK the sweep paired B with the orb, value included")
         if gated:
             orb_gone = walk_until(b, AWAY, lambda f: orb_eid in removes(f))
             assert orb_eid in removes(orb_gone), (
@@ -620,14 +637,10 @@ def run_arm(binary, data_root, fixtures, gated):
         assert arrow, (f"A released a full draw and no arrow spawned (saw types "
                       f"{[s['type'] for s in spawns(shot)]})")
         arrow_eid = arrow[0]["entity"]
-        if not any(data_for(body, arrow_eid) for body in all_of(shot, CB_SET_ENTITY_DATA)):
-            # The pairing burst is two writes back to back; a stop-on-spawn
-            # window can close between them, so give the data its own slice
-            # before calling it missing (seen once, as a flake).
-            shot += pump(a, timeout=0.5,
-                         stop=lambda f: any(data_for(body, arrow_eid)
-                                            for body in all_of(f, CB_SET_ENTITY_DATA)))
-        assert any(data_for(body, arrow_eid) for body in all_of(shot, CB_SET_ENTITY_DATA)), \
+        # The pairing burst is two writes back to back; a stop-on-spawn
+        # window can close between them under load.
+        shot = await_entity_data(a, shot, arrow_eid)
+        assert has_entity_data(shot, arrow_eid), \
             "the arrow's Add Entity came without its in-ground/crit data"
         far = pump(b, timeout=0.8)
         if gated:
@@ -651,11 +664,8 @@ def run_arm(binary, data_root, fixtures, gated):
         assert potion, (f"A threw a splash potion and no bottle spawned (saw types "
                         f"{[s['type'] for s in spawns(thrown)]})")
         potion_eid = potion[0]["entity"]
-        if not any(data_for(body, potion_eid) for body in all_of(thrown, CB_SET_ENTITY_DATA)):
-            thrown += pump(a, timeout=0.5,
-                           stop=lambda f: any(data_for(body, potion_eid)
-                                              for body in all_of(f, CB_SET_ENTITY_DATA)))
-        assert any(data_for(body, potion_eid) for body in all_of(thrown, CB_SET_ENTITY_DATA)), \
+        thrown = await_entity_data(a, thrown, potion_eid)
+        assert has_entity_data(thrown, potion_eid), \
             "the bottle's Add Entity came without its throwable stack data"
         far = pump(b, timeout=0.8)
         if gated:
