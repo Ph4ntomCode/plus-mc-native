@@ -753,8 +753,11 @@ client window: all checks passed
 
 `ctest -R client-window` runs that against the release build. The full-suite
 totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
-passed and 3 gated skips; the tree after 14C-2 is 219); the ASan numbers are in `docs/PLAN.md`'s progress note
-and the `convo/status_Buffy.json` snapshot.
+passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 221, and
+14C-3's record is the 221-test run on this tree; a concurrent session registered
+`item-stack-read` while that run was in flight, so the tree now registers 222 and
+that test passes on the rebuilt build); the ASan numbers are in
+`docs/PLAN.md`'s progress note and the `convo/status_Buffy.json` snapshot.
 
 14B-3's own evidence, on the same build:
 
@@ -1035,8 +1038,20 @@ entity stream: all checks passed
 
 At 48 the summoner's movement pairs it and the store holds two entities, so the
 kill leaves one behind and the removal wait runs to its ceiling — the failure the
-slow join produced by accident. At 1 the store is the pig alone. **The suite on
-this tree is 219 tests**: 14C-1 added `client-picking` and
+slow join produced by accident. At 1 the store is the pig alone.
+
+The report names what was held, not only how many: `entity_held_types` is the
+held set's network type ids in id order (taken at the same moment as
+`entity_held`), so the 48-block run's leftover would have read
+`'entity_held_types': [101, 159]` — the pig and the summoner — instead of a bare
+count, and the text line shows it as `1 held [101]`. The test asserts the list
+exactly in both phases (`[101]` for the pig, `[159]` for the peer's player), so a
+second pairing fails with its own type id in the message.
+`entity_held_after_removal_types` does the same for the post-kill snapshot: `[]`
+when the kill really emptied the store, and the survivor's type (`[101]` in the
+48-block run) when it did not. Both pairs come from one `record_held` snapshot
+(the count is the list's size), so a count and its ids can never disagree. **The suite on
+that tree was 219 tests**: 14C-1 added `client-picking` and
 `world-interact` (the 217-test record above), and 14C-2 added `client-entities`
 and `entity-stream`. The recorded run on the final tree
 (`build-buffy/ctest-14c-entities-final.log`) ended **216 passed, 3 expected skips,
@@ -1055,6 +1070,43 @@ binaries after this slice's final trim (`ctest -R 'client-|world-mesh|world-stre
 -> 9 passed, 1 gated skip, `client-window` 8.96 s, 32.13 s total). The record
 before 14C-1 was 215 (210 passed, 2 failed outside the slice, both green here),
 and no check was relaxed in any of these runs.
+
+14C-3's evidence, the same build (`BUILD_RC=0` on a full `ninja`, then the whole
+suite):
+
+```
+$ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 221 tests
+99% tests passed, 1 tests failed out of 221
+   (217 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke; 1 failure: backup)
+   client-inventory 0.30 s · inventory-stream 7.60 s · entity-stream 10.88 s
+   client-window 28.25 s · world-mesh 21.18 s · plugin-load 242.33 s
+   wither-fight 34.15 s · translated-entity-sync-774 25.19 s
+   Total Test time (real) = 1566.91 sec                      ctest rc=8
+
+$ ctest --test-dir build-fresh -R '^backup$'   # alone: 4.43, 4.96, 5.78 s
+$ ctest --test-dir build-fresh -R '^backup$'   # four at once: 5.02, 5.02, 5.13, 5.01 s
+```
+
+`entity-stream` is green in that run (10.88 s). Its earlier red was a stale
+binary: the end-of-run summary overwrote the smoke's `entity_held` with the
+post-kill count, and the entity slice's `if (!options.world_entities)` guard in
+`window.cpp` now keeps the smoke's value. `backup` was the run's one failure and
+it was a load flake in the test's own snapshot poll, not the server: the helper
+accepted any snapshot holding an `.mca` anywhere, while the drill then opens the
+overworld's `r.0.0.mca`. The overworld is sharded (`r.-1.0`, `r.0.-1`,
+`r.-1.-1` and `r.0.0` in that world), so a snapshot holding the neighbours but
+not `r.0.0.mca` passed the poll and failed the read. The writer's order is
+copy → manifest → rename, so a published snapshot is complete; the poll now
+requires the same `r.0.0.mca` the drill reads. With that change the test passed
+seven runs (three alone, four at once) and then **18 more under load** (three
+waves of six concurrent copies alongside `world-mesh`, `entity-stream`,
+`inventory-stream`, `client-window` and `player-session-smoke`, all green).
+
+`item-stack-read` was registered by a concurrent session's `CMakeLists.txt` edit
+while that run was in flight; the rebuilt tree registers **222 tests**, and that
+test passes in 0.01 s. The run above is the full suite on the 221-test tree, and
+no check was relaxed in it.
 
 ## 4. What 14B still needs, in order
 
