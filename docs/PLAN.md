@@ -1669,10 +1669,12 @@ event loop, and `ctest -R world-interact` is its test; `ctest -R client-picking`
 pins the six faces, the cursor, the reach, a chunk seam and the store's write
 path with no window at all. Measured: 0.51 µs per pick (20,000 casts), break 2 ms
 and place 0 ms against a local server, 2 updates / 2 acks, and the edited
-columns' incremental mesh equals a from-scratch rebuild. On a tree rebuilt before
-the run (`build-phase9`, Release) the full suite is **214 passed, 0 failed, 3
-expected skips** out of 217 (1418.85 s); 14C-2 adds `client-entities` and
-`entity-stream` on top of that, run focused on the same build. Details:
+columns' incremental mesh equals a from-scratch rebuild. On a clean out-of-tree
+Release build of `49b6f68` the full suite is **218 passed, 3 expected skips, 1
+failed** out of 222 (1404.72 s at `-j4`); the failure is
+`translated-item-visibility-774`, whose 90 s take deadline is missed under load
+and which passes alone in 24.62 s on the same build. 14C-2 added
+`client-entities` and `entity-stream` on top of the 217-test tree. Details:
 `docs/PHASE14.md` §2h.
 
 **14C-2 — other entities.** The server's tracked-entity relay is now read end to

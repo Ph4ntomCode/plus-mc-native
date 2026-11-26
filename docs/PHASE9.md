@@ -702,12 +702,15 @@ cmake --build build-phase9 -j8
 ctest --test-dir build-phase9 -j4 --output-on-failure
 ```
 
-The full suite on this tree, rebuilt first as above, was 217 tests: **214 passed,
-0 failed, 3 skipped**, 1418.85 s of wall clock at `-j4`. The three skips are the
-project's own asset/client-gated tests (`scene-texture-parity`, `mob-grid-ab`,
-`real-client-smoke`), so every test that can run here passes. The translated
-seams were green on the same run: `translated-entity-sync-774` 22.17 s
-(including its T1 trading arm) and `plugin-load` 251.33 s.
+The full suite on a clean out-of-tree Release build of this tree is 222 tests:
+**218 passed, 3 skipped, 1 failed**, 1404.72 s of wall clock at `-j4`. The three
+skips are the project's own asset/client-gated tests (`scene-texture-parity`,
+`mob-grid-ab`, `real-client-smoke`). The one failure is
+`translated-item-visibility-774`: in the parallel run it reported "the canonical
+player never took the translated drop after 248 ticks over 90.3 s" while
+`plugin-load` held another slot, and the same binary passes alone on the same
+build in 24.62 s. `translated-entity-sync-774` and `plugin-load` (253.46 s) both
+passed on the full run.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 

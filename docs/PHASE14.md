@@ -1105,8 +1105,11 @@ waves of six concurrent copies alongside `world-mesh`, `entity-stream`,
 
 `item-stack-read` was registered by a concurrent session's `CMakeLists.txt` edit
 while that run was in flight; the rebuilt tree registers **222 tests**, and that
-test passes in 0.01 s. The run above is the full suite on the 221-test tree, and
-no check was relaxed in it.
+test passes in 0.01 s. The full 222-test suite on a clean Release build of
+`49b6f68` is **218 passed, 3 skipped, 1 failed** (1404.72 s at `-j4`):
+`translated-item-visibility-774` misses its 90 s take deadline under load and
+passes alone in 24.62 s. The run above is the full suite on the 221-test tree,
+and no check was relaxed in it.
 
 ## 4. What 14B still needs, in order
 
