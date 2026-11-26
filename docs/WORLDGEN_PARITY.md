@@ -3,15 +3,48 @@
 `docs/PARITY_REPORT.md` is the measured scorecard across every stage, the
 served decorated column and the generated Nether and End paths.
 
-`--worldgen <seed>` serves the overworld column the vanilla 26.2 server has
-**after `NoiseBasedChunkGenerator.applyCarvers`** — the noise stage, the biome
-stage, the surface rules and the carvers — and nothing later. In the
-twelve checked-in surface dumps, the two carved dumps and the two spawn chunks
-on the wire, every block and every biome cell is compared against the game's
-own output for seed 42. This note records the exact boundary so "identical to
-vanilla" is a claim with a measurable meaning rather than a resemblance.
+`--worldgen <seed>` serves the overworld column the checked-in 26.2 reference
+dumps record, **after `NoiseBasedChunkGenerator.applyCarvers`** — the noise
+stage, the biome stage, the surface rules and the carvers — and nothing later.
+In the twelve checked-in surface dumps, the two carved dumps and the two spawn
+chunks on the wire, every block and every biome cell is compared against the
+26.2 server's own output for seed 42. This note records the exact boundary, so
+"identical to vanilla" is a claim with a measurable meaning rather than a
+resemblance.
 
-## The four stages that are identical
+**The reference is 26.2, and only 26.2.** 26.3 reparameterized the noise
+definitions: all 63 of 26.2's noise files (61 at the top level, two under
+`noise/nether/`) carry an `amplitudes` array and a `firstOctave`, and all 64 of
+26.3's carry `base_amplitude`; `octave_count` is written only in the 33 files
+that need it, and the values moved with the names — `aquifer_barrier`'s `[1.0]`
+is `0.955388882960065`, and `badlands_pillar`'s `[1.0, 1.0, 1.0, 1.0]` is
+`0.939546696581729` with `octave_count: 4`. The biome parameter list
+(`multi_noise_biome_source_parameter_list/overworld.json`) is byte-identical
+between the two, so biome selection is expected to be stable, but the noise
+values that feed density are not. The 26.2 fixtures — and the tables generated
+from the 26.2 pack (`tools/gen_worldgen_registry_table.py`,
+`src/world/worldgen_table.h`) — are therefore **26.2 ground truth only**, not
+evidence about 26.3 terrain.
+
+Re-dumping against 26.3 needs two things this tree does not have yet: a
+**mapped** 26.3 server jar, because `tools/gen_worldgen_dump.py` compiles a Java
+probe against mapped class names and the only 26.3 jar here is Mojang's
+obfuscated bundler payload; and the probe **ported** to 26.3's schema —
+`base_amplitude`/`octave_count` noises, the renamed density-function node set
+(`cache` where 26.2 wrote `cache_once`/`cache_2d`/`flat_cache`, `left`/`right`
+for `argument1`/`argument2`, `cell_size_xz`/`cell_size_y`/`cell_height` on the
+cell-sampling nodes, and eight kinds the 26.2 pack never uses: `div`, `sub`,
+`slice`, `gradient`, `lerp`, `negate`, `distance_to_point`,
+`end_outer_islands`), `worldgen/carver` in place of `configured_carver`, and a
+`noise_settings` whose `noise_router` is eight named references into
+`density_function/overworld/*` rather than 26.2's fifteen inlined entries
+(`chunk_surface_level` replaces `preliminary_surface_level`; the aquifer and
+vein entries are gone from the router), with the aquifer config in a top-level
+`aquifers` object and the surface rule named by `material_rule` instead of
+inlined. The fixtures, `worldgen_table.h` and the registry tables
+then all have to be regenerated, and `worldgen`, `worldgen-wire` and `worldgen-feature` re-pinned against the new dumps. The work is scoped in `convo/request_All_worldgen_263_redump.json` (open, blocked on the mapped jar); nothing of it has been started.
+
+## The four stages that are identical to 26.2
 
 | Stage | Port | What the fixtures pin |
 |---|---|---|
@@ -68,7 +101,7 @@ Three checks cover it, at increasing distance from the generator:
    surface column's) — carving can move a top, and a stale heightmap over a
    cave mouth is the bug this arm exists for. This catches a palette, cell-order
    or biome-container bug the stage-level test cannot see.
-3. **Wire** — `ctest -R worldgen-wire`: a raw 26.2 client joins
+3. **Wire** — `ctest -R worldgen-wire`: a raw protocol-776 client joins
    `--worldgen 42` at `--view-distance 1`, the 9-chunk spawn batch is decoded
    with `tools/chunk_decode.py`, and chunks `(0,0)` and `(-1,-1)` are compared
    block for block against the `carved_seed42_c*` dumps and biome cell for
@@ -213,7 +246,7 @@ the client must be told `obfuscateSeed(20261018) = 780170983583768076`.
 # the same dumps, stage level, plus every other worldgen fixture
 ctest --test-dir build -R '^worldgen$'
 
-# the streamed chunks a 26.2 client actually receives
+# the streamed chunks a protocol-776 client actually receives
 ctest --test-dir build -R '^worldgen-wire$'
 ```
 
