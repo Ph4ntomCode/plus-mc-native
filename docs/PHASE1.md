@@ -42,6 +42,9 @@ connections + SIGTERM mid-storm → clean exit, no errors.
 
 ## Vertical slice — offline join → play (DONE for protocol 776, validated)
 
+*(Protocol 776 was the served version when this slice landed; the canonical
+26.3/777 path arrived in Phase 9.)*
+
 Second slice, byte-validated against a real vanilla 26.2 server capture (offline
 mode, compression on):
 
@@ -182,6 +185,8 @@ result of querying the live endpoint with an unjoinable name.
       canonical version only (T1..T9 translation tables come with Phase 9)
 
 ## Player presence / tab list (DONE for protocol 776, validated)
+
+*(As above: this is the 776-era slice; the canonical 26.3/777 path is Phase 9.)*
 
 - [x] Wire formats reverse-engineered from **live vanilla 26.2 two-player
       captures** (Alice idles, Bob joins/leaves), not guessed from the wiki:
