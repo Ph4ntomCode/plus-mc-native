@@ -267,7 +267,10 @@ ids plus the `Set own game mode to Creative` reply; a `set_creative_mode_slot`
 carrying a damaged, enchanted diamond sword then has to come back through
 `container_set_slot` as the same 1.21.11 item, damage and enchantment ids (the
 item and the sharpness holder are the ones the earlier inventory decode read,
-so the echo proves the reverse map rather than a hardcoded id); a stone stack
+so the echo proves the reverse map rather than a hardcoded id); the 2x2
+craft grid is written through the same packet, where four stone cells have
+to recompute the result slot to the four-brick result and clearing them has
+to empty it again; a stone stack
 written into hotbar 0 places a block, is not consumed, and a break of that block
 is instant and spawns no item entity; a negative slot drops the submitted stack
 as an item entity carrying that item and count, which is the screen's

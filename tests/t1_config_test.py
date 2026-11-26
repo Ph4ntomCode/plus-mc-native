@@ -893,6 +893,41 @@ def main() -> None:
               f"{echo['components'][COMPONENT_DAMAGE]}, sharpness "
               f"{echo['components'][COMPONENT_ENCHANTMENTS][0][1]}")
 
+        # The packet also writes the 2x2 craft grid, and that branch has to
+        # recompute the result. The starter kit can arrive with a grid of its
+        # own, so clear it first and take that as the baseline.
+        for grid_slot in (1, 2, 3, 4):
+            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+                 creative_slot_body(grid_slot, 0, 0))
+            read_slot(grid_slot)
+            read_slot(0)
+        result = None
+        # Four stone in the grid is the stone-bricks recipe, so the result slot
+        # has to follow each write. The smaller stone recipes (a button, a
+        # pressure plate, slabs) may fill the slot before the fourth cell, but
+        # only the full 2x2 yields the four-brick result.
+        for grid_slot in (1, 2, 3, 4):
+            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+                 creative_slot_body(grid_slot, stone["item"], 1))
+            echo = read_slot(grid_slot)
+            assert echo is not None and echo["item"] == stone["item"], (grid_slot, echo)
+            result = read_slot(0)
+            if grid_slot < 4:
+                assert result is None or result["count"] != 4, (grid_slot, result)
+        assert result is not None and result["count"] == 4, result
+        assert result["item"] != stone["item"], result
+        print(f"creative craft grid: result item {result['item']} x{result['count']}")
+
+        # Clearing the grid takes the result with it, so the inventory is clean
+        # again before the placement below.
+        for grid_slot in (1, 2, 3, 4):
+            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+                 creative_slot_body(grid_slot, 0, 0))
+            assert read_slot(grid_slot) is None, grid_slot
+            result = read_slot(0)
+        assert result is None, result
+        print("creative craft grid: cleared")
+
         # A creative placement uses the stack but must not consume it: the
         # server's `settings.gamemode` is still survival, so this only passes if
         # the translated paths read the connection's own mode.
