@@ -271,7 +271,10 @@ so the echo proves the reverse map rather than a hardcoded id); a stone stack
 written into hotbar 0 places a block, is not consumed, and a break of that block
 is instant and spawns no item entity; a negative slot drops the submitted stack
 as an item entity carrying that item and count, which is the screen's
-throw-it-out action rather than a slot write; `/gamemode survival` restores the
+throw-it-out action rather than a slot write, and walking onto that entity takes
+it back — `take_item` for its id and count, its removal, and an inventory resync
+whose hotbar 0 holds the placement's stone plus the two that were thrown — so
+the drop is proven usable and not merely spawned; `/gamemode survival` restores the
 abilities and a creative slot write is then ignored, so the gate is the
 connection's mode and not the packet. That last check only counts the exact
 stack it sent — a damaged sword in a count the starter kit never holds — so a

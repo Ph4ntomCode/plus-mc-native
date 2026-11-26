@@ -992,13 +992,23 @@ def main() -> None:
         # A negative slot is the screen's "throw this out": vanilla drops the
         # stack into the world instead of storing it, so this client has to see
         # an item entity carrying the count that was sent, and nothing may land
-        # in the inventory.
+        # in the inventory. Walking onto the drop then has to put it back in the
+        # hotbar: a drop that only spawns is not a usable creative throw.
         send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
              creative_slot_body(-1, stone["item"], 2))
+        # The throw is spawned at the player, so the sweep can take it on the
+        # next idle tick as well as on this move; both paths send the same
+        # take/remove/inventory trio, which is what the loop collects.
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
         thrown_eid = None
         thrown = None
-        deadline = time.time() + 15
-        while (thrown_eid is None or thrown is None) and time.time() < deadline:
+        pickup_amounts = {}
+        removed_ids = set()
+        picked_content = None
+        deadline = time.time() + 20
+        while ((thrown is None or not pickup_amounts or thrown_eid not in removed_ids or
+                picked_content is None) and time.time() < deadline):
             pid, payload = read_packet(sock, threshold)
             if pid == PLAY_ADD_ENTITY:
                 eid, entity_type = decode_add_entity(payload)
@@ -1014,6 +1024,19 @@ def main() -> None:
                         if stack is not None:
                             assert i == len(payload) - 1 and payload[i] == 0xFF
                             thrown = stack
+            elif pid == PLAY_TAKE_ITEM:
+                eid, i = rd_varint(payload)
+                player_eid, i = rd_varint(payload, i)
+                amount, i = rd_varint(payload, i)
+                assert player_eid > 0, (eid, player_eid)
+                pickup_amounts[eid] = amount
+            elif pid == PLAY_REMOVE_ENTITIES:
+                count, i = rd_varint(payload)
+                for _ in range(count):
+                    eid, i = rd_varint(payload, i)
+                    removed_ids.add(eid)
+            elif pid == PLAY_CONTAINER_SET_CONTENT:
+                picked_content = decode_container(payload)
             elif pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(payload)
                 raise AssertionError(f"T1 creative throw disconnected: {reason}")
@@ -1021,6 +1044,15 @@ def main() -> None:
         assert thrown["item"] == stone["item"] and thrown["count"] == 2, thrown
         print(f"creative throw: item entity {thrown_eid}, item {thrown['item']} "
               f"x{thrown['count']}")
+        assert pickup_amounts.get(thrown_eid) == 2, (thrown_eid, pickup_amounts)
+        assert thrown_eid in removed_ids, (thrown_eid, sorted(removed_ids))
+        assert picked_content is not None, "the throw's pickup sent no inventory"
+        hotbar = picked_content["slots"][36]
+        assert hotbar is not None and hotbar["item"] == stone["item"], hotbar
+        # The placement above left one stone in hotbar 0, so the throw's two
+        # come back as a single stack of three.
+        assert hotbar["count"] == 3, hotbar
+        print(f"creative throw pickup: hotbar stone {hotbar['count']}")
 
         # ...and the gate is real: back in survival, the same packet must be
         # ignored rather than let a survival client conjure a stack. The stack
