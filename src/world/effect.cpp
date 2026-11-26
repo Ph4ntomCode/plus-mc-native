@@ -252,10 +252,10 @@ bool effects_invisible(const ActiveEffects& effects) {
 std::vector<EffectParticle> effect_particles(const ActiveEffects& effects) {
   // The three particle options any effect's factory names: minecraft:entity_effect
   // (the tintable one) and the two the omens are built with, whose codecs carry
-  // no colour at all.
-  constexpr uint32_t kEntityEffectParticle = 28;
-  constexpr uint32_t kRaidOmenParticle = 120;
-  constexpr uint32_t kTrialOmenParticle = 121;
+  // no colour at all. Their ids are 26.3's, from that release's own report —
+  // the omens used to be 120/121 here, which are 26.2's ids (vault_connection
+  // and dust_pillar on 26.3): a canonical client drew the wrong particle for
+  // both.
   // MobEffect.AMBIENT_ALPHA = Mth.floor(38.25f).
   constexpr uint32_t kAmbientAlpha = 38;
   std::vector<EffectParticle> out;
@@ -273,18 +273,18 @@ std::vector<EffectParticle> effect_particles(const ActiveEffects& effects) {
     // effect's colour.
     const std::string_view name(def->name);
     if (name == "minecraft:raid_omen") {
-      out.push_back(EffectParticle{kRaidOmenParticle, false, 0});
+      out.push_back(EffectParticle{kRaidOmenParticleType, false, 0});
       continue;
     }
     if (name == "minecraft:trial_omen") {
-      out.push_back(EffectParticle{kTrialOmenParticle, false, 0});
+      out.push_back(EffectParticle{kTrialOmenParticleType, false, 0});
       continue;
     }
     // MobEffect's own factory: ARGB.color(alpha, color), i.e. the alpha byte
     // over the effect's 24-bit colour.
     const uint32_t alpha = instance.ambient ? kAmbientAlpha : 255u;
     out.push_back(
-        EffectParticle{kEntityEffectParticle, true, (alpha << 24) | (def->color & 0xFFFFFFu)});
+        EffectParticle{kEntityEffectParticleType, true, (alpha << 24) | (def->color & 0xFFFFFFu)});
   }
   return out;
 }

@@ -35,6 +35,17 @@ BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 SOCKET_TIMEOUT = 30.0
 
+# Wall-clock waits in this harness are deadlines, not measurements: the server
+# is a correct-but-slower adversary under ASan/UBSan/TSan, where one tick can
+# take ten times as long. They scale through PLUSMC_TEST_SLOWDOWN so a sanitizer
+# run is not failed for being instrumented (the default leaves every wait as it
+# was).
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+
+
+def wait(seconds: float) -> float:
+    return seconds * SLOWDOWN
+
 LOGIN_SUCCESS = 0x02
 SET_COMPRESSION = 0x03
 CONFIG_BRAND = 0x01
@@ -87,6 +98,7 @@ PLAY_MERCHANT_OFFERS = 0x34
 PLAY_SET_CURSOR_ITEM = 0x60
 PLAY_SET_EXPERIENCE = 0x67
 SB_CONTAINER_BUTTON_CLICK = 0x11
+SB_SET_CREATIVE_MODE_SLOT = 0x38
 SB_CONTAINER_CLICK = 0x12
 SB_CONTAINER_CLOSE = 0x13
 SB_INTERACT = 0x1A
@@ -833,7 +845,7 @@ def run_direct_message_checks(port, sock, threshold, protocol, name, case):
             f"{context} translated sender")
         assert reply == f"You whisper to {target_name}: translated hello", reply
 
-        deadline = time.time() + 3.0
+        deadline = time.time() + wait(3.0)
         while time.time() < deadline:
             if any(pid == CANONICAL_SYSTEM_CHAT and
                    chat_text(body) == f"{name} whispers to you: translated hello"
@@ -846,12 +858,12 @@ def run_direct_message_checks(port, sock, threshold, protocol, name, case):
         command = f"msg {name} canonical hello"
         target.send(craft_test.SB_CHAT_COMMAND,
                     craft_test.varint(len(command)) + command.encode())
-        packets = craft_test.drain(target, 1.5)
+        packets = craft_test.drain(target, wait(1.5))
         assert any(pid == CANONICAL_SYSTEM_CHAT and
                    chat_text(body) == f"You whisper to {name}: canonical hello"
                    for pid, body in packets), f"{context}: canonical sender feedback missing"
 
-        deadline = time.time() + 3.0
+        deadline = time.time() + wait(3.0)
         while time.time() < deadline:
             pid, body = read_packet(sock, threshold)
             if pid == PLAY_SYSTEM_CHAT and \
@@ -866,7 +878,7 @@ def run_direct_message_checks(port, sock, threshold, protocol, name, case):
         reply = send_translated_command(sock, threshold, "reply translated reply",
                                         f"{context} translated /reply")
         assert reply == f"You whisper to {target_name}: translated reply", reply
-        deadline = time.time() + 3.0
+        deadline = time.time() + wait(3.0)
         while time.time() < deadline:
             if any(pid == CANONICAL_SYSTEM_CHAT and
                    chat_text(body) == f"{name} whispers to you: translated reply"
@@ -879,11 +891,11 @@ def run_direct_message_checks(port, sock, threshold, protocol, name, case):
         command = "reply canonical reply"
         target.send(craft_test.SB_CHAT_COMMAND,
                     craft_test.varint(len(command)) + command.encode())
-        packets = craft_test.drain(target, 1.5)
+        packets = craft_test.drain(target, wait(1.5))
         assert any(pid == CANONICAL_SYSTEM_CHAT and
                    chat_text(body) == f"You whisper to {name}: canonical reply"
                    for pid, body in packets), f"{context}: canonical /reply feedback missing"
-        deadline = time.time() + 3.0
+        deadline = time.time() + wait(3.0)
         while time.time() < deadline:
             pid, body = read_packet(sock, threshold)
             if pid == PLAY_SYSTEM_CHAT and \
@@ -2360,7 +2372,16 @@ def run_client(port: int, protocol: int, case: dict):
              struct.pack(">ddd", px + 0.5, py + 1.0, pz + 0.5) + b"\x01")
         took = removed = False
         picked_content = None
+        # The client sends nothing while it stands on the drop, so the server's
+        # own tick is what has to notice it. Bound the wait: a stall used to
+        # spin here on keep-alives until ctest's 900 s timeout, which said
+        # nothing about which of the three packets was missing.
+        pickup_deadline = time.monotonic() + 30.0
         while not (took and removed and picked_content is not None):
+            if time.monotonic() > pickup_deadline:
+                raise AssertionError(
+                    f"{protocol}: pickup stalled (take={took}, remove={removed}, "
+                    f"content={picked_content is not None})")
             pid, body = read_packet(sock, threshold)
             if pid == PLAY_TAKE_ITEM:
                 taken_eid, i = rd_varint(body)
@@ -2432,13 +2453,70 @@ def run_client(port: int, protocol: int, case: dict):
         print(f"{protocol}/{case['pack']}: command {command_reply!r}")
         for command, expected in [
                 ("weather clear", "Set the weather to clear"),
-                ("gamemode creative",
-                 "That command is not available on a translated connection yet.")]:
+                # `/gamemode` owns a per-connection mode on the translated wires.
+                ("gamemode creative", "Set own game mode to Creative")]:
             command_reply = send_translated_command(
                 sock, threshold, command,
                 f"{protocol}/{case['pack']} command {command!r}")
             assert command_reply == expected, (command, command_reply)
             print(f"{protocol}/{case['pack']}: command {command_reply!r}")
+
+        # The creative screen's slot write carries a whole ItemStack, so it also
+        # proves the reverse item projection on this release: the write echoes
+        # back through the same legacy ids. A survival client's write is ignored.
+        def creative_slot(slot, item, count):
+            return (struct.pack(">h", slot) + varint(count) + varint(item) +
+                    varint(0) + varint(0))
+
+        def write_creative_slot(slot, item, count):
+            """Send one creative slot write and return the echoed stack, if any."""
+            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+                 creative_slot(slot, item, count))
+            deadline = time.time() + 20.0
+            while True:
+                assert time.time() < deadline, f"no echo for creative slot {slot}"
+                pid, body = read_packet(sock, threshold)
+                if pid == PLAY_CONTAINER_SET_SLOT:
+                    _, i = rd_varint(body)
+                    _, i = rd_varint(body, i)
+                    echoed, = struct.unpack(">h", body[i:i + 2])
+                    if echoed == slot:
+                        return decode_item_stack(body, i + 2)[0]
+
+        # Hotbar 9 is the one slot the menu flows below never touch, and the
+        # write is cleared again before the mode drops back to survival.
+        echo = write_creative_slot(45, 1, 3)
+        assert echo == {"item": 1, "count": 3, "components": []}, echo
+        print(f"{protocol}/{case['pack']}: creative slot echo {echo['item']} x{echo['count']}")
+        cleared = write_creative_slot(45, 0, 0)
+        assert cleared is None, cleared
+
+        command_reply = send_translated_command(
+            sock, threshold, "gamemode survival",
+            f"{protocol}/{case['pack']} survival command")
+        assert command_reply == "Set own game mode to Survival", command_reply
+        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+             creative_slot(21, 1, 1))
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(0.3)
+        leaked = None
+        try:
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                try:
+                    pid, body = read_packet(sock, threshold)
+                except socket.timeout:
+                    continue
+                if pid == PLAY_CONTAINER_SET_SLOT:
+                    _, i = rd_varint(body)
+                    _, i = rd_varint(body, i)
+                    slot, = struct.unpack(">h", body[i:i + 2])
+                    if slot == 21:
+                        leaked = decode_item_stack(body, i + 2)[0]
+        finally:
+            sock.settimeout(previous_timeout)
+        assert leaked is None, f"a survival translated client wrote a creative slot: {leaked}"
+        print(f"{protocol}/{case['pack']}: survival creative-slot write refused")
 
         # This raw T0 client has no reader thread; when a check delegates to a
         # second bot, or the canonical join blocks, its socket can be silent for
@@ -2494,12 +2572,23 @@ def main() -> None:
         if not wire_client.skip_server_check(
                 "the SIGTERM exit code (this run has no server process)"):
             proc.terminate()
+            # SIGTERM begins a clean shutdown that flushes the world to disk. A
+            # parallel `ctest -j3` run shares the box with two other servers, so
+            # a fixed five seconds was a budget for an idle machine: it turned a
+            # slow-but-correct save into "did not exit". The window is generous
+            # and overridable, and the exit code is still asserted below.
+            shutdown_grace = 60.0
             try:
-                rc = proc.wait(timeout=5)
+                shutdown_grace = float(os.environ.get("PLUSMC_TEST_SHUTDOWN_TIMEOUT", "60"))
+            except ValueError:
+                pass
+            try:
+                rc = proc.wait(timeout=shutdown_grace)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-                raise AssertionError("plusmc did not exit after SIGTERM")
+                raise AssertionError(
+                    f"plusmc did not exit {shutdown_grace:.0f}s after SIGTERM")
             assert rc == 0, f"expected clean exit on SIGTERM, got {rc}"
 
         print("26.1/26.2 login/configuration/play entry: OK")

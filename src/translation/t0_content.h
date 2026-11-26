@@ -49,6 +49,15 @@ int32_t target_entity_type_id(int protocol, int32_t canonical_entity_type_id);
 // have.
 void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack, int protocol);
 
+// The reverse projection: a stack 26.1.x/26.2 sent (the creative screen's
+// `set_creative_mode_slot`) read back into canonical ids. Same contract as the
+// T1 reader: the four modelled components and every registry id inside them are
+// mapped back, an opaque payload keeps its bytes, and an item the canonical
+// registry does not know is a false return.
+bool read_item_stack(int protocol, mc::net::Reader& r, mc::world::ItemStack* out);
+// Reverse component-id lookup; -1 when 26.3 has no such component.
+int32_t canonical_component_id(int protocol, int32_t target_component_id);
+
 // Target biome registry order from the client's configuration, with a fallback
 // (normally plains, or the first advertised biome when plains is absent).
 class TargetBiomeTable final : public world::BiomeNameTable {

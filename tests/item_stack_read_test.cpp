@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Unit tests for the reverse item-stack projection a translated client's
+// creative slot write goes through:
+//   * an opaque component keeps its bytes under the canonical type id, so a
+//     display component the engine does not model survives the round trip;
+//   * count 0 is a successful read of an empty stack (the slot is cleared),
+//     not a truncated body;
+//   * an item the canonical registry cannot name refuses the write instead of
+//     storing a stack under a guessed id;
+//   * a body that ends mid-stack refuses, and the T0 reader picks its tables
+//     from the protocol it is given.
+#include <cstdio>
+#include <vector>
+
+#include "net/byte_buffer.h"
+#include "translation/t0_content.h"
+#include "translation/t1_content.h"
+#include "world/item.h"
+#include "world/item_registry.h"
+
+using namespace mc::world;
+
+static int failures = 0;
+
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                         \
+      ++failures;                                                                                  \
+    }                                                                                              \
+  } while (0)
+
+namespace {
+
+// The target id of a canonical component, or -1. The reverse lookup is the
+// public API, so the test does not depend on the generated tables' layout.
+int32_t target_component(int32_t canonical_component) {
+  for (int32_t target = 0; target < 256; ++target)
+    if (mc::translation::t1::canonical_component_id(target) == canonical_component)
+      return target;
+  return -1;
+}
+
+std::vector<uint8_t> stack_body(uint32_t count, uint32_t item, uint32_t component_type,
+                                const std::vector<uint8_t>& component_value) {
+  mc::net::Writer w;
+  w.varint(count);
+  if (count == 0)
+    return std::move(w).take();
+  w.varint(item);
+  w.varint(1); // added
+  w.varint(0); // removed
+  w.varint(component_type);
+  w.varint(static_cast<uint32_t>(component_value.size()));
+  w.bytes(component_value);
+  return std::move(w).take();
+}
+
+} // namespace
+
+int main() {
+  // The canonical registry's stone; the target id comes from its own table.
+  constexpr int32_t kStone = 1;
+  const int32_t t1_stone = mc::translation::t1::target_item_id(kStone);
+  CHECK(t1_stone >= 0);
+
+  // --- an opaque component keeps its type and bytes ------------------------
+  {
+    const int32_t glint = target_component(kComponentEnchantmentGlintOverrideId);
+    CHECK(glint >= 0);
+    const std::vector<uint8_t> payload{1};
+    const std::vector<uint8_t> body = stack_body(3, t1_stone, glint, payload);
+    mc::net::Reader r(body);
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kStone);
+    CHECK(stack.count == 3);
+    CHECK(stack.damage == 0);
+    CHECK(stack.enchantments.empty());
+    CHECK(!stack.potion_contents.has_value());
+    CHECK(!stack.trim.has_value());
+    CHECK(stack.raw_components.size() == 1);
+    if (stack.raw_components.size() == 1) {
+      CHECK(stack.raw_components[0].type == kComponentEnchantmentGlintOverrideId);
+      CHECK(stack.raw_components[0].value == payload);
+    }
+  }
+
+  // --- count 0 is an empty stack, and it consumes only its own varint ------
+  {
+    mc::net::Reader r(stack_body(0, 0, 0, {}));
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.empty());
+    CHECK(stack.item == kAirItemId);
+    CHECK(stack.raw_components.empty());
+  }
+
+  // --- an item the canonical registry does not know refuses the write ------
+  {
+    mc::net::Reader r(stack_body(1, 99999, 0, {}));
+    ItemStack stack;
+    CHECK(!mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kAirItemId);
+  }
+
+  // --- a body that ends before the patch refuses ---------------------------
+  {
+    mc::net::Writer w;
+    w.varint(1);
+    w.varint(t1_stone);
+    mc::net::Reader r(std::move(w).take());
+    ItemStack stack;
+    CHECK(!mc::translation::t1::read_item_stack(r, &stack));
+  }
+
+  // --- the T0 reader selects its tables by protocol ------------------------
+  {
+    const int32_t t0_stone = mc::translation::t0::target_item_id(776, kStone);
+    CHECK(t0_stone >= 0);
+    mc::net::Reader r(stack_body(5, t0_stone, 0, {}));
+    ItemStack stack;
+    CHECK(mc::translation::t0::read_item_stack(776, r, &stack));
+    CHECK(stack.item == kStone);
+    CHECK(stack.count == 5);
+
+    mc::net::Reader unknown(stack_body(1, 99999, 0, {}));
+    CHECK(!mc::translation::t0::read_item_stack(776, unknown, &stack));
+
+    mc::net::Reader empty(stack_body(0, 0, 0, {}));
+    CHECK(mc::translation::t0::read_item_stack(775, empty, &stack));
+    CHECK(stack.empty());
+  }
+
+  if (failures != 0) {
+    std::fprintf(stderr, "%d item-stack-read check(s) failed\n", failures);
+    return 1;
+  }
+  std::printf("item-stack-read: opaque components, count 0 and unknown-item refusal OK\n");
+  return 0;
+}

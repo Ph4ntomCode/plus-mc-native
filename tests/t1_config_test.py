@@ -64,8 +64,11 @@ PLAY_ADD_ENTITY = 0x01
 PLAY_SET_ENTITY_DATA = 0x61
 PLAY_TAKE_ITEM = 0x7A
 PLAY_REMOVE_ENTITIES = 0x4B
+PLAY_SET_SLOT = 0x14
+PLAY_PLAYER_ABILITIES = 0x3E
 SB_SET_CARRIED = 0x34
 SB_USE_ITEM_ON = 0x3F
+SB_SET_CREATIVE_MODE_SLOT = 0x37
 
 
 def varint(n: int) -> bytes:
@@ -148,6 +151,25 @@ def block_position(x: int, y: int, z: int) -> int:
     return (((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF))
 
 
+def creative_slot_body(menu_slot: int, item: int, count: int = 1,
+                       components=None) -> bytes:
+    """Serverbound Set Creative Mode Slot: [short slot][count][item][patch].
+
+    Each patch entry is [type id][length][value bytes] — the serverbound
+    DataComponentPatch is length-delimited, unlike the clientbound one.
+    """
+    body = struct.pack(">h", menu_slot) + varint(count)
+    if count == 0:
+        return body
+    body += varint(item)
+    patch = b""
+    added = 0
+    for cid, value in (components or {}).items():
+        patch += varint(cid) + varint(len(value)) + value
+        added += 1
+    return body + varint(added) + varint(0) + patch
+
+
 def send_use_item_on(sock, threshold: int, x: int, y: int, z: int, face: int,
                      sequence: int) -> None:
     body = (varint(0) + struct.pack(">q", block_position(x, y, z)) + varint(face) +
@@ -155,17 +177,91 @@ def send_use_item_on(sock, threshold: int, x: int, y: int, z: int, face: int,
     send(sock, threshold, SB_USE_ITEM_ON, body)
 
 
+# 1.21.11 `minecraft:data_component_type` ids of the components the translated
+# starter inventory carries (`t1_item_components.generated.h`); a clientbound
+# patch value has no length prefix, so a component this decoder does not know
+# cannot be skipped and must fail instead of mis-framing the next slot.
+COMPONENT_DAMAGE = 3
+COMPONENT_ENCHANTMENTS = 13
+COMPONENT_GLINT_OVERRIDE = 21
+COMPONENT_POTION_CONTENTS = 49
+COMPONENT_TRIM = 54
+
+
+def decode_effect_details(b: bytes, i: int):
+    amplifier, i = rd_varint(b, i)
+    duration, i = rd_varint(b, i)
+    ambient, visible, show_icon, hidden = b[i:i + 4]
+    i += 4
+    details = {"amplifier": amplifier, "duration": duration, "ambient": ambient,
+               "visible": visible, "show_icon": show_icon}
+    if hidden:
+        nested, i = decode_effect_details(b, i)
+        details["hidden"] = nested
+    return details, i
+
+
+def decode_item_patch(b: bytes, i: int, added: int):
+    components = {}
+    for _ in range(added):
+        cid, i = rd_varint(b, i)
+        if cid == COMPONENT_DAMAGE:
+            value, i = rd_varint(b, i)
+        elif cid == COMPONENT_ENCHANTMENTS:
+            count, i = rd_varint(b, i)
+            value = []
+            for _ in range(count):
+                holder, i = rd_varint(b, i)
+                level, i = rd_varint(b, i)
+                value.append((holder, level))
+        elif cid == COMPONENT_POTION_CONTENTS:
+            has_potion, i = rd_varint(b, i)
+            potion = None
+            if has_potion:
+                potion, i = rd_varint(b, i)
+            has_color, i = rd_varint(b, i)
+            color = None
+            if has_color:
+                color = struct.unpack(">i", b[i:i + 4])[0]
+                i += 4
+            count, i = rd_varint(b, i)
+            effects = []
+            for _ in range(count):
+                effect, i = rd_varint(b, i)
+                details, i = decode_effect_details(b, i)
+                effects.append((effect, details))
+            has_name, i = rd_varint(b, i)
+            name = None
+            if has_name:
+                length, i = rd_varint(b, i)
+                name = b[i:i + length].decode("utf-8")
+                i += length
+            value = {"potion": potion, "color": color, "effects": effects, "name": name}
+        elif cid == COMPONENT_TRIM:
+            material, i = rd_varint(b, i)
+            pattern, i = rd_varint(b, i)
+            value = (material, pattern)
+        elif cid == COMPONENT_GLINT_OVERRIDE:
+            value, i = b[i], i + 1
+        else:
+            raise AssertionError(
+                f"component id {cid} is not one the 1.21.11 writer sends: {b.hex()}")
+        assert cid not in components, f"duplicate component {cid}"
+        components[cid] = value
+    return components, i
+
+
 def decode_item_stack(b: bytes, i: int = 0):
-    """Decodes the empty-patch T1 stack: count, item, 0, 0."""
+    """count, item, then the projected component patch (added, removed, values)."""
     count, i = rd_varint(b, i)
     if count == 0:
         return None, i
     item, i = rd_varint(b, i)
     added, i = rd_varint(b, i)
-    assert added == 0, f"unexpected T1 component patch ({added} entries)"
     removed, i = rd_varint(b, i)
-    assert removed == 0, f"unexpected T1 removed components ({removed} entries)"
-    return {"item": item, "count": count}, i
+    assert removed == 0, f"the T1 writer never removes components ({removed} entries)"
+    components, i = decode_item_patch(b, i, added)
+    return {"item": item, "count": count, "components": components}, i
 
 
 def decode_container(b: bytes):
@@ -426,7 +522,46 @@ def main() -> None:
         stone = inventory["slots"][36]
         assert stone is not None and stone["item"] <= 1504, stone
         assert stone["count"] == 64, stone
+        # The other half of the component contract: a stack that carries none on
+        # the canonical side must arrive with an empty patch. The inventory path
+        # is where an accidental component would come from — the writer adds
+        # one only for data the stack actually has, and the starter stone has
+        # none. This is the plain-stack arm to the component arm below.
+        assert stone["components"] == {}, stone
         print(f"inventory: 46 slots, hotbar stone id {stone['item']} x{stone['count']}")
+
+        # The translated starter inventory carries one stack per modelled
+        # component plus one opaque component (`session.cpp`'s
+        # `legacy_inventory`), so the inventory path proves the same projection
+        # the equipment scene does: 1.21.11's component ids, payloads intact,
+        # and no canonical-only id anywhere.
+        slots = inventory["slots"]
+        damaged, enchanted, trimmed, potion, glinting = (slots[9], slots[10], slots[11],
+                                                        slots[12], slots[13])
+        for name, stack in (("damage", damaged), ("enchantments", enchanted),
+                            ("trim", trimmed), ("potion", potion), ("opaque", glinting)):
+            assert stack is not None, f"the starter {name} stack is missing: {slots[:15]}"
+        assert list(damaged["components"]) == [COMPONENT_DAMAGE], damaged
+        assert damaged["components"][COMPONENT_DAMAGE] == 100, damaged
+        assert list(enchanted["components"]) == [COMPONENT_ENCHANTMENTS], enchanted
+        assert [level for _holder, level in enchanted["components"][COMPONENT_ENCHANTMENTS]] == [3], (
+            enchanted)
+        assert list(trimmed["components"]) == [COMPONENT_TRIM], trimmed
+        material, pattern = trimmed["components"][COMPONENT_TRIM]
+        assert material > 0 and pattern > 0, trimmed
+        assert list(potion["components"]) == [COMPONENT_POTION_CONTENTS], potion
+        contents = potion["components"][COMPONENT_POTION_CONTENTS]
+        assert contents["potion"] is not None
+        assert contents["color"] == 0x123456, contents
+        assert contents["name"] == "Starter Tonic", contents
+        assert [effect for effect, _details in contents["effects"]] and contents["effects"][0][1][
+            "duration"] == 200, contents
+        assert list(glinting["components"]) == [COMPONENT_GLINT_OVERRIDE], glinting
+        print(f"components: damage {damaged['components'][COMPONENT_DAMAGE]}, "
+              f"sharpness {enchanted['components'][COMPONENT_ENCHANTMENTS][0][1]}, "
+              f"trim {COMPONENT_TRIM}{(material, pattern)}, "
+              f"potion {COMPONENT_POTION_CONTENTS} {contents['name']!r}, "
+              f"opaque {COMPONENT_GLINT_OVERRIDE}")
 
         # Placement and breaking: use the mapped stone stack above terrain,
         # then break the exact block the server acknowledged. This keeps the
@@ -609,9 +744,7 @@ def main() -> None:
         print(f"command: {text!r}")
 
         for command, expected in [
-                ("weather clear 100", "Set the weather to clear"),
-                ("gamemode creative",
-                 "That command is not available on a translated connection yet.")]:
+                ("weather clear 100", "Set the weather to clear")]:
             send(sock, threshold, PLAY_CHAT_COMMAND,
                  varint(len(command)) + command.encode() + suffix)
             text = read_command_reply(f"command {command!r}")
@@ -679,6 +812,212 @@ def main() -> None:
         assert reply == "Set the weather to rain", reply
         assert 1 in events, f"no start-raining event reached the T1 client: {events}"
         print(f"weather: game events {events}")
+
+        # ---- Creative mode on the translated wire -------------------------
+        # `/gamemode` used to be refused here. A translated connection now owns
+        # a mode of its own and receives the two clientbound packets a real
+        # client needs before it will act on it — the change-game-mode Game
+        # Event and Player Abilities — in 1.21.11's own ids. The mode is kept on
+        # the connection, not in the canonical player registry, so every
+        # translated interaction path has to read it.
+        def change_gamemode(mode, expected_event, expected_flags, expected_reply):
+            command = f"gamemode {mode}"
+            send(sock, threshold, PLAY_CHAT_COMMAND,
+                 varint(len(command)) + command.encode() + suffix)
+            event = abilities = reply = None
+            deadline = time.time() + 8
+            while reply is None or event is None or abilities is None:
+                assert time.time() < deadline, (mode, event, abilities, reply)
+                pid, payload = read_packet(sock, threshold)
+                if pid == PLAY_GAME_EVENT:
+                    assert len(payload) == 5, payload.hex()
+                    if payload[0] == 3:  # change_game_mode
+                        event = struct.unpack(">f", payload[1:5])[0]
+                elif pid == PLAY_PLAYER_ABILITIES:
+                    assert len(payload) == 9, payload.hex()
+                    abilities = payload[0]
+                    fly_speed, walk_speed = struct.unpack(">ff", payload[1:9])
+                    assert abs(fly_speed - 0.05) < 1e-6 and abs(walk_speed - 0.1) < 1e-6, \
+                        (fly_speed, walk_speed)
+                elif pid == PLAY_SYSTEM_CHAT:
+                    reply = chat_text(payload)
+                elif pid == PLAY_DISCONNECT:
+                    reason, _ = rd_nbt_component(payload)
+                    raise AssertionError(f"T1 /gamemode {mode} disconnected: {reason}")
+            assert event == expected_event, (mode, event)
+            assert abilities == expected_flags, (mode, abilities)
+            assert reply == expected_reply, (mode, reply)
+            print(f"gamemode: /gamemode {mode} -> event {event}, abilities 0x{abilities:02x}, "
+                  f"{reply!r}")
+
+        def read_slot(menu_slot):
+            """The next container_set_slot the server sends for `menu_slot`."""
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                pid, payload = read_packet(sock, threshold)
+                if pid == PLAY_SET_SLOT:
+                    _, i = rd_varint(payload)  # window id
+                    _, i = rd_varint(payload, i)  # state id
+                    slot, = struct.unpack(">h", payload[i:i + 2])
+                    i += 2
+                    stack, i = decode_item_stack(payload, i)
+                    assert i == len(payload), (i, len(payload))
+                    if slot == menu_slot:
+                        return stack
+                elif pid == PLAY_DISCONNECT:
+                    reason, _ = rd_nbt_component(payload)
+                    raise AssertionError(f"T1 creative slot disconnected: {reason}")
+            raise AssertionError(f"no container_set_slot for menu slot {menu_slot}")
+
+        change_gamemode("creative", 1.0, 0x05, "Set own game mode to Creative")
+
+        # The creative screen's `set_creative_mode_slot` carries a whole stack in
+        # 1.21.11 ids, so the server has to project it back. The sword below
+        # names 1.21.11's item, damage and enchantment ids; the echo must return
+        # the same stack under the same target ids, which is only true if the
+        # item, the component types and the enchantment inside the payload were
+        # all mapped back by name instead of guessed.
+        sharpness_holder = enchanted["components"][COMPONENT_ENCHANTMENTS][0][0]
+        sword_item = slots[10]["item"]
+        components = {
+            COMPONENT_DAMAGE: varint(100),
+            COMPONENT_ENCHANTMENTS: varint(1) + varint(sharpness_holder) + varint(3),
+        }
+        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+             creative_slot_body(20, sword_item, 1, components))
+        echo = read_slot(20)
+        assert echo is not None and echo["item"] == sword_item and echo["count"] == 1, echo
+        assert echo["components"][COMPONENT_DAMAGE] == 100, echo
+        assert echo["components"][COMPONENT_ENCHANTMENTS] == [(sharpness_holder, 3)], echo
+        print(f"creative slot: item {echo['item']} damage "
+              f"{echo['components'][COMPONENT_DAMAGE]}, sharpness "
+              f"{echo['components'][COMPONENT_ENCHANTMENTS][0][1]}")
+
+        # A creative placement uses the stack but must not consume it: the
+        # server's `settings.gamemode` is still survival, so this only passes if
+        # the translated paths read the connection's own mode.
+        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+             creative_slot_body(36, stone["item"], 1))
+        one_stone = read_slot(36)
+        assert one_stone is not None and one_stone["count"] == 1, one_stone
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
+        # Moving back re-streams a whole view-distance batch. Wait for it to
+        # finish: the acknowledgement of the placement below is written by the
+        # same session thread, so asking for it while 289 chunk bodies are still
+        # queued makes an 8-second wait a measurement of the machine.
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            pid, payload = read_packet(sock, threshold)
+            if pid == PLAY_BATCH_FINISHED:
+                break
+            if pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(payload)
+                raise AssertionError(f"T1 creative move disconnected: {reason}")
+        else:
+            raise AssertionError("the batch after the creative move never finished")
+        send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 0))
+        creative_seq = 10
+        send_use_item_on(sock, threshold, 40, 199, 7, 1, creative_seq)
+        creative_placed = None
+        creative_ack = False
+        consumed = None
+        deadline = time.time() + 20
+        while (creative_placed is None or not creative_ack) and time.time() < deadline:
+            pid, payload = read_packet(sock, threshold)
+            if pid == PLAY_BLOCK_UPDATE and creative_placed is None:
+                raw = struct.unpack(">q", payload[:8])[0]
+                state, _ = rd_varint(payload, 8)
+                if state != 0:
+                    creative_placed = decode_block_position(raw) + (state,)
+            elif pid == PLAY_BLOCK_ACK:
+                sequence, _ = rd_varint(payload)
+                if sequence == creative_seq:
+                    creative_ack = True
+            elif pid == PLAY_SET_SLOT:
+                _, i = rd_varint(payload)
+                _, i = rd_varint(payload, i)
+                slot, = struct.unpack(">h", payload[i:i + 2])
+                if slot == 36:
+                    consumed = decode_item_stack(payload, i + 2)[0]
+            elif pid == PLAY_CONTAINER_SET_CONTENT:
+                content = decode_container(payload)
+                if content["slots"][36] is None or content["slots"][36]["count"] != 1:
+                    consumed = content["slots"][36]
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(payload)
+                raise AssertionError(f"T1 creative placement disconnected: {reason}")
+        assert creative_placed is not None and creative_ack, (creative_placed, creative_ack)
+        assert consumed is None, f"creative placement consumed the hotbar stack: {consumed}"
+        print(f"creative placement: {creative_placed[:3]} state {creative_placed[3]}, "
+              f"hotbar stack left at 1")
+
+        # Breaking in creative is instant and drops nothing. The block below is
+        # the one just placed; the server's global mode is survival, so a drop
+        # here would mean the translated break path ignored the connection mode.
+        break_seq = 11
+        break_body = (varint(0) + struct.pack(">q", block_position(*creative_placed[:3])) +
+                      b"\x01" + varint(break_seq))
+        send(sock, threshold, PLAY_PLAYER_ACTION, break_body)
+        broke = False
+        deadline = time.time() + 8
+        while time.time() < deadline and not broke:
+            pid, payload = read_packet(sock, threshold)
+            if pid == PLAY_BLOCK_UPDATE:
+                raw = struct.unpack(">q", payload[:8])[0]
+                state, _ = rd_varint(payload, 8)
+                if decode_block_position(raw) == creative_placed[:3] and state == 0:
+                    broke = True
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(payload)
+                raise AssertionError(f"T1 creative break disconnected: {reason}")
+        assert broke, "the creative break never cleared the placed block"
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(0.4)
+        dropped = None
+        try:
+            deadline = time.time() + 0.8
+            while time.time() < deadline:
+                try:
+                    pid, payload = read_packet(sock, threshold)
+                except socket.timeout:
+                    continue
+                if pid == PLAY_ADD_ENTITY and decode_add_entity(payload)[1] == 71:
+                    dropped = decode_add_entity(payload)[0]
+        finally:
+            sock.settimeout(previous_timeout)
+        assert dropped is None, f"a creative break spawned an item entity {dropped}"
+        print("creative break: instant, no drop")
+
+        # ...and the gate is real: back in survival, the same packet must be
+        # ignored rather than let a survival client conjure a stack.
+        change_gamemode("survival", 0.0, 0x00, "Set own game mode to Survival")
+        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+             creative_slot_body(21, stone["item"], 5))
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(0.4)
+        leaked = None
+        try:
+            deadline = time.time() + 0.8
+            while time.time() < deadline:
+                try:
+                    pid, payload = read_packet(sock, threshold)
+                except socket.timeout:
+                    continue
+                if pid == PLAY_SET_SLOT:
+                    _, i = rd_varint(payload)
+                    _, i = rd_varint(payload, i)
+                    slot, = struct.unpack(">h", payload[i:i + 2])
+                    if slot == 21:
+                        leaked = decode_item_stack(payload, i + 2)[0]
+                elif pid == PLAY_CONTAINER_SET_CONTENT:
+                    content = decode_container(payload)
+                    if content["slots"][21] is not None:
+                        leaked = content["slots"][21]
+        finally:
+            sock.settimeout(previous_timeout)
+        assert leaked is None, f"a survival translated client wrote a creative slot: {leaked}"
+        print("gamemode gate: a survival creative-slot write is refused")
 
         sock.close()
         sock = None

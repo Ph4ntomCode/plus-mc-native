@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <utility>
 
+#include "translation/item_stack_read.h"
 #include "translation/t0_blocks.generated.h"
 #include "translation/t0_registries.generated.h"
 #include "world/block_states.h"
@@ -52,6 +53,55 @@ int32_t map_id(int protocol, int32_t canonical_id, int32_t canonical_count, cons
   if (protocol == 776)
     return to_262[canonical_id];
   return canonical_id;
+}
+
+// The inverse of one of the maps above, selected the same way: the canonical
+// id whose target id is `target`, or -1. `canonical_count` is the map's length.
+int32_t reverse_id(int protocol, int32_t target, int32_t canonical_count,
+                   const int32_t* to_262, const int32_t* to_2612) {
+  if (target < 0)
+    return -1;
+  const int32_t* map = protocol == 775 ? to_2612 : (protocol == 776 ? to_262 : nullptr);
+  if (map == nullptr)
+    return target;
+  for (int32_t canonical = 0; canonical < canonical_count; ++canonical)
+    if (map[canonical] == target)
+      return canonical;
+  return -1;
+}
+
+// `ProjectedItemMaps` trampolines: the protocol is the context.
+void* protocol_context(int protocol) {
+  return reinterpret_cast<void*>(static_cast<intptr_t>(protocol));
+}
+int32_t protocol_of(void* context) {
+  return static_cast<int>(reinterpret_cast<intptr_t>(context));
+}
+int32_t reverse_item(void* context, int32_t target) {
+  return mc::translation::t0::canonical_item_id(protocol_of(context), target);
+}
+int32_t reverse_component(void* context, int32_t target) {
+  return mc::translation::t0::canonical_component_id(protocol_of(context), target);
+}
+int32_t reverse_enchantment(void* context, int32_t target) {
+  return reverse_id(protocol_of(context), target, kCanonicalEnchantmentCount,
+                    kCanonicalEnchantmentTo262, kCanonicalEnchantmentTo2612);
+}
+int32_t reverse_potion(void* context, int32_t target) {
+  return reverse_id(protocol_of(context), target, kCanonicalPotionCount, kCanonicalPotionTo262,
+                    kCanonicalPotionTo2612);
+}
+int32_t reverse_mob_effect(void* context, int32_t target) {
+  return reverse_id(protocol_of(context), target, kCanonicalMobEffectCount,
+                    kCanonicalMobEffectTo262, kCanonicalMobEffectTo2612);
+}
+int32_t reverse_trim_material(void* context, int32_t target) {
+  return reverse_id(protocol_of(context), target, kCanonicalTrimMaterialCount,
+                    kCanonicalTrimMaterialTo262, kCanonicalTrimMaterialTo2612);
+}
+int32_t reverse_trim_pattern(void* context, int32_t target) {
+  return reverse_id(protocol_of(context), target, kCanonicalTrimPatternCount,
+                    kCanonicalTrimPatternTo262, kCanonicalTrimPatternTo2612);
 }
 
 int32_t target_component_id(int protocol, int32_t id) {
@@ -245,6 +295,23 @@ void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack, int
   w.varint(static_cast<uint32_t>(added));
   w.varint(0); // removed components
   w.bytes(std::move(patch).take());
+}
+
+bool read_item_stack(int protocol, mc::net::Reader& r, mc::world::ItemStack* out) {
+  const ProjectedItemMaps maps{protocol_context(protocol),
+                               reverse_item,
+                               reverse_component,
+                               reverse_enchantment,
+                               reverse_potion,
+                               reverse_mob_effect,
+                               reverse_trim_material,
+                               reverse_trim_pattern};
+  return mc::translation::read_projected_item_stack(r, maps, out);
+}
+
+int32_t canonical_component_id(int protocol, int32_t target_component_id) {
+  return reverse_id(protocol, target_component_id, kCanonicalDataComponentCount,
+                    kCanonicalDataComponentTo262, kCanonicalDataComponentTo2612);
 }
 
 const mc::world::BlockStateTable& block_states(int protocol) {

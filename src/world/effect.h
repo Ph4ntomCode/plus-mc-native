@@ -230,10 +230,22 @@ bool effects_invisible(const ActiveEffects& effects);
 
 // --- the particle list every client draws (DATA_EFFECT_PARTICLES) -----------
 
+// The three `minecraft:particle_type` ids `effect_particles` can name, as
+// **26.3's** registry ids (`tools/gen_particle_ids.py`, from that release's own
+// data-generator report; `translation/particle_ids.h` asserts these agree with
+// the generated table). They are not stable across the releases this tree
+// serves: 1.21.11 puts entity_effect at 21 and the two omens at 111/112, 26.1
+// at 21/113/114 and 26.2 at 28/120/121 — so a translated connection remaps
+// them, exactly the way it remaps synched-data indexes.
+inline constexpr uint32_t kEntityEffectParticleType = 28;
+inline constexpr uint32_t kRaidOmenParticleType = 123;
+inline constexpr uint32_t kTrialOmenParticleType = 124;
+
 // One entry of `LivingEntity.DATA_EFFECT_PARTICLES`: the particle a client draws
 // an effect's swirl with. `particle_type` is a minecraft:particle_type registry
-// id; `has_color` is whether that type's own stream codec carries the u32
-// colour, which only ColorParticleOption's does.
+// id (`kEntityEffectParticleType` and friends above are the canonical ones);
+// `has_color` is whether that type's own stream codec carries the u32 colour,
+// which only ColorParticleOption's does.
 struct EffectParticle {
   uint32_t particle_type = 0;
   bool has_color = false;
