@@ -1,0 +1,647 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "inventory.h"
+
+#include <cstddef>
+#include <string>
+
+#include "world/item_registry.h"
+
+namespace mc::client {
+namespace {
+
+// A value this client refuses rather than trusts. Every count below is a length
+// the server states, so a hostile or desynced body must not turn one into an
+// allocation; the caps are generous against real data (26.3 carries at most a
+// handful of components per stack).
+constexpr std::uint32_t kMaxSlots = 512;
+constexpr std::uint32_t kMaxComponents = 256;
+constexpr std::uint32_t kMaxEnchantments = 1024;
+constexpr std::uint32_t kMaxEffectList = 256;
+constexpr std::uint32_t kMaxNbtElements = 1u << 20;
+constexpr int kMaxNbtDepth = 64;
+constexpr int kMaxEffectDepth = 8;
+// A stack count no item has (vanilla's largest stack is 64).
+constexpr std::uint32_t kMaxStackCount = 255;
+constexpr std::uint32_t kMaxItemId = 1u << 20;
+
+// --- NBT, as much as it takes to walk one ------------------------------------
+//
+// `minecraft:custom_name` is a network-NBT text component: a tag tree with no
+// outer length, so the tree itself has to be consumed. Only the tree's shape
+// matters here (the HUD draws no name), so this parses and discards.
+
+bool skip_nbt_payload(mc::net::Reader& reader, std::uint8_t type, int depth, std::string* error);
+
+bool skip_nbt_string(mc::net::Reader& reader, std::string* error) {
+  std::string text;
+  if (!reader.string(&text)) {
+    *error = "an NBT string is truncated";
+    return false;
+  }
+  return true;
+}
+
+// A sized array (byte/int/long): a u32 length and that many elements.
+bool skip_nbt_array(mc::net::Reader& reader, int element_size, std::string* error) {
+  std::uint32_t count = 0;
+  if (!reader.u32(&count)) {
+    *error = "an NBT array length is truncated";
+    return false;
+  }
+  if (count > kMaxNbtElements) {
+    *error = "an NBT array claims more elements than this client reads";
+    return false;
+  }
+  std::vector<std::uint8_t> sink;
+  if (!reader.bytes(count * static_cast<std::uint32_t>(element_size), &sink)) {
+    *error = "an NBT array is truncated";
+    return false;
+  }
+  return true;
+}
+
+bool skip_nbt_payload(mc::net::Reader& reader, std::uint8_t type, int depth, std::string* error) {
+  static constexpr std::uint8_t kNumberSizes[7] = {0, 1, 2, 4, 8, 4, 8};
+  switch (type) {
+  case 0: // TAG_End: no payload (only meaningful inside a compound)
+    return true;
+  case 1:   // TAG_Byte
+  case 2:   // TAG_Short
+  case 3:   // TAG_Int
+  case 4:   // TAG_Long
+  case 5:   // TAG_Float
+  case 6: { // TAG_Double
+    std::vector<std::uint8_t> sink;
+    if (!reader.bytes(kNumberSizes[type], &sink)) {
+      *error = "an NBT number is truncated";
+      return false;
+    }
+    return true;
+  }
+  case 7: // TAG_Byte_Array
+    return skip_nbt_array(reader, 1, error);
+  case 8: // TAG_String
+    return skip_nbt_string(reader, error);
+  case 9: { // TAG_List
+    std::uint8_t element = 0;
+    std::uint32_t count = 0;
+    if (!reader.u8(&element) || !reader.u32(&count)) {
+      *error = "an NBT list header is truncated";
+      return false;
+    }
+    if (count > kMaxNbtElements) {
+      *error = "an NBT list claims more entries than this client reads";
+      return false;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (!skip_nbt_payload(reader, element, depth + 1, error))
+        return false;
+    }
+    return true;
+  }
+  case 10: { // TAG_Compound: named children until TAG_End
+    if (depth >= kMaxNbtDepth) {
+      *error = "NBT compounds are nested too deeply";
+      return false;
+    }
+    for (;;) {
+      std::uint8_t child = 0;
+      if (!reader.u8(&child)) {
+        *error = "an NBT compound is truncated";
+        return false;
+      }
+      if (child == 0)
+        return true;
+      if (!skip_nbt_string(reader, error))
+        return false;
+      if (!skip_nbt_payload(reader, child, depth + 1, error))
+        return false;
+    }
+  }
+  case 11: // TAG_Int_Array
+    return skip_nbt_array(reader, 4, error);
+  case 12: // TAG_Long_Array
+    return skip_nbt_array(reader, 8, error);
+  default:
+    *error = "unknown NBT tag type " + std::to_string(type);
+    return false;
+  }
+}
+
+// --- the components a clientbound stack can carry ---------------------------
+
+bool skip_varint(mc::net::Reader& reader, std::string* error, const char* what) {
+  std::uint32_t value = 0;
+  if (!reader.varint(&value)) {
+    *error = std::string(what) + " is truncated";
+    return false;
+  }
+  return true;
+}
+
+bool skip_bool(mc::net::Reader& reader, std::uint8_t* out, std::string* error, const char* what) {
+  if (!reader.u8(out)) {
+    *error = std::string(what) + " is truncated";
+    return false;
+  }
+  return true;
+}
+
+bool skip_float(mc::net::Reader& reader, std::string* error, const char* what) {
+  float value = 0.0f;
+  if (!reader.f32(&value)) {
+    *error = std::string(what) + " is truncated";
+    return false;
+  }
+  return true;
+}
+
+// MobEffectInstance.Details: amplifier, duration, three flags, then an optional
+// nested hidden layer of the same shape.
+bool skip_effect_details(mc::net::Reader& reader, int depth, std::string* error) {
+  if (depth > kMaxEffectDepth) {
+    *error = "a potion effect's hidden layers are nested too deeply";
+    return false;
+  }
+  std::uint32_t amplifier = 0, duration = 0;
+  std::uint8_t ambient = 0, visible = 0, show_icon = 0, has_hidden = 0;
+  if (!reader.varint(&amplifier) || !reader.varint(&duration) || !reader.u8(&ambient) ||
+      !reader.u8(&visible) || !reader.u8(&show_icon) || !reader.u8(&has_hidden)) {
+    *error = "potion effect details are truncated";
+    return false;
+  }
+  if (has_hidden != 0)
+    return skip_effect_details(reader, depth + 1, error);
+  return true;
+}
+
+// PotionContents: an optional potion holder, an optional display colour, the
+// custom-effect list, then an optional display name.
+bool skip_potion_contents(mc::net::Reader& reader, std::string* error) {
+  std::uint8_t has_potion = 0;
+  if (!skip_bool(reader, &has_potion, error, "potion contents"))
+    return false;
+  if (has_potion != 0 && !skip_varint(reader, error, "the potion id"))
+    return false;
+  std::uint8_t has_colour = 0;
+  if (!skip_bool(reader, &has_colour, error, "potion contents"))
+    return false;
+  if (has_colour != 0) {
+    std::uint32_t colour = 0;
+    if (!reader.u32(&colour)) {
+      *error = "the potion's display colour is truncated";
+      return false;
+    }
+  }
+  std::uint32_t effects = 0;
+  if (!reader.varint(&effects)) {
+    *error = "the potion's effect count is truncated";
+    return false;
+  }
+  if (effects > kMaxEffectList) {
+    *error = "the potion claims more effects than this client reads";
+    return false;
+  }
+  for (std::uint32_t i = 0; i < effects; ++i) {
+    if (!skip_varint(reader, error, "a potion effect id"))
+      return false;
+    if (!skip_effect_details(reader, 0, error))
+      return false;
+  }
+  std::uint8_t has_name = 0;
+  if (!skip_bool(reader, &has_name, error, "potion contents"))
+    return false;
+  if (has_name != 0) {
+    std::string name;
+    if (!reader.string(&name)) {
+      *error = "the potion's display name is truncated";
+      return false;
+    }
+  }
+  return true;
+}
+
+// A registry Holder: `id + 1`, or 0 followed by the value inline. This server
+// only writes references, and a direct holder's payload is the entry's own
+// definition (which has no fixed size), so it is refused by name.
+bool skip_holder(mc::net::Reader& reader, std::string* error, const char* what) {
+  std::uint32_t holder = 0;
+  if (!reader.varint(&holder)) {
+    *error = std::string(what) + " is truncated";
+    return false;
+  }
+  if (holder == 0) {
+    *error = std::string("a direct registry holder in ") + what + " is not modelled by this client";
+    return false;
+  }
+  return true;
+}
+
+// HolderSet: 0 + tag name, otherwise a count of Holder references.
+bool skip_holder_set(mc::net::Reader& reader, std::string* error) {
+  std::uint32_t count = 0;
+  if (!reader.varint(&count)) {
+    *error = "a holder set is truncated";
+    return false;
+  }
+  if (count == 0) {
+    std::string tag;
+    if (!reader.string(&tag)) {
+      *error = "a holder set's tag name is truncated";
+      return false;
+    }
+    return true;
+  }
+  for (std::uint32_t i = 0; i + 1 < count; ++i) {
+    if (!skip_holder(reader, error, "a holder set"))
+      return false;
+  }
+  return true;
+}
+
+// Holder<SoundEvent>: a reference, or a direct identifier and optional range.
+bool skip_sound_event(mc::net::Reader& reader, std::string* error) {
+  std::uint32_t holder = 0;
+  if (!reader.varint(&holder)) {
+    *error = "a sound event is truncated";
+    return false;
+  }
+  if (holder != 0)
+    return true;
+  std::string location;
+  if (!reader.string(&location)) {
+    *error = "a direct sound event's identifier is truncated";
+    return false;
+  }
+  std::uint8_t has_range = 0;
+  if (!skip_bool(reader, &has_range, error, "a direct sound event's range"))
+    return false;
+  if (has_range != 0)
+    return skip_float(reader, error, "a direct sound event's range");
+  return true;
+}
+
+// The `minecraft:tool` component: each rule's holder set, two optionals, then
+// the tool's default speed, damage per block and creative flag.
+bool skip_tool(mc::net::Reader& reader, std::string* error) {
+  std::uint32_t rules = 0;
+  if (!reader.varint(&rules)) {
+    *error = "the tool component's rule count is truncated";
+    return false;
+  }
+  if (rules > kMaxComponents) {
+    *error = "the tool component claims more rules than this client reads";
+    return false;
+  }
+  for (std::uint32_t i = 0; i < rules; ++i) {
+    if (!skip_holder_set(reader, error))
+      return false;
+    std::uint8_t has_speed = 0;
+    if (!skip_bool(reader, &has_speed, error, "a tool rule's speed"))
+      return false;
+    if (has_speed != 0 && !skip_float(reader, error, "a tool rule's speed"))
+      return false;
+    std::uint8_t has_correct = 0;
+    if (!skip_bool(reader, &has_correct, error, "a tool rule's correct_for_drops"))
+      return false;
+    if (has_correct != 0) {
+      std::uint8_t correct = 0;
+      if (!skip_bool(reader, &correct, error, "a tool rule's correct_for_drops"))
+        return false;
+    }
+  }
+  if (!skip_float(reader, error, "the tool's default mining speed"))
+    return false;
+  if (!skip_varint(reader, error, "the tool's damage per block"))
+    return false;
+  std::uint8_t can_destroy = 0;
+  return skip_bool(reader, &can_destroy, error, "the tool's creative flag");
+}
+
+// The `minecraft:equippable` component: slot, sounds, three optionals, five
+// flags, then the shearing sound.
+bool skip_equippable(mc::net::Reader& reader, std::string* error) {
+  if (!skip_varint(reader, error, "the equippable slot"))
+    return false;
+  if (!skip_sound_event(reader, error))
+    return false;
+  for (int i = 0; i < 3; ++i) {
+    std::uint8_t present = 0;
+    if (!skip_bool(reader, &present, error, "an equippable optional"))
+      return false;
+    if (present == 0)
+      continue;
+    if (i == 0) { // asset id
+      std::string asset;
+      if (!reader.string(&asset)) {
+        *error = "the equippable asset id is truncated";
+        return false;
+      }
+    } else if (i == 1) { // camera overlay
+      std::string overlay;
+      if (!reader.string(&overlay)) {
+        *error = "the equippable camera overlay is truncated";
+        return false;
+      }
+    } else if (!skip_holder_set(reader, error)) { // allowed entities
+      return false;
+    }
+  }
+  std::uint8_t flags[5] = {};
+  for (std::uint8_t& flag : flags) {
+    if (!reader.u8(&flag)) {
+      *error = "the equippable flags are truncated";
+      return false;
+    }
+  }
+  return skip_sound_event(reader, error);
+}
+
+// The `minecraft:custom_model_data` component: four separately counted lists.
+bool skip_custom_model_data(mc::net::Reader& reader, std::string* error) {
+  for (int list = 0; list < 4; ++list) {
+    std::uint32_t count = 0;
+    if (!reader.varint(&count)) {
+      *error = "a custom_model_data count is truncated";
+      return false;
+    }
+    if (count > kMaxComponents) {
+      *error = "custom_model_data claims more entries than this client reads";
+      return false;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+      switch (list) {
+      case 0: // floats
+        if (!skip_float(reader, error, "a custom_model_data float"))
+          return false;
+        break;
+      case 1: { // flags
+        std::uint8_t flag = 0;
+        if (!reader.u8(&flag)) {
+          *error = "a custom_model_data flag is truncated";
+          return false;
+        }
+        break;
+      }
+      case 2: { // strings
+        std::string text;
+        if (!reader.string(&text)) {
+          *error = "a custom_model_data string is truncated";
+          return false;
+        }
+        break;
+      }
+      default: { // colours
+        std::uint32_t colour = 0;
+        if (!reader.u32(&colour)) {
+          *error = "a custom_model_data colour is truncated";
+          return false;
+        }
+        break;
+      }
+      }
+    }
+  }
+  return true;
+}
+
+// One added DataComponentPatch entry's value. The ids are the 26.3
+// `minecraft:data_component_type` registry's, the same table
+// `src/world/item_registry.h` names.
+bool skip_component_value(mc::net::Reader& reader, std::uint32_t type, std::string* error) {
+  switch (type) {
+  case 1: // minecraft:max_stack_size
+  case 2: // minecraft:max_damage
+  case 3: // minecraft:damage
+    return skip_varint(reader, error, "an integer component");
+  case 6: { // minecraft:custom_name: a network-NBT text component
+    std::uint8_t tag = 0;
+    if (!reader.u8(&tag)) {
+      *error = "the custom name component is truncated";
+      return false;
+    }
+    if (tag != 0x08 && tag != 0x0A) {
+      // A plain UTF string, as the simplified encoders write it.
+      std::string text;
+      if (!reader.string(&text)) {
+        *error = "the custom name component is truncated";
+        return false;
+      }
+      return true;
+    }
+    // Network NBT: the tag type, then its root name (always empty on the
+    // wire), then the payload. The root name is a real field, so skipping it
+    // would leave the reader one byte off for every child.
+    std::string root_name;
+    if (!reader.string(&root_name)) {
+      *error = "the custom name component's NBT root name is truncated";
+      return false;
+    }
+    return skip_nbt_payload(reader, tag, 0, error);
+  }
+  case 13: { // minecraft:enchantments: count + [holder, level] pairs
+    std::uint32_t entries = 0;
+    if (!reader.varint(&entries)) {
+      *error = "the enchantments component is truncated";
+      return false;
+    }
+    if (entries > kMaxEnchantments) {
+      *error = "the enchantments component claims more entries than a stack holds";
+      return false;
+    }
+    for (std::uint32_t i = 0; i < entries; ++i) {
+      if (!skip_varint(reader, error, "an enchantment holder") ||
+          !skip_varint(reader, error, "an enchantment level"))
+        return false;
+    }
+    return true;
+  }
+  case 17: // minecraft:custom_model_data
+    return skip_custom_model_data(reader, error);
+  case 21: { // minecraft:enchantment_glint_override
+    std::uint8_t glint = 0;
+    return skip_bool(reader, &glint, error, "the glint override component");
+  }
+  case 23: { // minecraft:food: nutrition, saturation, always-edible
+    std::uint32_t nutrition = 0;
+    std::uint8_t always_eat = 0;
+    if (!reader.varint(&nutrition)) {
+      *error = "the food component is truncated";
+      return false;
+    }
+    if (!skip_float(reader, error, "the food component's saturation"))
+      return false;
+    return skip_bool(reader, &always_eat, error, "the food component");
+  }
+  case 28: // minecraft:tool
+    return skip_tool(reader, error);
+  case 32: // minecraft:equippable
+    return skip_equippable(reader, error);
+  case 53: // minecraft:potion_contents
+    return skip_potion_contents(reader, error);
+  case 58: // minecraft:trim: [material holder][pattern holder]
+    if (!skip_holder(reader, error, "an armour trim"))
+      return false;
+    return skip_holder(reader, error, "an armour trim");
+  default:
+    *error = "item component " + std::to_string(type) +
+             " has no decoder in this client, so the stack after it cannot be found";
+    return false;
+  }
+}
+
+} // namespace
+
+int PlayerInventory::non_empty() const {
+  int count = 0;
+  for (const ItemStack& stack : slots) {
+    if (!stack.empty())
+      ++count;
+  }
+  return count;
+}
+
+ItemStack PlayerInventory::held() const {
+  if (held_slot < 0 || held_slot >= kHotbarSlots)
+    return ItemStack{};
+  return slots[kHotbarMenuFirst + held_slot];
+}
+
+ItemStack& PlayerInventory::hotbar(int slot) {
+  static ItemStack empty_stack;
+  if (slot < 0 || slot >= kHotbarSlots)
+    return empty_stack;
+  return slots[kHotbarMenuFirst + slot];
+}
+
+const ItemStack& PlayerInventory::hotbar(int slot) const {
+  static const ItemStack empty_stack;
+  if (slot < 0 || slot >= kHotbarSlots)
+    return empty_stack;
+  return slots[kHotbarMenuFirst + slot];
+}
+
+void PlayerInventory::clear() {
+  for (ItemStack& stack : slots)
+    stack = ItemStack{};
+  carried = ItemStack{};
+}
+
+bool read_item_stack(mc::net::Reader& reader, ItemStack* out, std::string* error) {
+  std::uint32_t count = 0;
+  if (!reader.varint(&count)) {
+    *error = "an item stack's count is truncated";
+    return false;
+  }
+  if (count == 0) {
+    *out = ItemStack{};
+    return true;
+  }
+  if (count > kMaxStackCount) {
+    *error = "an item stack claims more items than a stack can hold";
+    return false;
+  }
+  std::uint32_t item = 0;
+  if (!reader.varint(&item) || item > kMaxItemId) {
+    *error = "an item stack's item id is truncated or out of range";
+    return false;
+  }
+  std::uint32_t added = 0, removed = 0;
+  if (!reader.varint(&added) || !reader.varint(&removed)) {
+    *error = "an item stack's component counts are truncated";
+    return false;
+  }
+  if (added > kMaxComponents || removed > kMaxComponents) {
+    *error = "an item stack claims more components than this client reads";
+    return false;
+  }
+  for (std::uint32_t i = 0; i < added; ++i) {
+    std::uint32_t type = 0;
+    if (!reader.varint(&type)) {
+      *error = "an item component's id is truncated";
+      return false;
+    }
+    if (!skip_component_value(reader, type, error))
+      return false;
+  }
+  // A removed component is a bare type id.
+  for (std::uint32_t i = 0; i < removed; ++i) {
+    if (!skip_varint(reader, error, "a removed component id"))
+      return false;
+  }
+  out->item = static_cast<int>(item);
+  out->count = static_cast<int>(count);
+  return true;
+}
+
+bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInventory* out,
+                            std::string* error) {
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0, state = 0, count = 0;
+  if (!reader.varint(&window) || !reader.varint(&state) || !reader.varint(&count)) {
+    *error = "Set Container Content is truncated";
+    return false;
+  }
+  if (count > kMaxSlots) {
+    *error = "Set Container Content claims more slots than a menu has";
+    return false;
+  }
+  // Decode every stack first: a component this build cannot walk fails the
+  // packet whole, and a half-applied menu would be worse than the old one.
+  ItemStack decoded[kMaxSlots];
+  for (std::uint32_t i = 0; i < count; ++i) {
+    if (!read_item_stack(reader, &decoded[i], error)) {
+      *error = "Set Container Content slot " + std::to_string(i) + ": " + *error;
+      return false;
+    }
+  }
+  ItemStack carried;
+  if (!read_item_stack(reader, &carried, error)) {
+    *error = "Set Container Content carried stack: " + *error;
+    return false;
+  }
+  // Only the player menu is this client's inventory. Another window's content
+  // (a chest, a furnace) is decoded and dropped; the window id records that it
+  // was not the player's, so a slot update for it is dropped too.
+  out->window = static_cast<int>(window);
+  out->state_id = static_cast<int>(state);
+  out->slots_reported = static_cast<int>(count);
+  ++out->syncs;
+  if (window != 0)
+    return true;
+  for (int i = 0; i < kPlayerMenuSlots; ++i)
+    out->slots[i] = i < static_cast<int>(count) ? decoded[i] : ItemStack{};
+  out->carried = carried;
+  return true;
+}
+
+bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory* out,
+                         std::string* error) {
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0, state = 0;
+  std::uint16_t slot = 0;
+  if (!reader.varint(&window) || !reader.varint(&state) || !reader.u16(&slot)) {
+    *error = "Set Container Slot is truncated";
+    return false;
+  }
+  ItemStack stack;
+  if (!read_item_stack(reader, &stack, error)) {
+    *error = "Set Container Slot: " + *error;
+    return false;
+  }
+  out->state_id = static_cast<int>(state);
+  if (window != 0)
+    return true;
+  const int menu_slot = static_cast<std::int16_t>(slot);
+  if (menu_slot < 0 || menu_slot >= kPlayerMenuSlots) {
+    *error = "Set Container Slot names menu slot " + std::to_string(menu_slot) +
+             ", which the player menu does not have";
+    return false;
+  }
+  out->slots[menu_slot] = stack;
+  ++out->updates;
+  return true;
+}
+
+} // namespace mc::client

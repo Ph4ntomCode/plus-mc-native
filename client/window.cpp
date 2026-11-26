@@ -1,0 +1,1375 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "window.h"
+
+#include "assets.h"
+#include "atlas.h"
+#include "chunk_data.h"
+#include "chunk_mesh.h"
+#include "chunk_store.h"
+#include "headless_client.h"
+#include "hotbar.h"
+#include "inventory.h"
+#include "menu.h"
+#include "picking.h"
+#include "player.h"
+#include "raster.h"
+#include "world/item.h"
+#include "world/registry.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+#if defined(PLUSMC_HAVE_SDL3)
+#include <SDL3/SDL.h>
+#endif
+
+namespace mc::client {
+namespace {
+
+#if defined(PLUSMC_HAVE_SDL3)
+
+struct Rgb {
+  std::uint8_t r = 0, g = 0, b = 0;
+};
+
+Rgb lerp(Rgb a, Rgb b, float t) {
+  const auto mix = [t](std::uint8_t x, std::uint8_t y) {
+    return static_cast<std::uint8_t>(std::lround(x + (y - x) * t));
+  };
+  return Rgb{mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b)};
+}
+
+// The atlas's mip chain as textures, plus the tiles the ground plane uses. One
+// texture per level, so a row of the ground can sample the level its size needs
+// instead of minifying the full-resolution atlas in the sampler.
+struct SceneTextures {
+  SDL_Texture* mips[5] = {};
+  int levels = 0;
+  int ground[5] = {};
+  int ground_count = 0;
+  // The atlas grid and each level's own size (the grid grows with the cache).
+  int columns = BlockAtlas::kColumns;
+  int width[5] = {};
+  int height[5] = {};
+};
+
+// A block state id as its registry name, or an empty string when the id is out
+// of the table (a state a newer server sent that this build does not know).
+std::string block_name_of(int state_id) {
+  const auto state = mc::world::block_state_by_id(state_id);
+  return state ? std::string(state->name) : std::string();
+}
+
+// Vanilla's crosshair: a nine-pixel plus, drawn in the inverse of the pixel it
+// covers so it stays readable against any block. Only a window draws it — a
+// smoke run's PPM is the world exactly as the rasteriser made it, which is what
+// the tests compare.
+// A billboard's colour by entity type: a placeholder palette, deliberately not a
+// mob skin. Distinct per type so two kinds in one frame stay apart, and stable so
+// a test can count the pixels a given entity owns.
+std::uint32_t billboard_colour(int type) {
+  static constexpr std::uint32_t kColours[] = {
+      0xE0B189, 0xC8554B, 0x6FA85A, 0x7F9ED6, 0xD9C15A, 0xA97FC4, 0x5FC0C4, 0xB0B0B0,
+  };
+  const std::size_t count = sizeof(kColours) / sizeof(kColours[0]);
+  const std::size_t index = static_cast<std::size_t>(type < 0 ? 0 : type) % count;
+  return kColours[index];
+}
+
+void draw_crosshair(std::uint32_t* pixels, int width, int height) {
+  if (pixels == nullptr || width < 9 || height < 9)
+    return;
+  const int cx = width / 2;
+  const int cy = height / 2;
+  const auto invert = [&](int x, int y) {
+    pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+           static_cast<std::size_t>(x)] ^= 0x00FFFFFFu;
+  };
+  for (int d = -4; d <= 4; ++d) {
+    invert(cx + d, cy);
+    invert(cx, cy + d);
+  }
+}
+
+SDL_Texture* make_block_texture(SDL_Renderer* renderer, const Image& image) {
+  if (!image.valid())
+    return nullptr;
+  SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                           SDL_TEXTUREACCESS_STATIC, image.width, image.height);
+  if (texture == nullptr)
+    return nullptr;
+  SDL_UpdateTexture(texture, nullptr, image.rgba.data(), image.width * 4);
+  // Block textures are tiles in a grid: nearest at 1:1, nearest when minified to
+  // a mip, and no blending (an opaque ground over the sky).
+  SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+  SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE);
+  return texture;
+}
+
+bool create_scene_textures(SDL_Renderer* renderer, const BlockAtlas& atlas,
+                           SceneTextures* out) {
+  out->mips[0] = make_block_texture(renderer, atlas.image);
+  if (out->mips[0] == nullptr)
+    return false;
+  out->levels = 1;
+  out->columns = atlas.columns;
+  out->width[0] = atlas.image.width;
+  out->height[0] = atlas.image.height;
+  for (std::size_t i = 0; i < atlas.mips.size() && out->levels < 5; ++i) {
+    out->width[out->levels] = atlas.mips[i].width;
+    out->height[out->levels] = atlas.mips[i].height;
+    out->mips[out->levels++] = make_block_texture(renderer, atlas.mips[i]);
+  }
+  // The ground is grass over dirt with stone and sand showing through, the four
+  // faces a flat plane of the game's blocks would show; when the cache does not
+  // have one of them the grid's first tiles stand in.
+  for (const char* name : {"grass_block_top", "dirt", "stone", "sand", "gravel"}) {
+    const int index = atlas.index_of(std::string("block/") + name);
+    if (index >= 0 && out->ground_count < 5)
+      out->ground[out->ground_count++] = index;
+  }
+  for (std::size_t i = 0; i < atlas.tiles.size() && out->ground_count < 5; ++i) {
+    bool already = false;
+    for (int j = 0; j < out->ground_count; ++j)
+      already = already || out->ground[j] == static_cast<int>(i);
+    if (!already)
+      out->ground[out->ground_count++] = static_cast<int>(i);
+  }
+  return out->levels > 0 && out->ground_count > 0;
+}
+
+void destroy_scene_textures(SceneTextures* textures) {
+  for (SDL_Texture*& texture : textures->mips) {
+    if (texture != nullptr)
+      SDL_DestroyTexture(texture);
+    texture = nullptr;
+  }
+  textures->levels = 0;
+  textures->ground_count = 0;
+}
+
+// One deterministic placeholder frame: a sky gradient from zenith to horizon,
+// a sun, and a ground plane of the game's own block textures, drawn from the
+// prepared cache. Rows get taller toward the viewer, and each row samples the
+// mip whose tile is closest to the size it is drawn at, so the far ground does
+// not shimmer. Nothing here reads the clock, so two runs produce identical
+// pixels.
+void draw_scene(SDL_Renderer* renderer, int width, int height, const SceneTextures* textures) {
+  const Rgb zenith{0x38, 0x62, 0xC4};
+  const Rgb horizon{0xC6, 0xDC, 0xF2};
+  const int horizon_y = static_cast<int>(height * 0.62);
+  for (int y = 0; y < horizon_y; ++y) {
+    const float t = horizon_y <= 1 ? 0.0f : static_cast<float>(y) / (horizon_y - 1);
+    const Rgb colour = lerp(zenith, horizon, t);
+    SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 0xFF);
+    SDL_RenderLine(renderer, 0.0f, static_cast<float>(y), static_cast<float>(width),
+                   static_cast<float>(y));
+  }
+
+  // Sun: a filled circle in the upper left third.
+  const float sun_x = width * 0.24f;
+  const float sun_y = height * 0.2f;
+  const float sun_r = height * 0.075f;
+  SDL_SetRenderDrawColor(renderer, 0xFF, 0xF3, 0xC4, 0xFF);
+  for (int y = static_cast<int>(sun_y - sun_r); y <= static_cast<int>(sun_y + sun_r); ++y) {
+    const float dy = y - sun_y;
+    const float span = std::sqrt(std::max(0.0f, sun_r * sun_r - dy * dy));
+    if (span <= 0.0f)
+      continue;
+    SDL_RenderLine(renderer, sun_x - span, static_cast<float>(y), sun_x + span,
+                   static_cast<float>(y));
+  }
+
+  if (textures != nullptr && textures->levels > 0 && textures->ground_count > 0) {
+    // Ground: rows of the game's block textures. The row height grows toward the
+    // viewer, which gives the plane its perspective; the mip is chosen so a tile
+    // is drawn at roughly one texel per pixel or less in either direction.
+    int row = 0;
+    for (int y = horizon_y; y < height; ++row) {
+      // 4 px at the horizon, growing toward the viewer; three mip levels are
+      // sampled across that range, the fourth is there for the chunk mesher.
+      const int cell = std::clamp(4 + 4 * row, 4, 96);
+      const float depth = static_cast<float>(y - horizon_y) / std::max(1, height - horizon_y);
+      const std::uint8_t shade =
+          static_cast<std::uint8_t>(std::lround(255.0f - 96.0f * std::min(1.0f, depth * 1.6f)));
+      // Only at the finest levels does a 16-texel tile cover the cell; beyond
+      // that the tile is minified into the mip whose texels are the right size.
+      int level = 0;
+      while (level + 1 < textures->levels && (BlockAtlas::kTileSize >> (level + 1)) >= cell)
+        ++level;
+      const int tile_px = std::max(1, BlockAtlas::kTileSize >> level);
+      SDL_Texture* texture = textures->mips[level];
+      SDL_SetTextureColorMod(texture, shade, shade, shade);
+      for (int x = 0; x < width; x += cell) {
+        const int index = textures->ground[((x / cell) + row) % textures->ground_count];
+        const SDL_FRect source{
+            static_cast<float>((index % textures->columns) * tile_px),
+            static_cast<float>((index / textures->columns) * tile_px),
+            static_cast<float>(tile_px), static_cast<float>(tile_px)};
+        const SDL_FRect destination{static_cast<float>(x), static_cast<float>(y),
+                                    static_cast<float>(cell), static_cast<float>(cell)};
+        SDL_RenderTexture(renderer, texture, &source, &destination);
+      }
+      SDL_SetTextureColorMod(texture, 0xFF, 0xFF, 0xFF);
+      y += cell;
+    }
+  } else {
+    // No cache: the flat checker this scene has always drawn.
+    const int cell = std::max(8, height / 24);
+    const Rgb near_light{0x6A, 0xA8, 0x4F};
+    const Rgb near_dark{0x57, 0x8C, 0x40};
+    for (int y = horizon_y; y < height; y += cell) {
+      const float depth = static_cast<float>(y - horizon_y) / std::max(1, height - horizon_y);
+      for (int x = 0; x < width; x += cell) {
+        const bool light = ((x / cell) + (y / cell)) % 2 == 0;
+        const Rgb base = light ? near_light : near_dark;
+        const Rgb faded = lerp(Rgb{0x8F, 0xB0, 0xA6}, base, std::min(1.0f, depth * 1.6f));
+        SDL_SetRenderDrawColor(renderer, faded.r, faded.g, faded.b, 0xFF);
+        const SDL_FRect rect{static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(cell), static_cast<float>(cell)};
+        SDL_RenderFillRect(renderer, &rect);
+      }
+    }
+  }
+
+  // A HUD bar, so the frame has a second flat region a test can identify.
+  SDL_SetRenderDrawColor(renderer, 0x1E, 0x1E, 0x24, 0xFF);
+  const SDL_FRect bar{0.0f, static_cast<float>(height) - height / 12.0f,
+                      static_cast<float>(width), height / 12.0f};
+  SDL_RenderFillRect(renderer, &bar);
+}
+
+// The atlas on its own, one texel per pixel, so its pixels can be compared with
+// the cache's textures exactly. A frame larger than the atlas is black around it.
+void draw_atlas_smoke(SDL_Renderer* renderer, int width, int height,
+                      const SceneTextures* textures, int mip) {
+  SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
+  const SDL_FRect all{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)};
+  SDL_RenderFillRect(renderer, &all);
+  if (textures == nullptr || textures->levels == 0)
+    return;
+  const int level = std::min(mip, textures->levels - 1);
+  SDL_Texture* texture = textures->mips[level];
+  SDL_SetTextureColorMod(texture, 0xFF, 0xFF, 0xFF);
+  const SDL_FRect destination{0.0f, 0.0f,
+                              static_cast<float>(std::min(width, textures->width[level])),
+                              static_cast<float>(std::min(height, textures->height[level]))};
+  SDL_RenderTexture(renderer, texture, nullptr, &destination);
+}
+
+// The one P6 writer: the ARGB8888 surface and the frame buffers a smoke run
+// keeps are the same pixels, so only the row pitch differs between them.
+bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width,
+               int height, const std::string& path, int* distinct, std::string* error) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    *error = "cannot write " + path;
+    return false;
+  }
+  out << "P6\n" << width << " " << height << "\n255\n";
+  std::set<std::uint32_t> colours;
+  for (int y = 0; y < height; ++y) {
+    const auto* row = reinterpret_cast<const std::uint32_t*>(
+        reinterpret_cast<const std::uint8_t*>(pixels) + static_cast<std::size_t>(y) * pitch_bytes);
+    for (int x = 0; x < width; ++x) {
+      const std::uint32_t argb = row[x];
+      const char rgb[3] = {static_cast<char>((argb >> 16) & 0xFF),
+                           static_cast<char>((argb >> 8) & 0xFF),
+                           static_cast<char>(argb & 0xFF)};
+      out.write(rgb, 3);
+      colours.insert(argb & 0xFFFFFF);
+    }
+  }
+  if (!out) {
+    *error = "write failed for " + path;
+    return false;
+  }
+  *distinct = static_cast<int>(colours.size());
+  return true;
+}
+
+#endif // PLUSMC_HAVE_SDL3
+
+} // namespace
+
+int run_window(const WindowOptions& options, WindowSummary* summary) {
+  WindowSummary out;
+  out.width = options.width;
+  out.height = options.height;
+  out.screenshot = options.screenshot;
+  const auto fail = [&](std::string text) {
+    out.ok = false;
+    out.error = std::move(text);
+    *summary = std::move(out);
+    return 1;
+  };
+
+  if (options.width < 64 || options.height < 64 || options.width > 7680 ||
+      options.height > 4320)
+    return fail("window size must be 64..7680 by 64..4320");
+#if !defined(PLUSMC_HAVE_SDL3)
+  return fail(
+      "this build has no SDL3 (configure with -DPLUSMC_CLIENT_WINDOW=ON and the vendored "
+      "third_party/SDL3)");
+#else
+  if (!SDL_Init(SDL_INIT_VIDEO))
+    return fail(std::string("SDL_Init failed: ") + SDL_GetError());
+  const char* driver = SDL_GetCurrentVideoDriver();
+  out.video_driver = driver != nullptr ? driver : "unknown";
+
+  SDL_Surface* surface =
+      SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ARGB8888);
+  if (surface == nullptr) {
+    SDL_Quit();
+    return fail(std::string("cannot create the frame surface: ") + SDL_GetError());
+  }
+  SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(surface);
+  if (renderer == nullptr) {
+    SDL_DestroySurface(surface);
+    SDL_Quit();
+    return fail(std::string("cannot create the software renderer: ") + SDL_GetError());
+  }
+
+  // The title screen's art comes from the prepared asset cache, which the loader
+  // builds from the player's own install on first use. There is no generated
+  // stand-in: a menu run without those textures fails instead of drawing art
+  // that is not the player's.
+  const bool draws_menu = !options.scene && !options.atlas_smoke && !options.world;
+  MenuAssets assets;
+  load_menu_assets(options.minecraft_dir, options.cache_root, &assets);
+  out.vanilla_assets = assets.vanilla;
+  out.panorama_speed = assets.panorama_speed;
+  out.assets = assets.vanilla ? assets.source : assets.error;
+  if (out.assets.empty())
+    out.assets = "no vanilla textures found";
+  MenuResources resources;
+  if (draws_menu) {
+    if (!assets.vanilla) {
+      const std::string reason = assets.error.empty() ? out.assets : assets.error;
+      SDL_DestroyRenderer(renderer);
+      SDL_DestroySurface(surface);
+      SDL_Quit();
+      return fail(reason);
+    }
+    std::string resource_error;
+    if (!create_menu_resources(renderer, assets, options.width, options.height, &resources,
+                               &resource_error)) {
+      SDL_DestroyRenderer(renderer);
+      SDL_DestroySurface(surface);
+      SDL_Quit();
+      return fail(resource_error);
+    }
+  }
+
+  // The block atlas comes from the same prepared cache — the jar is never read
+  // here. Without a cache (or with one that no longer matches its digests) the
+  // scene keeps its flat checker ground.
+  //
+  // It is built only when a frame draws blocks: decoding 256 textures and
+  // uploading five levels costs ~0.15 s, which the title screen (which draws no
+  // block) should not pay. Measured this pass: `--menu-smoke` 0.64 s with an
+  // unconditional atlas, 0.49 s with this guard.
+  const bool draws_blocks = options.scene || options.atlas_smoke || options.world;
+  BlockAtlas atlas;
+  SceneTextures scene_textures;
+  std::string atlas_error;
+  if (!draws_blocks) {
+    out.atlas = "not built: this run draws no blocks";
+  } else if (build_block_atlas(assets.cache_dir, &atlas, &atlas_error) &&
+             create_scene_textures(renderer, atlas, &scene_textures)) {
+    out.atlas_tiles = static_cast<int>(atlas.tiles.size());
+    out.atlas_mips = static_cast<int>(atlas.mips.size());
+    out.atlas = std::to_string(atlas.image.width) + "x" + std::to_string(atlas.image.height) +
+                ", " + std::to_string(out.atlas_tiles) + " tiles, " +
+                std::to_string(out.atlas_mips) + " mips from " + assets.cache_dir;
+  } else {
+    if (atlas_error.empty())
+      atlas_error = "cannot upload the block atlas";
+    out.atlas = atlas_error;
+    destroy_scene_textures(&scene_textures);
+  }
+  const bool have_atlas = scene_textures.levels > 0;
+
+  // The world view (14B steps 3 and 5). A live session from a real server: the
+  // spawn batch first, then every column the server streams as the player walks.
+  // The mesh is per column, so a frame rebuilds only the columns a chunk arrival
+  // (or an unload) can have changed, and the rasteriser reads those lists in
+  // place — a streaming frame copies no quads. Nothing here opens the jar;
+  // preparation is still its only reader.
+  ChunkStore world_store;
+  std::unique_ptr<StreamingMesh> world_mesh;
+  LiveSession session;
+  LiveSession::Spawn spawn;
+  Camera world_camera;
+  PlayerState player;
+  RenderStats world_stats;
+  bool have_world = false;
+  std::vector<std::pair<int, int>> dirty_columns;
+  // The entities the frame draws, rebuilt from the session's store each frame:
+  // the relay is the only source of their positions.
+  std::vector<Billboard> billboards;
+  // A removal run's two frames: the one with the entity and the one after the
+  // server took it away.
+  std::vector<std::uint32_t> entity_frame;
+  std::vector<std::uint32_t> entity_removed_frame;
+  // The first frame is on disk before the removal is waited for, so a test can
+  // watch for the image instead of guessing at a sleep.
+  bool entity_frame_written = false;
+  int entity_frame_colours = 0;
+  std::string entity_frame_error;
+  if (options.world) {
+    out.server = options.host + ":" + std::to_string(options.port);
+    HeadlessOptions session_options;
+    session_options.host = options.host;
+    session_options.port = options.port;
+    session_options.name = options.name;
+    session_options.chat.clear();
+    std::string session_error;
+    if (!session.open(session_options, &world_store, &spawn, &session_error)) {
+      out.world_error = session_error.empty() ? "the session failed" : session_error;
+    } else if (!have_atlas) {
+      out.world_error = "no block atlas to texture the chunk mesh with";
+    } else {
+      world_mesh = std::make_unique<StreamingMesh>(atlas);
+      for (const auto& key : world_store.keys())
+        dirty_columns.push_back(key);
+      const auto mesh_start = std::chrono::steady_clock::now();
+      out.stream_columns_meshed += world_mesh->update(world_store, &dirty_columns);
+      out.world_ms += std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - mesh_start)
+                          .count();
+      player.x = spawn.x;
+      player.y = spawn.y;
+      player.z = spawn.z;
+      player.yaw = spawn.yaw;
+      player.pitch = spawn.pitch;
+      world_camera.x = player.x;
+      // Vanilla's eye height: the packet puts the player's feet on the ground.
+      world_camera.y = player.y + kPlayerEyeHeight;
+      world_camera.z = player.z;
+      world_camera.yaw = player.yaw;
+      world_camera.pitch = player.pitch;
+      have_world = world_mesh->columns() > 0;
+      if (!have_world)
+        out.world_error = "the spawn batch meshed no visible block faces";
+      // A creative client owns its own inventory slots, and an empty hand cannot
+      // place a block: seed the hotbar with the four this slice's interaction
+      // needs (keys 1..4 select them). This is exactly the write the creative
+      // inventory screen sends; that screen is 14C's inventory slice, and until
+      // it lands this is what makes placement usable at all. The server ignores
+      // the write outside creative mode, which is vanilla's own gate.
+      if (have_world && spawn.gamemode == 1) {
+        static constexpr const char* kHotbarItems[] = {"minecraft:stone", "minecraft:dirt",
+                                                      "minecraft:oak_planks", "minecraft:glass"};
+        for (int slot = 0; slot < 4; ++slot) {
+          const auto item = mc::world::ItemRegistry::instance().id_of(kHotbarItems[slot]);
+          if (item && session.set_creative_slot(slot, *item, 64))
+            ++out.hotbar_seeded;
+        }
+        session.set_held_slot(0);
+      }
+    }
+    out.world = true;
+  }
+
+  // The summary's view of the world, refreshed at the end of every run (and at
+  // the end of a streaming walk) from the store and the mesh that were actually
+  // drawn, not from the spawn batch's counters.
+  const auto sync_world_summary = [&]() {
+    out.world_chunks = static_cast<int>(world_store.size());
+    out.stream_peak_chunks = std::max(out.stream_peak_chunks, out.world_chunks);
+    out.world_sections = world_mesh ? world_mesh->sections() : 0;
+    out.world_quads = static_cast<int>(world_mesh ? world_mesh->quads() : 0);
+    out.untextured = world_mesh ? world_mesh->untextured() : std::vector<std::string>{};
+  };
+  sync_world_summary();
+
+  // The summary's view of the player menu, taken from the session's own store:
+  // the slots the server sent, and the item the held hotbar slot shows.
+  const auto sync_inventory = [&out](const LiveSession& live) {
+    const PlayerInventory& inventory = live.inventory();
+    out.inventory_slots = inventory.slots_reported;
+    out.inventory_updates = inventory.updates;
+    out.hotbar_items = 0;
+    for (int slot = 0; slot < kHotbarSlots; ++slot) {
+      if (!inventory.hotbar(slot).empty())
+        ++out.hotbar_items;
+    }
+    const ItemStack held = inventory.held();
+    out.held_item = held.empty()
+                        ? std::string()
+                        : std::string(mc::world::ItemRegistry::instance().name_of(held.item));
+    out.held_count = held.count;
+  };
+
+  // The first world frame, kept to prove the renderer is a pure function of the
+  // batch and the camera (it reads no clock).
+  std::vector<std::uint32_t> first_frame;
+
+  SDL_Window* window = nullptr;
+  if (options.open_window) {
+    window = SDL_CreateWindow("+MC native client", options.width, options.height,
+                              SDL_WINDOW_RESIZABLE);
+    if (window == nullptr) {
+      destroy_scene_textures(&scene_textures);
+      destroy_menu_resources(&resources);
+      SDL_DestroyRenderer(renderer);
+      SDL_DestroySurface(surface);
+      SDL_Quit();
+      return fail(std::string("cannot open a window: ") + SDL_GetError());
+    }
+    out.had_window = true;
+    if (have_world)
+      SDL_SetWindowTitle(window, "+MC native client - click to capture the mouse, Esc releases");
+  }
+
+  MenuState menu;
+  menu.screen = options.menu_screen;
+  const auto back_to_title = [&]() {
+    menu.screen = MenuScreen::Title;
+    menu.selected = -1;
+    menu.hovered = -1;
+    menu.status.clear();
+  };
+  const auto open = [&](MenuScreen screen) {
+    menu.screen = screen;
+    menu.selected = -1;
+    menu.hovered = -1;
+    menu.status.clear();
+  };
+  // Every entry either changes screen, quits, or says honestly what is not wired
+  // yet. Realms and Friends have no service behind them at all.
+  const auto activate = [&](int index) {
+    if (menu.screen == MenuScreen::Title) {
+      switch (index) {
+        case 0:
+          open(MenuScreen::SelectWorld);
+          break;
+        case 1:
+          open(MenuScreen::Multiplayer);
+          break;
+        case 2:
+          menu.status = "Minecraft Realms is not part of +MC.";
+          break;
+        case 3:
+          menu.status = "There is no friends service in +MC.";
+          break;
+        case 4:
+          menu.status = "Language: +MC ships one language for now.";
+          break;
+        case 5:
+          menu.status = "Accessibility settings need the options store.";
+          break;
+        case 6:
+          menu.status = "Options arrive with the settings store.";
+          break;
+        default:
+          return true; // Quit Game
+      }
+      return false;
+    }
+    if (menu.screen == MenuScreen::SelectWorld) {
+      switch (index) {
+        case 1:
+          menu.status = "Creating a world arrives with the world renderer.";
+          break;
+        case 5:
+          back_to_title();
+          break;
+        default:
+          break; // Play Selected World and the rest need a selection.
+      }
+      return false;
+    }
+    switch (index) {
+      case 1:
+        menu.status = "Direct connection needs the play loop.";
+        break;
+      case 2:
+        menu.status = "Adding a server lands with the play loop.";
+        break;
+      case 5:
+        menu.status.clear(); // Refresh: no servers are known yet.
+        break;
+      case 6:
+        back_to_title();
+        break;
+      default:
+        break;
+    }
+    return false;
+  };
+  // Keyboard focus follows the visual order and skips the entries without a
+  // service, as vanilla skips disabled widgets.
+  const auto focus_step = [&](int count, int delta) {
+    int index = menu.selected < 0 ? (delta > 0 ? -1 : count) : menu.selected;
+    for (int step = 0; step < count; ++step) {
+      index = (index + delta + count) % count;
+      if (menu_button_enabled(menu.screen, index)) {
+        menu.selected = index;
+        return;
+      }
+    }
+  };
+
+  int distinct = 0;
+  std::string error;
+  bool quit = false;
+  // The panorama's pan is the only clock-driven part of the screen; a
+  // screenshot run never opens a window, so it stays at the frozen t=0 pose.
+  // A 60 Hz display shows a frame every 16.67 ms, and a present that lands a
+  // hair late waits for the next one. Pacing just inside that period keeps
+  // every frame in its own refresh instead of dropping one every so often.
+  constexpr Uint64 kFrameNanoseconds = 16200000;
+  constexpr float kLookDegreesPerPixel = 0.15f;
+  // Collision reads the same store the mesher does, so a block the client holds
+  // is solid and drawn from one set of sections.
+  const SolidQuery solid_query = [&world_store](int x, int y, int z) {
+    return block_solid_at(world_store, x, y, z);
+  };
+  // Every poll's result is counted, wherever the poll happens. A column that
+  // arrives during the walk below is as much a delivered column as one that
+  // arrives in the frame loop, and the walk's own centre moves, prunes and
+  // batches are what the streaming report is read for; a poll that dropped its
+  // result made a 48-block walk cross three chunk boundaries and report zero of
+  // everything it saw.
+  const auto count_streamed = [&out](const LiveSession::PollResult& streamed) {
+    out.stream_chunks_loaded += streamed.chunks;
+    out.stream_chunks_pruned += streamed.pruned;
+    out.stream_centre_moves += streamed.centre_moves;
+    out.stream_batches += streamed.batches;
+  };
+
+  // The streaming smoke run (`ctest world-stream`): walk forward at the player's
+  // own walk speed on a fixed 1/60 s step, send the position at vanilla's 20 Hz
+  // cadence, and keep polling the session so the chunks arrive while the player
+  // walks, exactly as the window loop does. Then wait until the server has sent
+  // the final centre's whole square, mesh what is left and prove the incremental
+  // mesh equals a from-scratch one. Only the clock is fixed; the server's own
+  // generation is the part that cannot be made byte-identical, so nothing here
+  // compares pixels across sessions.
+  if (have_world && options.world_walk_blocks > 0) {
+    constexpr double kStep = 1.0 / 60.0;
+    PlayerInput walk;
+    walk.forward = true;
+    // The smoke walk is a player crossing ground, not a physics test: it hops
+    // and takes a heading the client's own collision query agrees with, so a
+    // spawn in a hollow still crosses chunk boundaries. The unit test owns the
+    // movement model; this owns the streaming.
+    //
+    // A fixed quarter turn was not enough: the spawn sits in a dip, so the walk
+    // circled it four times and crossed one boundary by luck. Choosing the
+    // clearest heading costs eight collision probes per turn and reads the same
+    // store the step does, so it can only pick ground the player can stand on;
+    // a column the client has not received yet counts as blocked, which keeps
+    // the walk out of unloaded air instead of dropping it into the void.
+    walk.jump = true;
+    const auto clear_ahead = [&](double yaw, int max_blocks) {
+      constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+      const double radians = yaw * kDegreesToRadians;
+      const double dx = -std::sin(radians); // yaw 0 looks towards +Z
+      const double dz = std::cos(radians);
+      const int feet = static_cast<int>(std::floor(player.y + 1e-3));
+      for (int step = 1; step <= max_blocks; ++step) {
+        const double px = player.x + dx * step;
+        const double pz = player.z + dz * step;
+        const int bx = static_cast<int>(std::floor(px));
+        const int bz = static_cast<int>(std::floor(pz));
+        if (world_store.find(static_cast<int>(std::floor(px / 16.0)),
+                             static_cast<int>(std::floor(pz / 16.0))) == nullptr)
+          return step - 1;
+        bool clear = false;
+        for (int rise = 0; rise <= 1 && !clear; ++rise) // one jump clears a step
+          clear = !solid_query(bx, feet + rise, bz) &&
+                  !solid_query(bx, feet + rise + 1, bz);
+        if (!clear)
+          return step - 1;
+      }
+      return max_blocks;
+    };
+    const auto pick_heading = [&]() {
+      double best_yaw = static_cast<double>(player.yaw);
+      int best = -1;
+      for (int i = 0; i < 8; ++i) {
+        const double yaw = i * 45.0;
+        const int clear = clear_ahead(yaw, 12);
+        if (clear > best) {
+          best = clear;
+          best_yaw = yaw;
+        }
+      }
+      return std::make_pair(best_yaw, best);
+    };
+    player.yaw = static_cast<float>(pick_heading().first);
+    double walked = 0.0;
+    int steps = 0;
+    int blocked = 0;
+    int turns = 0;
+    const auto walk_start = std::chrono::steady_clock::now();
+    while (walked < options.world_walk_blocks && session.alive()) {
+      const double before_x = player.x, before_z = player.z;
+      step_player(&player, walk, kStep, solid_query);
+      const double moved = std::hypot(player.x - before_x, player.z - before_z);
+      walked += moved;
+      ++steps;
+      if (moved < 1e-5) {
+        if (++blocked > 20) { // twenty steps against the same face
+          const auto heading = pick_heading();
+          player.yaw = static_cast<float>(heading.first);
+          blocked = 0;
+          ++turns;
+          if (heading.second <= 0)
+            break; // boxed in on every side: as far as this terrain allows
+        }
+      } else {
+        blocked = 0;
+      }
+      if (steps % 3 == 0) // 20 Hz: the cadence vanilla reports its position at
+        session.send_position(player.x, player.y, player.z, player.on_ground);
+      count_streamed(session.poll(&world_store, &dirty_columns, 1.0, 256));
+      out.stream_peak_chunks = std::max(out.stream_peak_chunks, out.world_chunks);
+      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
+                                        static_cast<int>(world_store.size()));
+      if (steps >= 60 * 120 || turns > 64 ||
+          std::chrono::steady_clock::now() - walk_start > std::chrono::seconds(120))
+        break;
+    }
+    if (session.alive())
+      session.send_position(player.x, player.y, player.z, player.on_ground);
+    out.stream_walk_blocks = walked;
+    out.stream_positions_sent = session.positions_sent();
+    if (std::getenv("PLUSMC_STREAM_DEBUG") != nullptr)
+      std::fprintf(stderr,
+                   "stream debug: walked %.2f in %d steps, %d turns, feet %.2f, "
+                   "alive %d, centre (%d,%d) seen %d, held %zu, sent %d\n",
+                   walked, steps, turns, player.y, session.alive() ? 1 : 0,
+                   session.centre_x(), session.centre_z(), session.have_centre() ? 1 : 0,
+                   world_store.size(), session.positions_sent());
+
+    // The server streams the new square in batches; wait for the final centre's
+    // whole cache square to be held, not merely for "some" chunks to arrive.
+    const auto settle_start = std::chrono::steady_clock::now();
+    const int cx = static_cast<int>(std::floor(player.x / 16.0));
+    const int cz = static_cast<int>(std::floor(player.z / 16.0));
+    const int radius = session.radius() < 0 ? 0 : session.radius();
+    const auto expected = static_cast<std::size_t>((2 * radius + 1) * (2 * radius + 1));
+    for (;;) {
+      // Wait on the socket, not on the clock: `poll` never blocks, so a settle
+      // pass that asked it in a loop burned a core for the whole wait.
+      if (!session.readable())
+        session.wait_readable(10);
+      count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
+      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
+                                        static_cast<int>(world_store.size()));
+      const bool centred = session.have_centre() && session.centre_x() == cx &&
+                           session.centre_z() == cz;
+      if ((centred && world_store.size() == expected && !session.readable()) ||
+          !session.alive() ||
+          std::chrono::steady_clock::now() - settle_start > std::chrono::seconds(30))
+        break;
+    }
+    // Drain anything already queued so no batch is left half-applied.
+    for (int guard = 0; session.alive() && session.readable() && guard < 4096; ++guard)
+      count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
+    out.stream_wait_ms = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - settle_start)
+                             .count();
+    if (world_mesh != nullptr) {
+      const auto mesh_start = std::chrono::steady_clock::now();
+      out.stream_columns_meshed += world_mesh->update(world_store, &dirty_columns);
+      out.world_ms += std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - mesh_start)
+                          .count();
+      out.stream_mesh_matches_rebuild = dirty_columns.empty() &&
+                                        world_mesh->matches_rebuild(world_store);
+    }
+    sync_world_summary();
+    world_camera.x = player.x;
+    world_camera.y = player.y + kPlayerEyeHeight;
+    world_camera.z = player.z;
+    world_camera.yaw = player.yaw;
+    world_camera.pitch = player.pitch;
+  }
+
+  // The interaction smoke run (`ctest world-interact`): look straight down, break
+  // the block under the player's feet, wait for the server's own block update,
+  // then place a block back into that hole from the block below it and wait
+  // again. It is the click path end to end — the same pick, the same packets, the
+  // same store and the same remesh — with only the aim and the clock fixed.
+  // Read the stream until `done`, taking what has arrived and waiting on the
+  // socket for the rest. Both smoke runs below share this: they are waiting for
+  // packets another process produces, so a busy loop would only burn a core.
+  const auto pump_until = [&](const std::function<bool()>& done, double timeout_ms,
+                              double* elapsed_ms) {
+    const auto start = std::chrono::steady_clock::now();
+    while (session.alive() && !done()) {
+      if (!session.readable())
+        session.wait_readable(5);
+      count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
+      const double spent = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - start)
+                               .count();
+      if (spent > timeout_ms)
+        break;
+    }
+    if (elapsed_ms != nullptr)
+      *elapsed_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+  };
+
+  if (have_world && options.world_interact) {
+    out.interact_quads_before = world_mesh != nullptr ? world_mesh->quads() : 0;
+    const double eye_y = player.y + kPlayerEyeHeight;
+    const BlockPick under =
+        pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+    ++out.interact_picks;
+    if (!under.hit) {
+      out.world_error = "the interaction smoke found no block under the player";
+    } else {
+      const int broken_state = world_store.id_at(under.x, under.y, under.z);
+      out.interact_cell[0] = under.x;
+      out.interact_cell[1] = under.y;
+      out.interact_cell[2] = under.z;
+      out.interact_broken = block_name_of(broken_state);
+      // Wait for both halves of the round trip the click is: the server's block
+      // update and the sequence ack that answers the action. A loop that stopped
+      // at the update alone would read the next packet in the *next* pump and
+      // report one ack short of the two actions it sent.
+      const int ack_after_break = session.acks() + 1;
+      session.dig(LiveSession::kDigStart, under.x, under.y, under.z, under.face);
+      pump_until(
+          [&] {
+            return session.acks() >= ack_after_break &&
+                   world_store.id_at(under.x, under.y, under.z) != broken_state;
+          },
+          5000.0, &out.interact_break_ms);
+      if (world_store.id_at(under.x, under.y, under.z) == 0)
+        ++out.interact_breaks;
+      // The same downward ray now reaches through the hole: the block under it is
+      // the one whose top face the placement lands on.
+      const BlockPick hole =
+          pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+      ++out.interact_picks;
+      int tx = 0, ty = 0, tz = 0;
+      if (hole.hit && placement_cell(hole, &tx, &ty, &tz) && tx == under.x &&
+          ty == under.y && tz == under.z) {
+        const int before_place = world_store.id_at(tx, ty, tz);
+        const int ack_after_place = session.acks() + 1;
+        session.place_block(hole.x, hole.y, hole.z, hole.face, hole.cursor);
+        pump_until(
+            [&] {
+              return session.acks() >= ack_after_place &&
+                     world_store.id_at(tx, ty, tz) != before_place;
+            },
+            5000.0, &out.interact_place_ms);
+        const int placed_state = world_store.id_at(tx, ty, tz);
+        if (placed_state > 0) {
+          ++out.interact_places;
+          out.interact_placed = block_name_of(placed_state);
+        }
+      }
+    }
+    out.interact_updates = session.block_updates();
+    out.interact_acks = session.acks();
+    if (world_mesh != nullptr) {
+      out.stream_columns_meshed += world_mesh->update(world_store, &dirty_columns);
+      out.interact_mesh_matches_rebuild =
+          dirty_columns.empty() && world_mesh->matches_rebuild(world_store);
+    }
+    sync_world_summary();
+  }
+
+  // The entity smoke run (`ctest entity-stream`): wait for the relay to pair this
+  // client with an entity (its Add Entity), turn to it, wait for one position
+  // sync, and let the one frame the run draws show it. The summon comes from
+  // another connection, so what is measured is the wire and the store rather
+  // than the client's own spawn.
+  if (have_world && options.world_entities) {
+    constexpr double kRadiansToDegrees = 57.29577951308232;
+    // A capture's synchronise-position can put the feet well above its surface
+    // (this fixture's spawn point is 160 blocks up). Fall to the ground first,
+    // the way the frame loop's physics would, so the camera and the entity are
+    // in the same world instead of a valley apart.
+    {
+      const PlayerInput idle;
+      for (int step = 0; step < 1200 && !player.on_ground; ++step)
+        step_player(&player, idle, 1.0 / 60.0, solid_query);
+    }
+    // Report where that fall ended. The server's player relay pairs on distance,
+    // and a client that never moves is still at the spawn point the server handed
+    // it — 160 blocks up, outside every tracking range.
+    session.send_position(player.x, player.y, player.z, player.on_ground);
+    const double eye_y = player.y + kPlayerEyeHeight;
+    pump_until([&] { return !session.entities().empty(); }, options.entity_wait_ms,
+               &out.entity_wait_ms);
+    double distance = 0.0;
+    const Entity* nearest =
+        session.entities().nearest(player.x, eye_y, player.z, 128.0, &distance);
+    if (nearest == nullptr) {
+      out.world_error = "the entity smoke waited for an Add Entity and none came";
+      // A session that died during the wait is the real reason: name it rather
+      // than reporting the symptom.
+      if (!session.error().empty())
+        out.world_error += " (" + session.error() + ")";
+    } else {
+      out.entity_nearest_id = nearest->id;
+      out.entity_nearest_type = nearest->type;
+      out.entity_nearest_distance = distance;
+      out.entity_colour = billboard_colour(nearest->type);
+      // What the smoke's own frame held, before a removal run waits one out.
+      out.entity_held = static_cast<int>(session.entities().size());
+      // The smoke aims the camera at the entity before drawing, the same way the
+      // interaction smoke looks down: the frame has to show the thing under test
+      // without a human turning the mouse. Yaw 0 faces +Z and pitch is positive
+      // down, which is the camera's own convention.
+      const double dx = nearest->x - player.x;
+      const double dy = (nearest->y + 0.9) - eye_y;
+      const double dz = nearest->z - player.z;
+      const double horizontal = std::sqrt(dx * dx + dz * dz);
+      player.yaw = static_cast<float>(std::atan2(-dx, dz) * kRadiansToDegrees);
+      player.pitch = static_cast<float>(-std::atan2(dy, horizontal) * kRadiansToDegrees);
+      // The spawn's position is the burst's snapshot; every tick after it is a
+      // sync, so wait for one to land and report the store after it.
+      const int moves_before = session.entity_moves();
+      pump_until([&] { return session.entity_moves() > moves_before; }, 3000.0, nullptr);
+      out.entity_moves = session.entity_moves();
+    }
+    world_camera.x = player.x;
+    world_camera.y = player.y + kPlayerEyeHeight;
+    world_camera.z = player.z;
+    world_camera.yaw = player.yaw;
+    world_camera.pitch = player.pitch;
+    sync_world_summary();
+  }
+
+  // The inventory smoke run (`ctest inventory-stream`): the hotbar is the
+  // server's player menu, not a local guess. A creative session seeded four
+  // slots at join (the same set_creative_mode_slot write the creative screen
+  // sends), so this waits for both halves of the server's answer — the content
+  // packet and the slot echo — before the frame is drawn.
+  if (have_world && options.world_inventory) {
+    const auto& inventory = session.inventory();
+    // Every seeded slot gets its own echo, and the server answers them in
+    // order; stopping at the first one drew a hotbar with one stack in it while
+    // the other three were still in the socket.
+    const int seeded = out.hotbar_seeded;
+    pump_until(
+        [&] {
+          if (inventory.slots_reported <= 0)
+            return false;
+          return seeded <= 0 || inventory.updates >= seeded;
+        },
+        15000.0, &out.inventory_wait_ms);
+    if (inventory.slots_reported <= 0) {
+      out.world_error = "the inventory smoke waited for the server's player menu and none came";
+      if (!session.error().empty())
+        out.world_error += " (" + session.error() + ")";
+    } else if (seeded > 0 && inventory.updates < seeded) {
+      out.world_error = "the inventory smoke waited for " + std::to_string(seeded) +
+                        " seeded-slot echoes and got " +
+                        std::to_string(inventory.updates);
+    }
+    sync_inventory(session);
+  }
+
+  bool mouse_captured = false;
+  bool ignore_motion_this_frame = false;
+  BlockPick dig_target;
+  Uint64 last_ticks = SDL_GetTicks();
+  // Position reports to the server: 20 Hz, the tick a vanilla client moves on.
+  Uint64 next_move_ns = 0;
+  // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
+  // frame lands late by the timer's own overshoot and quietly costs frames.
+  Uint64 next_frame = SDL_GetTicksNS() + kFrameNanoseconds;
+  for (int frame = 0; !quit && (options.frames <= 0 || frame < options.frames); ++frame) {
+    const int frame_index = frame;
+    const Uint64 frame_start = SDL_GetTicks();
+    double dt = 0.0;
+    if (window != nullptr) {
+      dt = std::min(static_cast<double>(frame_start - last_ticks) / 1000.0, 0.05);
+      menu.animation_seconds += static_cast<float>(dt);
+      last_ticks = frame_start;
+    }
+    if (have_world) {
+      // The stream: read what the server has sent, drop the columns a centre move
+      // took away, and rebuild the columns whose faces changed — a slice of the
+      // dirty list per frame while a window is presenting, so a burst of
+      // arrivals cannot stall one frame, and everything at once offscreen.
+      const auto streamed = session.poll(&world_store, &dirty_columns,
+                                         window != nullptr ? 2.0 : 100.0, 512);
+      count_streamed(streamed);
+      if (streamed.teleported) {
+        // A server teleport is the world's own position; local physics restarts
+        // from it with no carried velocity.
+        player.x = spawn.x;
+        player.y = spawn.y;
+        player.z = spawn.z;
+        player.yaw = spawn.yaw;
+        player.pitch = spawn.pitch;
+        player.vx = player.vy = player.vz = 0.0;
+      }
+      if (world_mesh != nullptr && !dirty_columns.empty()) {
+        const auto mesh_start = std::chrono::steady_clock::now();
+        const int meshed = world_mesh->update(
+            world_store, &dirty_columns, window != nullptr ? 4 : (1 << 30));
+        out.stream_columns_meshed += meshed;
+        out.world_ms += std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - mesh_start)
+                            .count();
+      }
+      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
+                                        static_cast<int>(world_store.size()));
+      if (!session.alive() && out.world_error.empty())
+        out.world_error = session.error();
+      // What the frame draws for the entities the store holds, in id order so the
+      // same set of packets always produces the same frame.
+      billboards.clear();
+      for (const Entity& entity : session.entities().ordered()) {
+        Billboard billboard;
+        billboard.x = entity.x;
+        billboard.y = entity.y;
+        billboard.z = entity.z;
+        billboard.colour = billboard_colour(entity.type);
+        billboards.push_back(billboard);
+      }
+    }
+    if (have_world && window != nullptr) {
+      SDL_PumpEvents();
+      const bool* keys = SDL_GetKeyboardState(nullptr);
+      PlayerInput input;
+      if (keys != nullptr) {
+        input.forward = keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
+        input.back = keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
+        input.left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
+        input.right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
+        input.jump = keys[SDL_SCANCODE_SPACE];
+        input.sprint = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+      }
+      step_player(&player, input, dt, solid_query);
+      world_camera.x = player.x;
+      world_camera.y = player.y + kPlayerEyeHeight;
+      world_camera.z = player.z;
+      world_camera.yaw = player.yaw;
+      world_camera.pitch = player.pitch;
+      // Tell the server where we are; its chunk centre follows, and the new
+      // square streams in. Movement itself stays local until 14C.
+      if (session.alive() && SDL_GetTicksNS() >= next_move_ns) {
+        session.send_position(player.x, player.y, player.z, player.on_ground);
+        next_move_ns = SDL_GetTicksNS() + 50000000ull;
+      }
+    }
+    if (have_world) {
+      // The world frame is the client's own buffer: the rasteriser writes every
+      // pixel (sky, terrain, fog), so the renderer's clear and present are not
+      // used for it and cannot draw over it.
+      SDL_LockSurface(surface);
+      const auto render_start = std::chrono::steady_clock::now();
+      const std::size_t pixels = static_cast<std::size_t>(options.width) *
+                                 static_cast<std::size_t>(options.height);
+      auto* frame = static_cast<std::uint32_t*>(surface->pixels);
+      const std::vector<const std::vector<MeshQuad>*> no_batches;
+      render_world_batches(frame, options.width, options.height, atlas,
+                           world_mesh != nullptr ? world_mesh->batches() : no_batches,
+                           world_camera, &world_stats,
+                           billboards.empty() ? nullptr : &billboards);
+      out.render_ms += std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - render_start)
+                           .count();
+      if (window != nullptr)
+        draw_crosshair(frame, options.width, options.height);
+      // The hotbar is the server's inventory: a window always draws it, and the
+      // inventory smoke run draws it offscreen so a test can read it. The other
+      // smoke frames stay pure terrain, which is what they compare.
+      if (window != nullptr || options.world_inventory) {
+        HotbarStats hotbar;
+        draw_hotbar(frame, options.width, options.height, session.inventory(), atlas, &hotbar);
+        out.hotbar_slots_drawn = hotbar.slots;
+        out.hotbar_icons = hotbar.icons;
+        out.hotbar_pixels = hotbar.pixels;
+      }
+      if (out.frames == 0) {
+        first_frame.assign(frame, frame + pixels);
+      } else {
+        out.frame_stable = first_frame.size() == pixels &&
+                           std::equal(first_frame.begin(), first_frame.end(), frame);
+      }
+      SDL_UnlockSurface(surface);
+      // A removal run keeps this frame, waits for the server to take the entity
+      // away, and lets the next one draw the world without it: the store is the
+      // only thing that changed, so the difference between the two images is the
+      // billboard the entity owned.
+      if (options.world_entities && !options.entity_removed_screenshot.empty()) {
+        if (frame_index == 0 && entity_frame.empty()) {
+          entity_frame.assign(frame, frame + pixels);
+          // The first frame's own billboards, before the removal is waited for:
+          // the summary's entity_billboards/pixels describe this image.
+          out.entity_billboards = world_stats.billboards;
+          out.entity_pixels = world_stats.billboard_pixels;
+          if (!options.screenshot.empty())
+            entity_frame_written = write_ppm(
+                entity_frame.data(), static_cast<std::size_t>(options.width) * 4,
+                options.width, options.height, options.screenshot, &entity_frame_colours,
+                &entity_frame_error);
+          if (!session.entities().empty()) {
+            const int removals_before = session.entity_removals();
+            pump_until([&] { return session.entities().empty(); }, options.entity_wait_ms,
+                       &out.entity_removed_wait_ms);
+            out.entity_removed_seen = session.entities().empty() &&
+                                      session.entity_removals() > removals_before;
+          }
+          out.entity_held_after_removal = static_cast<int>(session.entities().size());
+        } else if (frame_index == 1 && entity_removed_frame.empty()) {
+          entity_removed_frame.assign(frame, frame + pixels);
+          out.entity_removed_billboards = world_stats.billboards;
+          out.entity_removed_pixels = world_stats.billboard_pixels;
+        }
+      }
+    } else {
+      SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
+      SDL_RenderClear(renderer);
+      if (options.scene)
+        draw_scene(renderer, options.width, options.height,
+                   have_atlas ? &scene_textures : nullptr);
+      else if (options.atlas_smoke)
+        draw_atlas_smoke(renderer, options.width, options.height,
+                         have_atlas ? &scene_textures : nullptr, options.atlas_mip);
+      else
+        draw_menu(renderer, options.width, options.height, menu, &resources);
+      SDL_RenderPresent(renderer);
+    }
+    ++out.frames;
+    if (window != nullptr) {
+      // Recompute the hit rects per event: a press can change the screen, and
+      // the two screens put their buttons in different places.
+      const auto hit_at = [&](float x, float y) {
+        return menu_button_at(menu_layout(options.width, options.height, menu.screen), x, y);
+      };
+      SDL_Event event;
+      while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_QUIT) {
+          quit = true;
+        } else if (have_world) {
+          // Click to capture the mouse; motion is relative while captured.
+          // Movement itself is read from SDL's key state once per frame.
+          if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+              event.button.button == SDL_BUTTON_LEFT && !mouse_captured) {
+            mouse_captured = SDL_SetWindowRelativeMouseMode(window, true);
+            // The capture call usually warps the cursor to the window centre;
+            // on some platforms that warp arrives as a relative motion event.
+            // Skip motion for the rest of this frame, not the first real move.
+            ignore_motion_this_frame = mouse_captured;
+          } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && mouse_captured) {
+            // A click is the crosshair's block: one voxel clip from the camera the
+            // frame is drawn from, i.e. the same walk the server's own projectiles
+            // use. Creative breaks on START_DESTROY_BLOCK; survival tracks the dig
+            // and finishes it on release, because mining time is not modelled yet
+            // (that is 14C's mining slice, not this one).
+            const BlockPick pick =
+                pick_block(world_store, world_camera.x, world_camera.y, world_camera.z,
+                           world_camera.yaw, world_camera.pitch);
+            if (!pick.hit) {
+              // Nothing in reach: the click is not a dig and not a placement.
+            } else if (event.button.button == SDL_BUTTON_LEFT) {
+              session.dig(LiveSession::kDigStart, pick.x, pick.y, pick.z, pick.face);
+              if (spawn.gamemode != 1)
+                dig_target = pick;
+            } else if (event.button.button == SDL_BUTTON_RIGHT) {
+              session.place_block(pick.x, pick.y, pick.z, pick.face, pick.cursor);
+            }
+          } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && dig_target.hit &&
+                     event.button.button == SDL_BUTTON_LEFT) {
+            session.dig(LiveSession::kDigStop, dig_target.x, dig_target.y, dig_target.z,
+                        dig_target.face);
+            dig_target = BlockPick{};
+          } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key >= SDLK_1 &&
+                     event.key.key <= SDLK_9) {
+            // 1..9 select a hotbar slot; the server owns what is in it.
+            session.set_held_slot(static_cast<int>(event.key.key - SDLK_1));
+          } else if (event.type == SDL_EVENT_MOUSE_MOTION && mouse_captured) {
+            if (!ignore_motion_this_frame) {
+              player.yaw += event.motion.xrel * kLookDegreesPerPixel;
+              player.pitch = std::clamp(
+                  player.pitch + event.motion.yrel * kLookDegreesPerPixel, -90.0f, 90.0f);
+            }
+          } else if (event.type == SDL_EVENT_KEY_DOWN &&
+                     event.key.key == SDLK_ESCAPE && mouse_captured) {
+            SDL_SetWindowRelativeMouseMode(window, false);
+            mouse_captured = false;
+            ignore_motion_this_frame = false;
+          } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            SDL_SetWindowRelativeMouseMode(window, false);
+            mouse_captured = false;
+            ignore_motion_this_frame = false;
+          }
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+          menu.hovered = hit_at(event.motion.x, event.motion.y);
+          if (menu.hovered >= 0 && menu_button_enabled(menu.screen, menu.hovered))
+            menu.selected = menu.hovered;
+        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                   event.button.button == SDL_BUTTON_LEFT) {
+          const int hit = hit_at(event.button.x, event.button.y);
+          if (hit >= 0)
+            quit = activate(hit);
+        } else if (event.type == SDL_EVENT_KEY_DOWN) {
+          const int count = menu_layout(options.width, options.height, menu.screen).count;
+          switch (event.key.key) {
+            case SDLK_ESCAPE:
+              // The title does not close on Escape, as vanilla's does not; a
+              // submenu returns to it.
+              if (menu.screen != MenuScreen::Title)
+                back_to_title();
+              break;
+            case SDLK_TAB:
+              focus_step(count, (event.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
+              break;
+            case SDLK_DOWN:
+            case SDLK_RIGHT:
+              focus_step(count, 1);
+              break;
+            case SDLK_UP:
+            case SDLK_LEFT:
+              focus_step(count, -1);
+              break;
+            case SDLK_RETURN:
+            case SDLK_KP_ENTER:
+            case SDLK_SPACE:
+              if (menu.selected >= 0)
+                quit = activate(menu.selected);
+              break;
+            default:
+              break;
+          }
+        }
+      }
+      ignore_motion_this_frame = false;
+      SDL_Surface* screen = SDL_GetWindowSurface(window);
+      if (screen != nullptr) {
+        SDL_BlitSurface(surface, nullptr, screen, nullptr);
+        SDL_UpdateWindowSurface(window);
+      }
+      // Presenting already waits for the display, so sleep only what is left of
+      // the frame; the last stretch is taken in short steps, which keeps the
+      // wake-up overshoot well under a millisecond.
+      Uint64 now = SDL_GetTicksNS();
+      while (now < next_frame) {
+        const Uint64 remaining = next_frame - now;
+        if (remaining > 3000000)
+          SDL_DelayNS(remaining - 2000000);
+        else if (remaining > 300000)
+          SDL_DelayNS(remaining - 200000);
+        // The last fifth of a millisecond is spun out: a sleep that short
+        // overshoots by more than the time it was meant to take.
+        now = SDL_GetTicksNS();
+      }
+      // A late frame does not shift every later one: each deadline is the
+      // previous plus exactly one frame, and a stall past a whole frame starts
+      // a fresh schedule instead of an unreachable catch-up burst.
+      next_frame += kFrameNanoseconds;
+      if (now > next_frame + kFrameNanoseconds)
+        next_frame = now + kFrameNanoseconds;
+    }
+  }
+
+  if (have_world) {
+    out.camera[0] = player.x;
+    out.camera[1] = player.y + kPlayerEyeHeight;
+    out.camera[2] = player.z;
+    out.camera[3] = player.yaw;
+    out.camera[4] = player.pitch;
+    sync_world_summary();
+    sync_inventory(session);
+    if (!session.alive() && out.world_error.empty())
+      out.world_error = session.error();
+  }
+
+  // The entity smoke already wrote the frame it kept (before waiting for the
+  // removal); the removed frame is written here, because the surface holds only
+  // the last one. Every other run writes the surface.
+  bool screenshot_written = true;
+  if (!entity_frame.empty()) {
+    if (!options.screenshot.empty()) {
+      if (entity_frame_written) {
+        distinct = entity_frame_colours;
+      } else {
+        screenshot_written = false;
+        error = entity_frame_error.empty() ? "the first frame was not written"
+                                           : entity_frame_error;
+      }
+    }
+    if (screenshot_written && !entity_removed_frame.empty() &&
+        !options.entity_removed_screenshot.empty()) {
+      int removed_distinct = 0;
+      screenshot_written = write_ppm(entity_removed_frame.data(),
+                                     static_cast<std::size_t>(options.width) * 4,
+                                     options.width, options.height,
+                                     options.entity_removed_screenshot, &removed_distinct,
+                                     &error);
+    }
+  } else if (!options.screenshot.empty()) {
+    // SDL3's lock is a bool (true on success), not the int SDL2's was.
+    if (!SDL_LockSurface(surface)) {
+      screenshot_written = false;
+      error = std::string("cannot lock the surface: ") + SDL_GetError();
+    } else {
+      screenshot_written =
+          write_ppm(static_cast<const std::uint32_t*>(surface->pixels),
+                    static_cast<std::size_t>(surface->pitch), surface->w, surface->h,
+                    options.screenshot, &distinct, &error);
+      SDL_UnlockSurface(surface);
+    }
+  }
+  if (!screenshot_written) {
+    if (window != nullptr)
+      SDL_DestroyWindow(window);
+    destroy_scene_textures(&scene_textures);
+    destroy_menu_resources(&resources);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroySurface(surface);
+    SDL_Quit();
+    return fail(std::move(error));
+  }
+
+  if (window != nullptr)
+    SDL_DestroyWindow(window);
+  destroy_scene_textures(&scene_textures);
+  destroy_menu_resources(&resources);
+  SDL_DestroyRenderer(renderer);
+  SDL_DestroySurface(surface);
+  SDL_Quit();
+
+  out.ok = true;
+  out.distinct_colours = distinct;
+  out.world_quads_drawn = world_stats.quads;
+  out.entity_spawns = session.entity_spawns();
+  out.entity_removals = session.entity_removals();
+  out.entity_moves = std::max(out.entity_moves, session.entity_moves());
+  out.entity_data = session.entity_data();
+  // A removal run reports what it held when the first frame was drawn (the
+  // smoke set it); every other run reports the store as it ended.
+  if (!options.world_entities)
+    out.entity_held = static_cast<int>(session.entities().size());
+  // A removal run's world_stats are the last frame's (drawn without the entity);
+  // the run recorded the frame with it above.
+  if (options.entity_removed_screenshot.empty()) {
+    out.entity_billboards = world_stats.billboards;
+    out.entity_pixels = world_stats.billboard_pixels;
+  }
+  out.world_triangles = world_stats.triangles;
+  out.world_pixels = world_stats.pixels;
+  *summary = std::move(out);
+  return 0;
+#endif
+}
+
+} // namespace mc::client

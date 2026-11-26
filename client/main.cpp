@@ -4,7 +4,9 @@
 // executable linked against the engine's protocol code; no JVM is started or
 // embedded.
 
+#include "asset_cache.h"
 #include "headless_client.h"
+#include "window.h"
 
 #include <charconv>
 #include <cstdint>
@@ -26,8 +28,56 @@ void usage(const char* program) {
             << "  --chat <message>    Message to send and wait for (default "
                "\"hello from plusmc-client\")\n"
             << "  --no-chat           Join and move without sending chat\n"
+            << "  --profile <dir>     Per-server profile selected by the launcher\n"
             << "  --timeout <ms>      Socket receive timeout, 1000..120000 (default 30000)\n"
             << "  --json              Print one machine-readable report\n"
+            << "\n"
+            << "Window (Phase 14B):\n"
+            << "  --window            Open the client window on the title screen and run\n"
+            << "                      until it is closed\n"
+            << "  --menu-smoke <ppm>  Render the menu offscreen and write it as a PPM\n"
+            << "  --menu-screen <id>  Menu to open on: title (default), select-world or multiplayer\n"
+            << "  --scene             Draw the in-world placeholder scene instead of the menu\n"
+            << "  --render-smoke <ppm>\n"
+            << "                      Render one placeholder scene frame offscreen and write it\n"
+            << "                      as a PPM; works with SDL_VIDEODRIVER=dummy (no display)\n"
+            << "  --size <WxH>        Frame size (default 960x540)\n"
+            << "  --atlas-smoke <ppm>\n"
+            << "                      Render the block atlas from the prepared cache, one texel\n"
+            << "                      per pixel (default 256x256), and write it as a PPM\n"
+            << "  --atlas-mip <0..4>  Which level --atlas-smoke draws (default 0)\n"
+            << "  --world             Join, draw the spawn chunk batch from the cache's\n"
+            << "                      atlas and keep streaming as you walk, in first person\n"
+            << "                      until the window is closed (needs --host/--port; click\n"
+            << "                      to capture the mouse, WASD to walk, Shift to sprint,\n"
+            << "                      Space to jump, Esc releases the mouse)\n"
+            << "  --world-smoke <ppm>\n"
+            << "                      Render one first-person world frame from a server's\n"
+            << "                      spawn batch and write it as a PPM, then exit\n"
+            << "  --world-stream <ppm> [--walk <blocks>]\n"
+            << "                      Join, walk that many blocks (default 40) so the server\n"
+            << "                      streams new chunks, wait for the final square, draw one\n"
+            << "                      frame and write it as a PPM, then exit\n"
+            << "  --world-interact <ppm>\n"
+            << "  --world-entities <ppm> [--entity-removed <ppm>] [--entity-wait-ms <ms>]\n"
+            << "  --world-inventory <ppm>\n"
+            << "                      Join, break the block under the player and place a\n"
+            << "                      block back into the hole through the real click path,\n"
+            << "                      write one frame as a PPM, then exit\n"
+            << "  --frames <n>        Frames to render in --window mode (default 0 = until closed)\n"
+            << "  --assets <path>     Minecraft game directory or client jar to prepare the\n"
+            << "                      title screen's textures from (default: auto-detect)\n"
+            << "  --cache <dir>       Asset cache root (default: the per-user cache)\n"
+            << "\n"
+            << "The menu draws only the textures in your own Minecraft install (prepared\n"
+            << "into the cache on first use). It never substitutes generated art: without\n"
+            << "them a menu run fails and says what is missing.\n"
+            << "\n"
+            << "Assets (Phase 14B):\n"
+            << "  --prepare-assets    Build the asset cache from the player's own client jar\n"
+            << "                      and exit; the window reads only that cache\n"
+            << "  --version <id>      Version id for --prepare-assets (default: the jar's\n"
+            << "                      own version.json)\n"
             << "  --help              Show this help\n";
 }
 
@@ -135,7 +185,11 @@ void print_human(const mc::client::HeadlessSummary& summary) {
 
 int main(int argc, char** argv) {
   mc::client::HeadlessOptions options;
+  mc::client::WindowOptions window_options;
   bool json = false;
+  bool window_mode = false;
+  bool prepare_assets = false;
+  std::string prepare_version;
 
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
@@ -161,6 +215,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.host.assign(value);
+      window_options.host.assign(value);
     } else if (arg == "--port") {
       const std::string_view value = next("--port");
       int port = 0;
@@ -169,6 +224,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.port = static_cast<uint16_t>(port);
+      window_options.port = static_cast<uint16_t>(port);
     } else if (arg == "--name") {
       const std::string_view value = next("--name");
       if (value.empty() || value.size() > 16) {
@@ -176,6 +232,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.name.assign(value);
+      window_options.name.assign(value);
     } else if (arg == "--chat") {
       const std::string_view value = next("--chat");
       if (value.size() > 256) {
@@ -183,17 +240,441 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.chat.assign(value);
+    } else if (arg == "--profile") {
+      const std::string_view value = next("--profile");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --profile needs a non-empty value\n";
+        return 2;
+      }
+      options.profile.assign(value);
     } else if (arg == "--timeout") {
       const std::string_view value = next("--timeout");
       if (!parse_int(value, 1000, 120000, &options.timeout_ms)) {
         std::cerr << "plusmc-client: --timeout must be 1000..120000 ms\n";
         return 2;
       }
+    } else if (arg == "--window") {
+      window_mode = true;
+      window_options.open_window = true;
+      window_options.frames = 0; // until the window is closed
+    } else if (arg == "--scene") {
+      window_options.scene = true;
+    } else if (arg == "--world") {
+      // The world view: the client joins, meshes the spawn batch and draws it in
+      // first person. With --window it presents into a window; on its own it
+      // renders offscreen (which is what a headless check runs).
+      window_mode = true;
+      window_options.world = true;
+    } else if (arg == "--world-smoke") {
+      const std::string_view value = next("--world-smoke");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-smoke needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--world-stream") {
+      const std::string_view value = next("--world-stream");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-stream needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+      if (window_options.world_walk_blocks <= 0)
+        window_options.world_walk_blocks = 40.0;
+    } else if (arg == "--world-interact") {
+      const std::string_view value = next("--world-interact");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-interact needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_interact = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--world-entities") {
+      const std::string_view value = next("--world-entities");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-entities needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_entities = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--world-inventory") {
+      const std::string_view value = next("--world-inventory");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-inventory needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_inventory = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--entity-removed") {
+      const std::string_view value = next("--entity-removed");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --entity-removed needs a path\n";
+        return 2;
+      }
+      window_options.entity_removed_screenshot.assign(value);
+      // Two frames: the one with the entity and the one after it is gone.
+      window_options.frames = 2;
+    } else if (arg == "--entity-wait-ms") {
+      const std::string_view value = next("--entity-wait-ms");
+      int ms = 0;
+      if (!parse_int(value, 100, 120000, &ms)) {
+        std::cerr << "plusmc-client: --entity-wait-ms must be 100..120000 ms\n";
+        return 2;
+      }
+      window_options.entity_wait_ms = ms;
+    } else if (arg == "--walk") {
+      const std::string_view value = next("--walk");
+      int blocks = 0;
+      if (!parse_int(value, 1, 100000, &blocks)) {
+        std::cerr << "plusmc-client: --walk must be 1..100000 blocks\n";
+        return 2;
+      }
+      window_options.world_walk_blocks = static_cast<double>(blocks);
+    } else if (arg == "--render-smoke") {
+      const std::string_view value = next("--render-smoke");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --render-smoke needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.scene = true;
+      window_options.frames = 1;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--menu-smoke") {
+      const std::string_view value = next("--menu-smoke");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --menu-smoke needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.frames = 1;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--menu-screen") {
+      const std::string_view value = next("--menu-screen");
+      if (value == "title") {
+        window_options.menu_screen = mc::client::MenuScreen::Title;
+      } else if (value == "select-world") {
+        window_options.menu_screen = mc::client::MenuScreen::SelectWorld;
+      } else if (value == "multiplayer") {
+        window_options.menu_screen = mc::client::MenuScreen::Multiplayer;
+      } else {
+        std::cerr << "plusmc-client: --menu-screen must be title, select-world or multiplayer\n";
+        return 2;
+      }
+    } else if (arg == "--assets") {
+      const std::string_view value = next("--assets");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --assets needs a game directory or client jar\n";
+        return 2;
+      }
+      window_options.minecraft_dir.assign(value);
+    } else if (arg == "--size") {
+      const std::string_view value = next("--size");
+      const auto x = value.find('x');
+      int width = 0, height = 0;
+      if (x == std::string_view::npos || !parse_int(value.substr(0, x), 64, 7680, &width) ||
+          !parse_int(value.substr(x + 1), 64, 4320, &height)) {
+        std::cerr << "plusmc-client: --size must be <W>x<H> (64..7680, 64..4320)\n";
+        return 2;
+      }
+      window_options.width = width;
+      window_options.height = height;
+    } else if (arg == "--frames") {
+      const std::string_view value = next("--frames");
+      if (!parse_int(value, 1, 100000, &window_options.frames)) {
+        std::cerr << "plusmc-client: --frames must be 1..100000\n";
+        return 2;
+      }
+    } else if (arg == "--atlas-smoke") {
+      const std::string_view value = next("--atlas-smoke");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --atlas-smoke needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.atlas_smoke = true;
+      window_options.frames = 1;
+      window_options.width = 256;
+      window_options.height = 256;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--atlas-mip") {
+      const std::string_view value = next("--atlas-mip");
+      if (!parse_int(value, 0, 4, &window_options.atlas_mip)) {
+        std::cerr << "plusmc-client: --atlas-mip must be 0..4\n";
+        return 2;
+      }
+      const int span = 256 >> window_options.atlas_mip;
+      window_options.width = span;
+      window_options.height = span;
+    } else if (arg == "--cache") {
+      const std::string_view value = next("--cache");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --cache needs a directory\n";
+        return 2;
+      }
+      window_options.cache_root.assign(value);
+    } else if (arg == "--prepare-assets") {
+      prepare_assets = true;
+    } else if (arg == "--version") {
+      const std::string_view value = next("--version");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --version needs a version id\n";
+        return 2;
+      }
+      prepare_version.assign(value);
     } else {
       std::cerr << "plusmc-client: unknown option " << arg << "\n";
       usage(argv[0]);
       return 2;
     }
+  }
+
+  if (prepare_assets) {
+    mc::client::PrepareAssetsOptions prepare_options;
+    prepare_options.minecraft_dir = window_options.minecraft_dir;
+    prepare_options.cache_dir = window_options.cache_root;
+    prepare_options.version = prepare_version;
+    mc::client::PrepareAssetsSummary prepared;
+    const bool ok = mc::client::prepare_asset_cache(prepare_options, &prepared);
+    for (const std::string& warning : prepared.warnings)
+      std::cerr << "plusmc-client: " << warning << "\n";
+    if (json) {
+      std::cout << "{\"ok\":" << (ok ? "true" : "false")
+                << ",\"cache\":\"" << json_escape(prepared.cache_dir) << "\""
+                << ",\"version\":\"" << json_escape(prepared.version) << "\""
+                << ",\"assetIndex\":\"" << json_escape(prepared.asset_index) << "\""
+                << ",\"sourceJar\":\"" << json_escape(prepared.source_jar) << "\""
+                << ",\"files\":" << prepared.files
+                << ",\"bytes\":" << prepared.bytes
+                << ",\"warnings\":[";
+      for (std::size_t i = 0; i < prepared.warnings.size(); ++i) {
+        if (i != 0)
+          std::cout << ",";
+        std::cout << "\"" << json_escape(prepared.warnings[i]) << "\"";
+      }
+      std::cout << "]";
+      if (!ok)
+        std::cout << ",\"error\":\"" << json_escape(prepared.error) << "\"";
+      std::cout << "}\n";
+    } else if (ok) {
+      std::cout << "cache:  " << prepared.cache_dir << " (version " << prepared.version;
+      if (!prepared.asset_index.empty())
+        std::cout << ", asset index " << prepared.asset_index;
+      std::cout << ")\n";
+      std::cout << "from:   " << prepared.source_jar << "\n";
+      std::cout << "wrote:  " << prepared.files << " files, "
+                << (static_cast<double>(prepared.bytes) / 1'000'000.0) << " MB\n";
+    } else {
+      std::cerr << "plusmc-client: " << prepared.error << "\n";
+    }
+    return ok ? 0 : 1;
+  }
+
+  if (window_mode) {
+    if (json && window_options.open_window) {
+      std::cerr << "plusmc-client: --json is for the headless report; --window is interactive\n";
+      return 2;
+    }
+    mc::client::WindowSummary window_summary;
+    const int status = mc::client::run_window(window_options, &window_summary);
+    if (json) {
+      std::cout << "{\"ok\":" << (window_summary.ok ? "true" : "false")
+                << ",\"driver\":\"" << window_summary.video_driver << "\""
+                << ",\"width\":" << window_summary.width
+                << ",\"height\":" << window_summary.height
+                << ",\"frames\":" << window_summary.frames
+                << ",\"distinct_colours\":" << window_summary.distinct_colours
+                << ",\"assets\":\""
+                << (window_summary.vanilla_assets ? "vanilla" : "none") << "\""
+                << ",\"assets_source\":\"" << json_escape(window_summary.assets) << "\""
+                << ",\"atlas_tiles\":" << window_summary.atlas_tiles
+                << ",\"atlas_mips\":" << window_summary.atlas_mips
+                << ",\"atlas\":\"" << json_escape(window_summary.atlas) << "\""
+                << ",\"panorama_speed\":" << window_summary.panorama_speed
+                << ",\"world\":" << (window_summary.world ? "true" : "false")
+                << ",\"server\":\"" << json_escape(window_summary.server) << "\""
+                << ",\"world_chunks\":" << window_summary.world_chunks
+                << ",\"world_sections\":" << window_summary.world_sections
+                << ",\"world_quads\":" << window_summary.world_quads
+                << ",\"world_quads_drawn\":" << window_summary.world_quads_drawn
+                << ",\"world_triangles\":" << window_summary.world_triangles
+                << ",\"world_pixels\":" << window_summary.world_pixels
+                << ",\"world_ms\":" << window_summary.world_ms
+                << ",\"render_ms\":" << window_summary.render_ms
+                << ",\"stream_chunks_loaded\":" << window_summary.stream_chunks_loaded
+                << ",\"stream_chunks_pruned\":" << window_summary.stream_chunks_pruned
+                << ",\"stream_centre_moves\":" << window_summary.stream_centre_moves
+                << ",\"stream_batches\":" << window_summary.stream_batches
+                << ",\"stream_columns_meshed\":" << window_summary.stream_columns_meshed
+                << ",\"stream_peak_chunks\":" << window_summary.stream_peak_chunks
+                << ",\"stream_positions_sent\":" << window_summary.stream_positions_sent
+                << ",\"stream_walk_blocks\":" << window_summary.stream_walk_blocks
+                << ",\"stream_wait_ms\":" << window_summary.stream_wait_ms
+                << ",\"stream_mesh_matches_rebuild\":"
+                << (window_summary.stream_mesh_matches_rebuild ? "true" : "false")
+                << ",\"hotbar_seeded\":" << window_summary.hotbar_seeded
+                << ",\"inventory_slots\":" << window_summary.inventory_slots
+                << ",\"inventory_updates\":" << window_summary.inventory_updates
+                << ",\"hotbar_items\":" << window_summary.hotbar_items
+                << ",\"hotbar_icons\":" << window_summary.hotbar_icons
+                << ",\"hotbar_slots_drawn\":" << window_summary.hotbar_slots_drawn
+                << ",\"hotbar_pixels\":" << window_summary.hotbar_pixels
+                << ",\"held_item\":\"" << json_escape(window_summary.held_item) << "\""
+                << ",\"held_count\":" << window_summary.held_count
+                << ",\"inventory_wait_ms\":" << window_summary.inventory_wait_ms
+                << ",\"interact_picks\":" << window_summary.interact_picks
+                << ",\"interact_breaks\":" << window_summary.interact_breaks
+                << ",\"interact_places\":" << window_summary.interact_places
+                << ",\"interact_updates\":" << window_summary.interact_updates
+                << ",\"interact_acks\":" << window_summary.interact_acks
+                << ",\"interact_break_ms\":" << window_summary.interact_break_ms
+                << ",\"interact_place_ms\":" << window_summary.interact_place_ms
+                << ",\"interact_cell\":[" << window_summary.interact_cell[0] << ","
+                << window_summary.interact_cell[1] << "," << window_summary.interact_cell[2]
+                << "]"
+                << ",\"interact_broken\":\"" << json_escape(window_summary.interact_broken)
+                << "\""
+                << ",\"interact_placed\":\"" << json_escape(window_summary.interact_placed)
+                << "\""
+                << ",\"interact_quads_before\":" << window_summary.interact_quads_before
+                << ",\"interact_mesh_matches_rebuild\":"
+                << (window_summary.interact_mesh_matches_rebuild ? "true" : "false")
+                << ",\"entity_spawns\":" << window_summary.entity_spawns
+                << ",\"entity_removals\":" << window_summary.entity_removals
+                << ",\"entity_moves\":" << window_summary.entity_moves
+                << ",\"entity_data\":" << window_summary.entity_data
+                << ",\"entity_held\":" << window_summary.entity_held
+                << ",\"entity_nearest_id\":" << window_summary.entity_nearest_id
+                << ",\"entity_nearest_type\":" << window_summary.entity_nearest_type
+                << ",\"entity_nearest_distance\":"
+                << window_summary.entity_nearest_distance
+                << ",\"entity_wait_ms\":" << window_summary.entity_wait_ms
+                << ",\"entity_billboards\":" << window_summary.entity_billboards
+                << ",\"entity_pixels\":" << window_summary.entity_pixels
+                << ",\"entity_colour\":" << window_summary.entity_colour
+                << ",\"entity_removed_seen\":"
+                << (window_summary.entity_removed_seen ? "true" : "false")
+                << ",\"entity_held_after_removal\":"
+                << window_summary.entity_held_after_removal
+                << ",\"entity_removed_wait_ms\":" << window_summary.entity_removed_wait_ms
+                << ",\"entity_removed_billboards\":"
+                << window_summary.entity_removed_billboards
+                << ",\"entity_removed_pixels\":" << window_summary.entity_removed_pixels
+                << ",\"frame_stable\":" << (window_summary.frame_stable ? "true" : "false")
+                << ",\"camera\":[" << window_summary.camera[0] << "," << window_summary.camera[1]
+                << "," << window_summary.camera[2] << "," << window_summary.camera[3] << ","
+                << window_summary.camera[4] << "]"
+                << ",\"untextured\":[";
+      for (std::size_t i = 0; i < window_summary.untextured.size(); ++i)
+        std::cout << (i != 0 ? "," : "") << "\"" << json_escape(window_summary.untextured[i])
+                  << "\"";
+      std::cout << "]"
+                << ",\"world_error\":\"" << json_escape(window_summary.world_error)
+                << "\""
+                << ",\"screenshot\":\"" << window_summary.screenshot << "\"";
+      if (!window_summary.ok)
+        std::cout << ",\"error\":\"" << window_summary.error << "\"";
+      std::cout << "}\n";
+    } else if (window_summary.ok) {
+      std::cout << "window: " << window_summary.width << "x" << window_summary.height
+                << " via " << window_summary.video_driver << ", " << window_summary.frames
+                << " frame(s), " << window_summary.distinct_colours << " distinct colours\n";
+      std::cout << "assets: " << (window_summary.vanilla_assets ? "vanilla" : "none")
+                << " (" << window_summary.assets << ")\n";
+      std::cout << "atlas:  " << window_summary.atlas << "\n";
+      if (window_summary.world) {
+        if (window_summary.world_error.empty())
+          std::cout << "world:  " << window_summary.world_chunks << " chunks, "
+                    << window_summary.world_sections << " sections, "
+                    << window_summary.world_quads << " quads, "
+                    << window_summary.world_triangles << " triangles from "
+                    << window_summary.server << ", " << window_summary.world_pixels
+                    << " pixels, " << window_summary.world_ms << " ms to mesh, "
+                    << window_summary.render_ms << " ms to draw"
+                    << (window_summary.frames > 1
+                            ? (window_summary.frame_stable ? ", frames identical\n"
+                                                          : ", frames differ\n")
+                            : "\n");
+        else
+          std::cout << "world:  " << window_summary.world_error << "\n";
+        if (window_summary.stream_chunks_loaded > 0 ||
+            window_summary.stream_walk_blocks > 0)
+          std::cout << "stream: " << window_summary.stream_chunks_loaded
+                    << " chunks loaded, " << window_summary.stream_chunks_pruned
+                    << " pruned, " << window_summary.stream_centre_moves
+                    << " centre moves, " << window_summary.stream_positions_sent
+                    << " positions sent, " << window_summary.stream_peak_chunks
+                    << " held at most, " << window_summary.stream_columns_meshed
+                    << " columns meshed"
+                    << (window_summary.stream_walk_blocks > 0
+                            ? ", walked " +
+                                  std::to_string(window_summary.stream_walk_blocks) + " blocks"
+                            : std::string())
+                    << "\n";
+      }
+      if (window_summary.interact_picks > 0)
+        std::cout << "blocks: " << window_summary.interact_picks << " picks, "
+                  << window_summary.interact_breaks << " broken ("
+                  << window_summary.interact_broken << " at "
+                  << window_summary.interact_cell[0] << ","
+                  << window_summary.interact_cell[1] << ","
+                  << window_summary.interact_cell[2] << ", "
+                  << window_summary.interact_break_ms << " ms), "
+                  << window_summary.interact_places << " placed ("
+                  << window_summary.interact_placed << ", "
+                  << window_summary.interact_place_ms << " ms), "
+                  << window_summary.interact_updates << " updates, "
+                  << window_summary.interact_acks << " acks\n";
+      if (window_summary.entity_spawns > 0 || window_summary.entity_held > 0)
+        std::cout << "entities: " << window_summary.entity_spawns << " spawned, "
+                  << window_summary.entity_removals << " removed, "
+                  << window_summary.entity_held << " held, "
+                  << window_summary.entity_moves << " position syncs, "
+                  << window_summary.entity_data << " data packets; nearest "
+                  << window_summary.entity_nearest_id << " (type "
+                  << window_summary.entity_nearest_type << ") at "
+                  << window_summary.entity_nearest_distance << " blocks after "
+                  << window_summary.entity_wait_ms << " ms; "
+                  << window_summary.entity_billboards << " billboard(s), "
+                  << window_summary.entity_pixels << " pixels";
+      if (window_summary.entity_held_after_removal >= 0)
+        std::cout << "; removed " << window_summary.entity_removals << " after "
+                  << window_summary.entity_removed_wait_ms << " ms, "
+                  << window_summary.entity_held_after_removal << " held, second frame "
+                  << window_summary.entity_removed_billboards << " billboard(s), "
+                  << window_summary.entity_removed_pixels << " pixels";
+      std::cout << "\n";
+      if (!window_summary.screenshot.empty())
+        std::cout << "image: " << window_summary.screenshot << "\n";
+    } else {
+      std::cerr << "plusmc-client: " << window_summary.error << "\n";
+    }
+    return status;
   }
 
   mc::client::HeadlessSummary summary;

@@ -24,6 +24,7 @@
 #include "net/tcp_server.h"
 #include "protocol/framing.h"
 #include "protocol/packet_ids.h"
+#include "world/item.h"
 
 namespace mc::client {
 namespace {
@@ -50,10 +51,12 @@ constexpr int serverbound(State state, std::string_view name) {
 // Login.
 constexpr int kCbLoginDisconnect = client_packet(State::Login, "login_disconnect");
 constexpr int kCbLoginCompression = client_packet(State::Login, "login_compression");
+constexpr int kCbLoginPluginRequest = client_packet(State::Login, "custom_query");
 constexpr int kCbLoginSuccess = client_packet(State::Login, "login_finished");
 constexpr int kSbHandshake = serverbound(State::Handshake, "intention");
 constexpr int kSbLoginStart = serverbound(State::Login, "hello");
 constexpr int kSbLoginAcknowledged = serverbound(State::Login, "login_acknowledged");
+constexpr int kSbLoginPluginResponse = serverbound(State::Login, "custom_query_answer");
 
 // Configuration.
 constexpr int kCbConfigBrand = client_packet(State::Configuration, "custom_payload");
@@ -73,11 +76,29 @@ constexpr int kCbPlayBatchFinished = client_packet(State::Play, "chunk_batch_fin
 constexpr int kCbPlayBatchStart = client_packet(State::Play, "chunk_batch_start");
 constexpr int kCbPlayChunk = client_packet(State::Play, "level_chunk_with_light");
 constexpr int kCbPlayContainerContent = client_packet(State::Play, "container_set_content");
+constexpr int kCbPlayContainerSlot = client_packet(State::Play, "container_set_slot");
 constexpr int kCbPlayDisconnect = client_packet(State::Play, "disconnect");
 constexpr int kCbPlayKeepAlive = client_packet(State::Play, "keep_alive");
 constexpr int kCbPlayJoin = client_packet(State::Play, "login");
+constexpr int kCbPlayCenter = client_packet(State::Play, "set_chunk_cache_center");
+constexpr int kCbPlayRadius = client_packet(State::Play, "set_chunk_cache_radius");
+constexpr int kCbPlayForget = client_packet(State::Play, "forget_level_chunk");
 constexpr int kCbPlayPosition = client_packet(State::Play, "player_position");
 constexpr int kCbPlaySystemChat = client_packet(State::Play, "system_chat");
+constexpr int kCbPlayBlockUpdate = client_packet(State::Play, "block_update");
+constexpr int kCbPlayBlockAck = client_packet(State::Play, "block_changed_ack");
+// The tracked-entity relay's shapes (14C's entities slice): the pairing burst,
+// the per-tick position, the despawn, and the two packets whose bodies are not
+// decoded (`set_entity_data` is counted, `take_item_entity` names the item that
+// is gone).
+constexpr int kCbPlayEntitySync = client_packet(State::Play, "entity_position_sync");
+constexpr int kCbPlayRemoveEntities = client_packet(State::Play, "remove_entities");
+constexpr int kCbPlaySetEntityData = client_packet(State::Play, "set_entity_data");
+constexpr int kCbPlayTakeItemEntity = client_packet(State::Play, "take_item_entity");
+constexpr int kSbPlayAction = serverbound(State::Play, "player_action");
+constexpr int kSbPlayUseItemOn = serverbound(State::Play, "use_item_on");
+constexpr int kSbPlayCreativeSlot = serverbound(State::Play, "set_creative_mode_slot");
+constexpr int kSbPlayCarriedItem = serverbound(State::Play, "set_carried_item");
 constexpr int kSbPlayAcceptTeleportation = serverbound(State::Play, "accept_teleportation");
 constexpr int kSbPlayChat = serverbound(State::Play, "chat");
 constexpr int kSbPlayChunkBatch = serverbound(State::Play, "chunk_batch_received");
@@ -174,7 +195,6 @@ bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
   (void)limited_crafting;
   (void)dimension_type;
   (void)hashed_seed;
-  (void)gamemode;
   (void)previous_gamemode;
   (void)debug;
   (void)flat;
@@ -186,17 +206,26 @@ bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
   (void)dimension;
   summary->entity_id = static_cast<int32_t>(entity_id);
   summary->view_distance = static_cast<int>(view_distance);
+  summary->gamemode = static_cast<int>(gamemode);
   summary->joined = true;
   return true;
 }
 
 bool parse_position(const std::vector<uint8_t>& body, uint32_t* teleport_id,
-                    double* x, double* y, double* z, std::string* error) {
+                    double* x, double* y, double* z, float* yaw, float* pitch,
+                    std::string* error) {
   Reader reader(body);
   if (!reader.varint(teleport_id) || !reader.f64(x) || !reader.f64(y) || !reader.f64(z)) {
     *error = "Synchronize Player Position is truncated";
     return false;
   }
+  // yaw and pitch are the next two floats (the flags byte follows them). A body
+  // that stops after the position still counts as a spawn: the camera then looks
+  // south, which is the packet's own default.
+  if (reader.f32(yaw) && reader.f32(pitch))
+    return true;
+  *yaw = 0.0f;
+  *pitch = 0.0f;
   return true;
 }
 
@@ -365,6 +394,20 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
       if (reader.string(&reason))
         return fail("login rejected: " + reason);
       return fail("login rejected with a malformed disconnect packet");
+    } else if (packet.id == kCbLoginPluginRequest) {
+      // A stock client answers a channel it does not know with success=false.
+      // That is what lets it join an optional-pack server in vanilla fallback;
+      // a required pack is refused by the server after this answer.
+      Reader reader(packet.body);
+      uint32_t message_id = 0;
+      std::string channel;
+      if (!reader.varint(&message_id) || !reader.string(&channel))
+        return fail("login: plugin request is malformed");
+      if (!send_packet(io, threshold, kSbLoginPluginResponse, [&](Writer& reply) {
+            reply.varint(message_id);
+            reply.u8(0);
+          }))
+        return fail("write failed declining a login plugin request");
     } else {
       return fail("login: unexpected packet id " + std::to_string(packet.id));
     }
@@ -435,9 +478,12 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
     } else if (packet.id == kCbPlayPosition) {
       uint32_t teleport_id = 0;
       if (!parse_position(packet.body, &teleport_id, &position_x, &position_y, &position_z,
-                          &error))
+                          &out.yaw, &out.pitch, &error))
         return fail("play entry: " + error);
       position_seen = true;
+      out.spawn_x = position_x;
+      out.spawn_y = position_y;
+      out.spawn_z = position_z;
       if (!send_packet(io, threshold, kSbPlayAcceptTeleportation,
                        [teleport_id](Writer& reply) { reply.varint(teleport_id); })) {
         return fail("write failed accepting the spawn teleport");
@@ -450,6 +496,15 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
       if (out.chunks == 0) {
         out.first_chunk_x = static_cast<int32_t>(x);
         out.first_chunk_z = static_cast<int32_t>(z);
+      }
+      if (options.keep_world) {
+        // The section bytes are what the mesher needs; a body this client cannot
+        // decode is a protocol failure, not a bad frame to draw.
+        DecodedChunk chunk;
+        if (!decode_chunk_data(packet.body.data(), packet.body.size(), &chunk, &error))
+          return fail("play entry: chunk (" + std::to_string(static_cast<int32_t>(x)) + "," +
+                      std::to_string(static_cast<int32_t>(z)) + "): " + error);
+        out.world.push_back(std::move(chunk));
       }
       ++out.chunks;
     } else if (packet.id == kCbPlayBatchStart) {
@@ -546,6 +601,636 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
   out.elapsed_ms = elapsed_ms(started);
   *summary = std::move(out);
   return 0;
+}
+
+// ---------------------------------------------------------------------------
+// LiveSession (Phase 14B step 5)
+// ---------------------------------------------------------------------------
+
+LiveSession::LiveSession() = default;
+LiveSession::~LiveSession() = default;
+
+void LiveSession::close() {
+  if (connection_)
+    connection_->close();
+  connection_.reset();
+  alive_ = false;
+}
+
+bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
+                       Spawn* spawn, std::string* error) {
+  if (store == nullptr || spawn == nullptr || error == nullptr)
+    return false;
+  alive_ = false;
+  error_.clear();
+  *spawn = Spawn{};
+  spawn_ = Spawn{};
+  store->clear();
+
+  const auto fail = [&](std::string text) {
+    error_ = std::move(text);
+    if (error != nullptr)
+      *error = error_;
+    close();
+    return false;
+  };
+  if (options.name.empty() || options.name.size() > 16)
+    return fail("name must contain 1..16 UTF-8 bytes");
+  if (options.port == 0)
+    return fail("port must be non-zero");
+
+  std::string connect_error;
+  connection_ = connect_to_server(options, &connect_error);
+  if (!connection_)
+    return fail(std::move(connect_error));
+  Stream& io = *connection_;
+
+  // ---- Handshake + Login (the same flow run_headless uses) ----
+  if (!send_packet(io, -1, kSbHandshake, [&](Writer& packet) {
+        packet.varint(kProtocol);
+        packet.string(options.host);
+        packet.u16(options.port);
+        packet.varint(static_cast<uint32_t>(State::Login));
+      }))
+    return fail("write failed sending the handshake");
+  uint8_t offline_uuid[16]{};
+  if (!send_packet(io, -1, kSbLoginStart, [&](Writer& packet) {
+        packet.string(options.name);
+        packet.bytes(offline_uuid, sizeof(offline_uuid));
+      }))
+    return fail("write failed sending Login Start");
+
+  bool login_finished = false;
+  while (!login_finished) {
+    Packet packet;
+    if (!receive_packet(io, threshold_, &packet, &connect_error))
+      return fail("login: " + connect_error);
+    if (packet.id == kCbLoginCompression) {
+      Reader reader(packet.body);
+      uint32_t value = 0;
+      if (!reader.varint(&value))
+        return fail("login: Set Compression is malformed");
+      threshold_ = static_cast<int>(value);
+    } else if (packet.id == kCbLoginSuccess) {
+      login_finished = true;
+    } else if (packet.id == kCbLoginDisconnect) {
+      return fail("login rejected by the server");
+    } else if (packet.id == kCbLoginPluginRequest) {
+      Reader reader(packet.body);
+      uint32_t message_id = 0;
+      std::string channel;
+      if (!reader.varint(&message_id) || !reader.string(&channel))
+        return fail("login: plugin request is malformed");
+      if (!send_packet(io, threshold_, kSbLoginPluginResponse, [&](Writer& reply) {
+            reply.varint(message_id);
+            reply.u8(0);
+          }))
+        return fail("write failed declining a login plugin request");
+    } else {
+      return fail("login: unexpected packet id " + std::to_string(packet.id));
+    }
+  }
+  if (!send_packet(io, threshold_, kSbLoginAcknowledged, [](Writer&) {}))
+    return fail("write failed acknowledging Login Success");
+
+  // ---- Configuration ----
+  bool configuration_finished = false;
+  while (!configuration_finished) {
+    Packet packet;
+    if (!receive_packet(io, threshold_, &packet, &connect_error))
+      return fail("configuration: " + connect_error);
+    if (packet.id == kCbConfigBrand) {
+      Reader reader(packet.body);
+      std::string channel;
+      std::string value;
+      if (!reader.string(&channel) || !reader.string(&value))
+        return fail("configuration: brand packet is malformed");
+    } else if (packet.id == kCbConfigKnownPacks) {
+      std::vector<KnownPack> packs;
+      if (!parse_known_packs(packet.body, &packs, &connect_error))
+        return fail("configuration: " + connect_error);
+      const auto selected = packs.empty() ? std::optional<KnownPack>() : std::optional(packs.front());
+      if (!send_packet(io, threshold_, kSbConfigKnownPacks, [&](Writer& reply) {
+            reply.varint(selected ? 1u : 0u);
+            if (selected) {
+              reply.string(selected->name_space);
+              reply.string(selected->name);
+              reply.string(selected->version);
+            }
+          }))
+        return fail("write failed answering Known Packs");
+    } else if (packet.id == kCbConfigKeepAlive) {
+      if (!acknowledge_keepalive(io, threshold_, kSbConfigKeepAlive, packet, &connect_error))
+        return fail("configuration: " + connect_error);
+    } else if (packet.id == kCbConfigFinish) {
+      if (!send_packet(io, threshold_, kSbConfigFinish, [](Writer&) {}))
+        return fail("write failed acknowledging Finish Configuration");
+      configuration_finished = true;
+    } else if (packet.id == kCbConfigDisconnect) {
+      return fail("configuration rejected by the server");
+    }
+  }
+
+  // ---- Play entry: Join Game, position, the spawn batch ----
+  HeadlessSummary info;
+  bool position_seen = false;
+  bool batch_finished = false;
+  bool batch_started = false;
+  while (!batch_finished) {
+    Packet packet;
+    if (!receive_packet(io, threshold_, &packet, &connect_error))
+      return fail("play entry: " + connect_error);
+    if (packet.id == kCbPlayJoin) {
+      if (!parse_join(packet.body, &info, &connect_error))
+        return fail("play entry: " + connect_error);
+      spawn_.view_distance = info.view_distance > 0 ? info.view_distance : 8;
+      spawn_.gamemode = info.gamemode;
+      if (spawn_.radius < 0)
+        spawn_.radius = spawn_.view_distance;
+    } else if (packet.id == kCbPlayPosition) {
+      uint32_t teleport_id = 0;
+      if (!parse_position(packet.body, &teleport_id, &spawn_.x, &spawn_.y, &spawn_.z,
+                          &spawn_.yaw, &spawn_.pitch, &connect_error))
+        return fail("play entry: " + connect_error);
+      position_seen = true;
+      if (!send_packet(io, threshold_, kSbPlayAcceptTeleportation,
+                       [teleport_id](Writer& reply) { reply.varint(teleport_id); }))
+        return fail("write failed accepting the spawn teleport");
+    } else if (packet.id == kCbPlayChunk) {
+      Reader reader(packet.body);
+      uint32_t x = 0, z = 0;
+      if (!reader.u32(&x) || !reader.u32(&z))
+        return fail("play entry: chunk header is truncated");
+      DecodedChunk chunk;
+      if (!decode_chunk_data(packet.body.data(), packet.body.size(), &chunk, &connect_error))
+        return fail("play entry: chunk (" + std::to_string(static_cast<int32_t>(x)) + "," +
+                    std::to_string(static_cast<int32_t>(z)) + "): " + connect_error);
+      store->insert(std::move(chunk));
+      ++chunks_received_;
+    } else if (packet.id == kCbPlayCenter) {
+      Reader reader(packet.body);
+      uint32_t x = 0, z = 0;
+      if (!reader.varint(&x) || !reader.varint(&z))
+        return fail("play entry: Set Center Chunk is truncated");
+      centre_x_ = static_cast<int32_t>(x);
+      centre_z_ = static_cast<int32_t>(z);
+      have_centre_ = true;
+    } else if (packet.id == kCbPlayRadius) {
+      Reader reader(packet.body);
+      uint32_t value = 0;
+      if (!reader.varint(&value))
+        return fail("play entry: Set Chunk Cache Radius is truncated");
+      spawn_.radius = static_cast<int>(value);
+    } else if (packet.id == kCbPlayBatchStart) {
+      batch_started = true;
+    } else if (packet.id == kCbPlayBatchFinished) {
+      Reader reader(packet.body);
+      uint32_t count = 0;
+      if (!reader.varint(&count))
+        return fail("play entry: Chunk Batch Finished is truncated");
+      batch_finished = true;
+    } else if (packet.id == kCbPlayKeepAlive) {
+      if (!acknowledge_keepalive(io, threshold_, kSbPlayKeepAlive, packet, &connect_error))
+        return fail("play entry: " + connect_error);
+    } else if (packet.id == kCbPlayDisconnect) {
+      return fail("play entry: server disconnected the client");
+    }
+  }
+  if (!info.joined)
+    return fail("play entry: server did not send Join Game");
+  if (!position_seen)
+    return fail("play entry: server did not send the spawn position");
+  if (!batch_started)
+    return fail("play entry: server did not send Chunk Batch Start");
+  if (store->empty())
+    return fail("play entry: server sent no chunks");
+
+  // The batch ack and Player Loaded are what a real client sends once the
+  // loading screen can drop. The server accepts both, and streaming (the
+  // boundary crossings below) starts from the batch they acknowledge.
+  if (!send_packet(io, threshold_, kSbPlayChunkBatch,
+                   [](Writer& packet) { packet.f32(8.0f); }))
+    return fail("write failed acknowledging the chunk batch");
+  if (!send_packet(io, threshold_, kSbPlayPlayerLoaded, [](Writer&) {}))
+    return fail("write failed sending Player Loaded");
+
+  *spawn = spawn_;
+  alive_ = true;
+  return true;
+}
+
+const char* const kStreamClosed = "the server closed the stream";
+
+LiveSession::PollResult LiveSession::poll(ChunkStore* store,
+                                          std::vector<std::pair<int, int>>* dirty,
+                                          double budget_ms, int max_packets) {
+  PollResult result;
+  if (!alive_ || !connection_ || store == nullptr || dirty == nullptr)
+    return result;
+
+  // Deduplicate the dirty list against what an earlier frame left unmeshed, and
+  // sort it so two runs that saw the same packets remesh in the same order.
+  const auto mark = [&](int cx, int cz) { dirty->emplace_back(cx, cz); };
+  const auto mark_neighbours = [&](int cx, int cz) {
+    mark(cx - 1, cz);
+    mark(cx + 1, cz);
+    mark(cx, cz - 1);
+    mark(cx, cz + 1);
+  };
+
+  const auto started = std::chrono::steady_clock::now();
+  while (result.packets < max_packets) {
+    if (!connection_->wait_readable(0))
+      break;
+    Packet packet;
+    std::string read_error;
+    if (!receive_packet(*connection_, threshold_, &packet, &read_error)) {
+      error_ = "stream: " + (read_error.empty() ? kStreamClosed : read_error);
+      alive_ = false;
+      result.closed = true;
+      close();
+      break;
+    }
+    ++result.packets;
+
+    if (packet.id == kCbPlayChunk) {
+      Reader reader(packet.body);
+      uint32_t x = 0, z = 0;
+      if (!reader.u32(&x) || !reader.u32(&z)) {
+        error_ = "stream: chunk header is truncated";
+        alive_ = false;
+        break;
+      }
+      const int cx = static_cast<int32_t>(x);
+      const int cz = static_cast<int32_t>(z);
+      // A chunk outside the announced cache is one vanilla would drop on
+      // arrival; dropping it here is what bounds the held set to the square.
+      const int cache_radius = spawn_.radius < 0 ? 0 : spawn_.radius;
+      if (have_centre_ && (std::abs(cx - centre_x_) > cache_radius ||
+                           std::abs(cz - centre_z_) > cache_radius)) {
+        ++result.pruned;
+        continue;
+      }
+      DecodedChunk chunk;
+      if (!decode_chunk_data(packet.body.data(), packet.body.size(), &chunk, &read_error)) {
+        error_ = "stream: chunk (" + std::to_string(cx) + "," + std::to_string(cz) +
+                 "): " + read_error;
+        alive_ = false;
+        break;
+      }
+      // The column itself and every column whose border faces it can see: a
+      // neighbour that was culled against air has to be rebuilt now that there
+      // is a block, or the seam between them stays open.
+      const bool inserted = store->insert(std::move(chunk));
+      (void)inserted;
+      mark(cx, cz);
+      mark_neighbours(cx, cz);
+      ++result.chunks;
+      ++chunks_received_;
+    } else if (packet.id == kCbPlayCenter) {
+      Reader reader(packet.body);
+      uint32_t x = 0, z = 0;
+      if (!reader.varint(&x) || !reader.varint(&z)) {
+        error_ = "stream: Set Center Chunk is truncated";
+        alive_ = false;
+        break;
+      }
+      const int cx = static_cast<int32_t>(x);
+      const int cz = static_cast<int32_t>(z);
+      const bool moved = !have_centre_ || cx != centre_x_ || cz != centre_z_;
+      centre_x_ = cx;
+      centre_z_ = cz;
+      have_centre_ = true;
+      if (moved) {
+        ++result.centre_moves;
+        const auto dropped = store->prune(cx, cz, spawn_.radius);
+        result.pruned += static_cast<int>(dropped.size());
+        for (const auto& [dx, dz] : dropped)
+          mark_neighbours(dx, dz);
+      }
+    } else if (packet.id == kCbPlayRadius) {
+      Reader reader(packet.body);
+      uint32_t value = 0;
+      if (!reader.varint(&value)) {
+        error_ = "stream: Set Chunk Cache Radius is truncated";
+        alive_ = false;
+        break;
+      }
+      spawn_.radius = static_cast<int>(value);
+    } else if (packet.id == kCbPlayForget) {
+      // 26.x sends the chunk position as two integers (`ChunkPos`), not the
+      // packed block position an older forget packet used.
+      Reader reader(packet.body);
+      uint32_t x = 0, z = 0;
+      if (!reader.u32(&x) || !reader.u32(&z)) {
+        error_ = "stream: Forget Level Chunk is truncated";
+        alive_ = false;
+        break;
+      }
+      const int cx = static_cast<int32_t>(x);
+      const int cz = static_cast<int32_t>(z);
+      if (store->erase(cx, cz)) {
+        ++result.pruned;
+        mark_neighbours(cx, cz);
+      }
+    } else if (packet.id == kCbPlayBlockUpdate) {
+      // ClientboundBlockUpdatePacket: [position packed i64][block state VarInt].
+      // The position packs x into the top 26 bits, z into the next 26 and y into
+      // the low 12, each sign-extended on the way out.
+      Reader reader(packet.body);
+      int64_t packed = 0;
+      uint32_t state = 0;
+      if (!reader.i64(&packed) || !reader.varint(&state)) {
+        error_ = "stream: block update is truncated";
+        alive_ = false;
+        break;
+      }
+      const int bx = static_cast<int>(packed >> 38);
+      const int bz = static_cast<int>((packed << 26) >> 38);
+      const int by = static_cast<int>((packed << 52) >> 52);
+      // A cell in a column the client no longer holds is not an error: the
+      // server can broadcast an update for a chunk a centre move just dropped.
+      if (store->set_state(bx, by, bz, static_cast<int32_t>(state))) {
+        mark(bx >> 4, bz >> 4);
+        mark_neighbours(bx >> 4, bz >> 4);
+        ++result.block_updates;
+        ++block_updates_;
+      }
+    } else if (packet.id == kCbPlayBlockAck) {
+      // ClientboundBlockChangedAckPacket: [sequence VarInt]. The client's own
+      // prediction is not modelled yet, so the ack is counted and dropped; it is
+      // what a later slice will reconcile against.
+      Reader reader(packet.body);
+      uint32_t sequence = 0;
+      if (!reader.varint(&sequence)) {
+        error_ = "stream: block changed ack is truncated";
+        alive_ = false;
+        break;
+      }
+      ++result.acks;
+      ++acks_;
+    } else if (packet.id == kCbPlayKeepAlive) {
+      if (!acknowledge_keepalive(*connection_, threshold_, kSbPlayKeepAlive, packet,
+                                 &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+    } else if (packet.id == kCbPlayPosition) {
+      uint32_t teleport_id = 0;
+      Spawn teleport = spawn_;
+      if (!parse_position(packet.body, &teleport_id, &teleport.x, &teleport.y, &teleport.z,
+                          &teleport.yaw, &teleport.pitch, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      spawn_ = teleport;
+      result.teleported = true;
+      if (!send_packet(*connection_, threshold_, kSbPlayAcceptTeleportation,
+                       [teleport_id](Writer& reply) { reply.varint(teleport_id); })) {
+        error_ = "stream: write failed accepting a teleport";
+        alive_ = false;
+        break;
+      }
+    } else if (packet.id == kCbPlayBatchStart) {
+      // The batch's own count arrives with its end; nothing to do here.
+    } else if (packet.id == kCbPlayBatchFinished) {
+      Reader reader(packet.body);
+      uint32_t count = 0;
+      if (!reader.varint(&count)) {
+        error_ = "stream: Chunk Batch Finished is truncated";
+        alive_ = false;
+        break;
+      }
+      ++result.batches;
+      ++batches_finished_;
+      // Vanilla acknowledges every batch so the server can pace generation; ours
+      // ignores it, and a vanilla server would otherwise throttle us.
+      if (!send_packet(*connection_, threshold_, kSbPlayChunkBatch,
+                       [](Writer& reply) { reply.f32(8.0f); })) {
+        error_ = "stream: write failed acknowledging a chunk batch";
+        alive_ = false;
+        break;
+      }
+    } else if (packet.id == kCbPlayDisconnect) {
+      Reader reader(packet.body);
+      std::string reason;
+      if (reader.string(&reason) && !reason.empty())
+        error_ = "server disconnected the client: " + reason;
+      else
+        error_ = "server disconnected the client";
+      alive_ = false;
+      result.closed = true;
+      close();
+      break;
+    } else if (packet.id == kCbPlayAddEntity) {
+      // ClientboundAddEntityPacket, in this server's own layout (see
+      // entity_store.h): the pairing burst that starts a tracked relationship.
+      Entity entity;
+      if (!decode_add_entity(packet.body, &entity, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      // A re-pair of an id already held is not a second spawn: the burst is sent
+      // again after a visibility gap, and the store replaces the entry.
+      if (entities_.add(entity))
+        ++entity_spawns_;
+    } else if (packet.id == kCbPlayEntitySync) {
+      EntitySync sync;
+      if (!decode_entity_sync(packet.body, &sync, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      // An id this client never paired with can still be synced to it for a tick
+      // (the relay's own ordering); vanilla drops it the same way.
+      if (entities_.sync_position(sync))
+        ++entity_moves_;
+    } else if (packet.id == kCbPlayRemoveEntities) {
+      std::vector<int> ids;
+      if (!decode_remove_entities(packet.body, &ids, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      for (int id : ids) {
+        if (entities_.remove(id))
+          ++entity_removals_;
+      }
+    } else if (packet.id == kCbPlayTakeItemEntity) {
+      // Take Item Entity: [item entity id][collector id][amount]. Only the first
+      // matters here: the item entity is gone from the world, so the client's
+      // copy of it goes too. The count is not modelled.
+      Reader reader(packet.body);
+      uint32_t item = 0;
+      if (!reader.varint(&item)) {
+        error_ = "stream: Take Item Entity is truncated";
+        alive_ = false;
+        break;
+      }
+      if (entities_.remove(static_cast<int>(item)))
+        ++entity_removals_;
+    } else if (packet.id == kCbPlayContainerContent) {
+      // The whole player menu: 46 menu slots and the carried stack when the
+      // window is 0. Another window's content is decoded and dropped by the
+      // reader, which keeps the window id so a slot update for it is dropped
+      // too.
+      if (!read_container_content(packet.body, &inventory_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.inventory_packets;
+    } else if (packet.id == kCbPlayContainerSlot) {
+      if (!read_container_slot(packet.body, &inventory_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.inventory_packets;
+    } else if (packet.id == kCbPlaySetEntityData) {
+      // A framed packet whose body is metadata entries with type-dependent
+      // lengths: skipping it cannot misalign the stream, and nothing in this
+      // slice reads an entity's synched values. Counted so a test can see the
+      // pairing burst's other half arrive.
+      ++entity_data_;
+    } else {
+      // Join Game and chat packets are not this client's business yet (14C
+      // owns the chat half); they
+      // are counted so a test can see the session is being read, not skipped.
+      ++ignored_packets_;
+    }
+
+    if (budget_ms > 0) {
+      const double elapsed = std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - started)
+                                 .count();
+      if (elapsed >= budget_ms)
+        break;
+    }
+  }
+
+  if (dirty->size() > 1) {
+    std::sort(dirty->begin(), dirty->end());
+    dirty->erase(std::unique(dirty->begin(), dirty->end()), dirty->end());
+  }
+  return result;
+}
+
+bool LiveSession::readable() const {
+  return connection_ && connection_->wait_readable(0);
+}
+
+bool LiveSession::wait_readable(int timeout_ms) const {
+  return connection_ && connection_->wait_readable(timeout_ms);
+}
+
+bool LiveSession::send_position(double x, double y, double z, bool on_ground) {
+  if (!alive_ || !connection_)
+    return false;
+  if (!send_packet(*connection_, threshold_, kSbPlayMovePosition, [&](Writer& packet) {
+        packet.f64(x);
+        packet.f64(y);
+        packet.f64(z);
+        packet.u8(on_ground ? 1 : 0);
+      })) {
+    error_ = "stream: write failed sending movement";
+    alive_ = false;
+    return false;
+  }
+  ++positions_sent_;
+  return true;
+}
+
+namespace {
+
+// The wire's packed block position: 26 bits of x, 26 of z, 12 of y.
+int64_t pack_block_pos(int x, int y, int z) {
+  return ((static_cast<int64_t>(x) & 0x3FFFFFF) << 38) |
+         ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
+         (static_cast<int64_t>(y) & 0xFFF);
+}
+
+} // namespace
+
+bool LiveSession::dig(int action, int x, int y, int z, int face) {
+  if (!alive_ || !connection_)
+    return false;
+  const uint32_t sequence = static_cast<uint32_t>(next_sequence_++);
+  if (!send_packet(*connection_, threshold_, kSbPlayAction, [&](Writer& packet) {
+        packet.varint(static_cast<uint32_t>(action));
+        packet.i64(pack_block_pos(x, y, z));
+        packet.u8(static_cast<uint8_t>(face));
+        packet.varint(sequence);
+      })) {
+    error_ = "stream: write failed sending a dig";
+    alive_ = false;
+    return false;
+  }
+  return true;
+}
+
+bool LiveSession::place_block(int x, int y, int z, int face, const double cursor[3]) {
+  if (!alive_ || !connection_)
+    return false;
+  const uint32_t sequence = static_cast<uint32_t>(next_sequence_++);
+  if (!send_packet(*connection_, threshold_, kSbPlayUseItemOn, [&](Writer& packet) {
+        packet.varint(0); // hand: main hand
+        packet.i64(pack_block_pos(x, y, z));
+        packet.varint(static_cast<uint32_t>(face));
+        packet.f32(static_cast<float>(cursor[0]));
+        packet.f32(static_cast<float>(cursor[1]));
+        packet.f32(static_cast<float>(cursor[2]));
+        packet.u8(0); // inside block
+        packet.u8(0); // world border hit
+        packet.varint(sequence);
+      })) {
+    error_ = "stream: write failed sending a placement";
+    alive_ = false;
+    return false;
+  }
+  return true;
+}
+
+bool LiveSession::set_creative_slot(int hotbar_slot, int item_id, int count) {
+  if (!alive_ || !connection_)
+    return false;
+  if (hotbar_slot < 0 || hotbar_slot >= 9 || item_id < 0 || count <= 0)
+    return false;
+  mc::world::ItemStack stack;
+  stack.item = item_id;
+  stack.count = count;
+  // The player menu's hotbar slots are 36..44; the server maps them back to
+  // inventory slots 0..8 (world/inventory.h).
+  if (!send_packet(*connection_, threshold_, kSbPlayCreativeSlot, [&](Writer& packet) {
+        packet.u16(static_cast<uint16_t>(36 + hotbar_slot));
+        mc::world::write_item_stack(packet, stack);
+      })) {
+    error_ = "stream: write failed writing a creative slot";
+    alive_ = false;
+    return false;
+  }
+  return true;
+}
+
+bool LiveSession::set_held_slot(int hotbar_slot) {
+  if (!alive_ || !connection_)
+    return false;
+  if (hotbar_slot < 0 || hotbar_slot >= 9)
+    return false;
+  if (!send_packet(*connection_, threshold_, kSbPlayCarriedItem, [&](Writer& packet) {
+        packet.u16(static_cast<uint16_t>(hotbar_slot));
+      })) {
+    error_ = "stream: write failed selecting a hotbar slot";
+    alive_ = false;
+    return false;
+  }
+  // The selection is the client's own until the server answers a mutation; no
+  // packet carries the held slot back, so it is kept here.
+  inventory_.held_slot = hotbar_slot;
+  return true;
 }
 
 } // namespace mc::client

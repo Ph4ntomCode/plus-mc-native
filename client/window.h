@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Phase 14B: the native client's first frame (docs/NATIVE-CLIENT.md §7).
+//
+// The scene here is deliberately a placeholder — a sky gradient, a sun and a
+// ground of the game's own block textures from the prepared cache — because
+// 14B's real content is chunk meshing, which arrives on top of this frame loop. What this
+// file owns is the part that must be right first: a surface the renderer draws
+// into, one deterministic image from it, and (when a display exists) a window
+// that presents that surface.
+//
+// Rendering always goes through a software surface, so the same code produces
+// the same pixels with or without a window, and `ctest -R client-window` can
+// check the frame headless with SDL's dummy video driver.
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "menu.h"
+
+namespace mc::client {
+
+struct WindowOptions {
+  int width = 960;
+  int height = 540;
+  // Frames rendered before the window closes itself; 0 means "until the window
+  // is closed", which is what an interactive run wants.
+  int frames = 1;
+  // False draws the title screen (the client's first frame); true draws the
+  // placeholder in-world scene.
+  bool scene = false;
+  // Empty means "do not write an image". A PPM (P6) is written otherwise.
+  std::string screenshot;
+  // Draw the block atlas itself, one texel per pixel, instead of a screen. This
+  // is how the atlas's own pixels are checked against the cache's textures.
+  bool atlas_smoke = false;
+  // Which mip level `atlas_smoke` draws: 0 is the atlas itself, 1..4 its halved
+  // levels (128, 64, 32, 16 texels square).
+  int atlas_mip = 0;
+  // Minecraft game directory (or client jar) to prepare the title screen's
+  // textures from. Empty looks in the usual install locations. The jar is read
+  // only by preparation; the frame loop itself reads the cache.
+  std::string minecraft_dir;
+  // Asset cache root (`asset_cache.h`). Empty means the per-user default.
+  std::string cache_root;
+  // False renders offscreen only — no window, no display needed.
+  bool open_window = false;
+  // Which menu the window opens on. The title screen is the default; the list
+  // screens are reachable through it, and a smoke run can start on either.
+  MenuScreen menu_screen = MenuScreen::Title;
+  // The world view (Phase 14B steps 3–5): join a server, draw the spawn chunk
+  // batch, then keep the session open and stream the columns the server sends
+  // as the player walks. Input moves the camera locally with mouse look, WASD,
+  // sprint and jump, and the position is reported to the server at 20 Hz so it
+  // moves the chunk centre with the player. The mesh is rebuilt per column and
+  // the renderer reads it in place.
+  bool world = false;
+  // Streaming smoke run: walk forward this many blocks before the first frame,
+  // on a fixed 1/60 s step, polling and remeshing as the chunks arrive. 0 draws
+  // the spawn batch as it stands. `--world-stream` sets it.
+  double world_walk_blocks = 0;
+  // Block-interaction smoke run: look straight down, break the block under the
+  // player, wait for the server's block update, then place one back into the
+  // hole from the block below it. `--world-interact` sets it (with `screenshot`).
+  bool world_interact = false;
+  // Entity smoke run: wait for the server to pair this client with an entity,
+  // turn to it, wait for one position sync, then let the one frame the run draws
+  // show it as a billboard. `--world-entities` sets it (with `screenshot`).
+  bool world_entities = false;
+  // Inventory smoke run (14C): wait for the server's player-menu content and the
+  // slot update that answers the creative seed, then let the one frame draw the
+  // hotbar from that inventory. `--world-inventory` sets it (with `screenshot`).
+  bool world_inventory = false;
+  // Where the post-removal frame goes. When set, the run draws two frames: the
+  // first with the entity, then — after the server removes it — one without, so
+  // a test can see the billboard leave as well as arrive.
+  std::string entity_removed_screenshot;
+  // How long those waits are allowed to take: the summon and the kill come from
+  // another connection, so neither packet is on the wire when the run starts.
+  int entity_wait_ms = 15000;
+  std::string host = "127.0.0.1";
+  std::uint16_t port = 25565;
+  std::string name = "NativeClient";
+};
+
+struct WindowSummary {
+  bool ok = false;
+  std::string error;
+  std::string video_driver;
+  int width = 0;
+  int height = 0;
+  int frames = 0;
+  int distinct_colours = 0;
+  std::string screenshot;
+  bool had_window = false;
+  // True when the menu's own textures were loaded from the prepared cache.
+  bool vanilla_assets = false;
+  // Which cache they came from, or why they are unavailable.
+  std::string assets;
+  // The block atlas built from that cache: tiles placed, mip levels beyond the
+  // base, and either "256x256, 241 tiles, 4 mips" or why there is none.
+  int atlas_tiles = 0;
+  int atlas_mips = 0;
+  std::string atlas;
+  // The player's Panorama Scroll Speed setting, 0..1.
+  float panorama_speed = 1.0f;
+  // The world view: the server, the spawn batch's size, the mesh built from it
+  // and the frame the rasteriser drew.
+  bool world = false;
+  std::string server;
+  int world_chunks = 0;
+  int world_sections = 0;
+  int world_quads = 0;
+  // Quads the frame actually drew (the rest were behind the camera or clipped
+  // away). Each one fans into one to three triangles, so `world_triangles` is a
+  // multiple of this, never of the whole mesh's quad count.
+  int world_quads_drawn = 0;
+  int world_triangles = 0;
+  long long world_pixels = 0;
+  // x, y, z, yaw, pitch of the camera the frame was drawn from.
+  double camera[5] = {};
+  // The most common block names the cache had no texture for, if any.
+  std::vector<std::string> untextured;
+  // Mesh build and per-frame rasterisation time in milliseconds (the measured
+  // cost of the two halves of the world view).
+  double world_ms = 0;
+  double render_ms = 0;
+  // Streaming (14B step 5): what arrived, what was rebuilt and what was dropped
+  // while the session ran.
+  int stream_chunks_loaded = 0;
+  int stream_chunks_pruned = 0;
+  int stream_centre_moves = 0;
+  int stream_batches = 0;
+  int stream_columns_meshed = 0;
+  // The most columns held at once: the cache-radius square, never more.
+  int stream_peak_chunks = 0;
+  // Position packets sent at the 20 Hz cadence: what tells the server to move
+  // its chunk centre, so a stream that never starts shows up here first.
+  int stream_positions_sent = 0;
+  // Blocks the streaming smoke run actually walked (a wall can stop it early)
+  // and how long it waited for the server to finish the last batch.
+  double stream_walk_blocks = 0;
+  double stream_wait_ms = 0;
+  // The incremental mesh equals a from-scratch mesh of the same columns.
+  bool stream_mesh_matches_rebuild = false;
+  // Block interaction (14C): the picks the crosshair made, the dig and the
+  // placement, the server's block updates and sequence acks, and the round trip
+  // each took from packet to applied cell.
+  int interact_picks = 0;
+  int interact_breaks = 0;
+  int interact_places = 0;
+  int interact_updates = 0;
+  int interact_acks = 0;
+  double interact_break_ms = 0;
+  double interact_place_ms = 0;
+  int interact_cell[3] = {};
+  std::string interact_broken;
+  std::string interact_placed;
+  long long interact_quads_before = 0;
+  bool interact_mesh_matches_rebuild = false;
+  // Entities (14C): what the relay paired this client with, what the store held,
+  // how long the spawn took to arrive, and what the frame drew for it.
+  int entity_spawns = 0;
+  int entity_removals = 0;
+  int entity_moves = 0;
+  int entity_data = 0;
+  int entity_held = 0;
+  int entity_nearest_id = -1;
+  int entity_nearest_type = -1;
+  double entity_nearest_distance = 0;
+  double entity_wait_ms = 0;
+  int entity_billboards = 0;
+  long long entity_pixels = 0;
+  // The second frame of a removal run: the removal that emptied the store, what
+  // the store held after it, and what the frame then drew (nothing, if the
+  // billboard really left with the entity).
+  bool entity_removed_seen = false;
+  int entity_held_after_removal = -1;
+  double entity_removed_wait_ms = 0;
+  int entity_removed_billboards = 0;
+  long long entity_removed_pixels = 0;
+  // The billboard's 0xRRGGBB colour, so a test can count exactly the pixels the
+  // entity owns in the frame it wrote.
+  unsigned int entity_colour = 0;
+  // Hotbar slots a creative session seeded itself with (see window.cpp: a
+  // creative client owns its inventory, and an empty hand cannot place).
+  int hotbar_seeded = 0;
+  // The player menu the server described (14C's inventory slice): the slots the
+  // content packet carried, the packets applied, the hotbar's stacks, what the
+  // HUD drew and the item the held slot shows.
+  int inventory_slots = 0;
+  int inventory_updates = 0;
+  int hotbar_items = 0;
+  int hotbar_icons = 0;
+  int hotbar_slots_drawn = 0;
+  long long hotbar_pixels = 0;
+  std::string held_item;
+  int held_count = 0;
+  double inventory_wait_ms = 0;
+  // True when every world frame after the first was byte-identical to it: the
+  // renderer reads no clock, so a static batch draws the same pixels.
+  bool frame_stable = false;
+  std::string world_error;
+};
+
+// Renders the placeholder frame. Returns 0 on success; `summary` is filled on
+// both success and failure so the CLI can report what happened.
+int run_window(const WindowOptions& options, WindowSummary* summary);
+
+} // namespace mc::client

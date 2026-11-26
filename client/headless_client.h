@@ -1,7 +1,19 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include "chunk_data.h"
+#include "chunk_store.h"
+#include "entity_store.h"
+#include "inventory.h"
+
+namespace mc::net {
+class Connection;
+}
 
 namespace mc::client {
 
@@ -13,7 +25,13 @@ struct HeadlessOptions {
   uint16_t port = 25565;
   std::string name = "NativeClient";
   std::string chat = "hello from plusmc-client";
+  // The launcher's per-server profile. 14A has no pack loader yet, so the
+  // headless client accepts the path and leaves activation to the launcher.
+  std::string profile;
   int timeout_ms = 30000;
+  // Keep the spawn batch's decoded chunks instead of only counting them; the
+  // window's world view (Phase 14B step 3) meshes this snapshot.
+  bool keep_world = false;
 };
 
 struct HeadlessSummary {
@@ -28,6 +46,9 @@ struct HeadlessSummary {
   bool joined = false;
   int32_t entity_id = -1;
   int view_distance = -1;
+  // The join's game mode (0 survival, 1 creative), kept for the block
+  // interaction the window's clicks send.
+  int gamemode = 0;
   int chunks = 0;
   int batch_count = -1;
   int first_chunk_x = 0;
@@ -37,6 +58,12 @@ struct HeadlessSummary {
   int system_chats = 0;
   bool chat_echo = false;
   int64_t elapsed_ms = 0;
+  // The synchronise-position packet's view: where the player spawns and where
+  // they look. The world view builds its camera from these.
+  double spawn_x = 0, spawn_y = 0, spawn_z = 0;
+  float yaw = 0, pitch = 0;
+  // The spawn batch when `HeadlessOptions::keep_world` asked for it.
+  std::vector<DecodedChunk> world;
 };
 
 // Runs one headless session. Returns 0 only after login, configuration, the
@@ -44,5 +71,148 @@ struct HeadlessSummary {
 // server's echo of that chat. The summary is filled on both success and
 // failure so the CLI can print a useful error.
 int run_headless(const HeadlessOptions& options, HeadlessSummary* summary);
+
+// A live play session (Phase 14B step 5, the streaming world). `run_headless`
+// is a probe that stops at the spawn batch; this keeps the connection so the
+// frame loop can poll it while the player walks. It shares the wire helpers in
+// headless_client.cpp — one decoder, one set of packet ids — and adds the play
+// state a streaming client needs:
+//
+//   * chunk data is inserted into the caller's `ChunkStore`, and the column plus
+//     its four neighbours are reported dirty (their border faces change);
+//   * Set Chunk Cache Center moves the centre and **prunes** the columns the
+//     server dropped — it never sends a forget packet for them;
+//   * keep-alives are acknowledged, teleports are accepted, and a disconnect is
+//     reported instead of silently ending the world.
+//
+// The movement packets are the client's own position: `send_position` is what
+// tells the server to stream a new square. Physics stays local (14B-6); server
+// authority and reconciliation are 14C.
+class LiveSession {
+public:
+  struct Spawn {
+    double x = 0, y = 0, z = 0;
+    float yaw = 0, pitch = 0;
+    int view_distance = -1;
+    // The game mode the server put this player in (0 survival, 1 creative):
+    // creative breaks a block on START_DESTROY_BLOCK and owns its own inventory
+    // slots, so the client needs it.
+    int gamemode = 0;
+    // The cache radius the server announced. Chunks outside centre + radius are
+    // not held; a column that arrives outside it is dropped on the next centre
+    // move, as a vanilla client's cache does.
+    int radius = -1;
+  };
+
+  struct PollResult {
+    int packets = 0;
+    int chunks = 0;      // chunk-data packets applied
+    int pruned = 0;      // columns dropped (cache-centre move or force-unload)
+    int centre_moves = 0; // centre packets that actually moved the centre
+    int batches = 0;     // chunk batches finished
+    int block_updates = 0; // block updates that changed a held cell
+    int acks = 0;        // block-interaction sequence acks
+    int inventory_packets = 0; // container content / slot packets applied
+    bool teleported = false;
+    bool closed = false; // the server disconnected or the socket ended
+  };
+
+  LiveSession();
+  ~LiveSession();
+  LiveSession(const LiveSession&) = delete;
+  LiveSession& operator=(const LiveSession&) = delete;
+
+  // Connects, logs in, configures and reads the spawn batch into `store`, then
+  // acknowledges the batch and sends Player Loaded. On failure returns false
+  // with `error` and leaves no connection open.
+  bool open(const HeadlessOptions& options, ChunkStore* store, Spawn* spawn,
+            std::string* error);
+
+  // Reads packets for at most `budget_ms` (and `max_packets`), applying them to
+  // `store` and appending changed columns to `dirty`. A budget of 0 drains what
+  // is already queued without waiting for more.
+  PollResult poll(ChunkStore* store, std::vector<std::pair<int, int>>* dirty,
+                  double budget_ms, int max_packets);
+
+  // True when a packet is waiting right now (no wait).
+  bool readable() const;
+
+  // Waits up to `timeout_ms` for a packet. `poll` never blocks (a frame loop
+  // cannot afford it), so a caller that is *waiting* for the stream rather than
+  // drawing it — the streaming smoke run's settle pass — waits here instead of
+  // asking an idle socket thousands of times a second.
+  bool wait_readable(int timeout_ms) const;
+
+  bool send_position(double x, double y, double z, bool on_ground);
+
+  // The wire's ServerboundPlayerAction ordinals this client sends: the dig
+  // starts, and a survival release finishes it (creative breaks on the start).
+  static constexpr int kDigStart = 0;
+  static constexpr int kDigStop = 2;
+
+  // Block interaction (14C). Every call takes the next sequence number; the
+  // server acknowledges each one with Block Changed Ack, which `poll` counts.
+  bool dig(int action, int x, int y, int z, int face);
+  // `cursor` is the hit point inside the block, 0..1 per axis, from BlockPick.
+  bool place_block(int x, int y, int z, int face, const double cursor[3]);
+  // A creative client owns its inventory slots: this writes one hotbar slot
+  // (menu slot 36 + `hotbar_slot`) with a stack of `item_id`. The server ignores
+  // it outside creative mode, which is vanilla's own gate.
+  bool set_creative_slot(int hotbar_slot, int item_id, int count);
+  bool set_held_slot(int hotbar_slot);
+
+  bool alive() const { return alive_; }
+  const std::string& error() const { return error_; }
+  int view_distance() const { return spawn_.view_distance; }
+  int radius() const { return spawn_.radius; }
+  int chunks_received() const { return chunks_received_; }
+  int batches_finished() const { return batches_finished_; }
+  int positions_sent() const { return positions_sent_; }
+  int block_updates() const { return block_updates_; }
+  int acks() const { return acks_; }
+  // The entities this client is currently paired with, as the relay reported
+  // them. The store is keyed by id and ordered by it; nothing here is predicted.
+  const EntityStore& entities() const { return entities_; }
+  int entity_spawns() const { return entity_spawns_; }
+  int entity_removals() const { return entity_removals_; }
+  int entity_moves() const { return entity_moves_; }
+  int entity_data() const { return entity_data_; }
+  // The player menu as the server described it (container_set_content and
+  // container_set_slot): slots 36..44 are the hotbar the HUD draws.
+  const PlayerInventory& inventory() const { return inventory_; }
+  int packets_sent_blocks() const { return next_sequence_ - 1; }
+  int ignored_packets() const { return ignored_packets_; }
+  const Spawn& spawn() const { return spawn_; }
+  // The centre the server last set (the player's chunk, as the server sees it).
+  bool have_centre() const { return have_centre_; }
+  int centre_x() const { return centre_x_; }
+  int centre_z() const { return centre_z_; }
+  void close();
+
+private:
+  std::unique_ptr<mc::net::Connection> connection_;
+  int threshold_ = -1;
+  bool alive_ = false;
+  std::string error_;
+  Spawn spawn_;
+  int centre_x_ = 0;
+  int centre_z_ = 0;
+  bool have_centre_ = false;
+  int chunks_received_ = 0;
+  int batches_finished_ = 0;
+  int positions_sent_ = 0;
+  int block_updates_ = 0;
+  int acks_ = 0;
+  // Starts at 1 so the first interaction is never sequence 0 (a server may read
+  // 0 as "no sequence"); every block packet takes the next value.
+  int next_sequence_ = 1;
+  int ignored_packets_ = 0;
+  EntityStore entities_;
+  PlayerInventory inventory_;
+  int entity_spawns_ = 0;
+  int entity_removals_ = 0;
+  int entity_moves_ = 0;
+  int entity_data_ = 0;
+};
 
 } // namespace mc::client
