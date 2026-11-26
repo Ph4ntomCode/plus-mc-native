@@ -46,12 +46,14 @@
 #include "core/metrics.h"
 #include "core/page_alloc.h"
 #include "bridge/plugin_loader.h"
+#include "content/content_pack.h"
 #include "core/slab_pool.h"
 #include "modapi/mod_package.h"
 #include "net/tcp_server.h"
 #include "pluginapi/plugin_host.h"
 #include "server/backup.h"
 #include "server/client_config.h"
+#include "server/mods_advert.h"
 #include "server/proxy.h"
 #include "server/session.h"
 #include "server/wasm_plugins.h"
@@ -147,6 +149,9 @@ struct Config {
   // embedded JVM yet, so boot plans the load order and reports every refusal
   // instead of enabling anything.
   fs::path bridge_plugins_dir;
+  // Phase 12: a verified session content pack, served to clients over the
+  // plusmc:content/v1 plugin channel. Empty keeps the channel's kill switch on.
+  fs::path content_dir;
   // --mods: a directory of signed `.pmcmod` packages. Unlike --plugins, the
   // packages are verified, extracted into a cache and then handed to the same
   // native plugin host. Empty = none. `--mod-key` is repeatable; unsigned
@@ -155,6 +160,11 @@ struct Config {
   std::vector<fs::path> mod_keys;
   fs::path mods_cache;
   bool allow_unsigned_mods = false;
+  // Phase 13B, server half: advertise the verified packages on
+  // `plusmc:mods/v1` at login, with the URL a launcher downloads them from.
+  // Empty keeps the probe off (a server with nothing to publish sends none).
+  std::string mods_url;
+  bool mods_required = false;
   // --validate-config: dry-run the effective configuration, report it, and exit
   // without starting the server (docs/PHASE5.md §6 item 8's other half).
   bool validate_config_only = false;
@@ -219,6 +229,9 @@ void print_usage() {
               "  --test-t0-visibility\n"
               "                       Log and exercise translated/canonical player\n"
               "                       pairing across tracking range for smoke tests\n"
+              "  --content <dir>     Serve a verified content pack (content.json plus\n"
+              "                       assets/<sha256>) on the plusmc:content/v1\n"
+              "                       plugin channel; no executable payload is sent\n"
               "  --config-dir <dir>  Directory holding server.properties / eula.txt /\n"
               "                       whitelist.json / ops.json (default: cwd). CLI flags\n"
               "                       override server.properties values\n"
@@ -276,6 +289,12 @@ void print_usage() {
               "                       <config-dir>/mod-cache)\n"
               "  --allow-unsigned-mods\n"
               "                       Permit unsigned .pmcmod packages (development only)\n"
+              "  --mods-url <url>    Advertise the verified packages at login on\n"
+              "                       plusmc:mods/v1 with this absolute http(s)\n"
+              "                       download URL, for the +MC launcher (13B); see\n"
+              "                       docs/MOD_DISTRIBUTION.md\n"
+              "  --mods-required     A client without a +MC launcher is disconnected\n"
+              "                       instead of joining in vanilla fallback\n"
               "  --debug             Verbose protocol logging\n"
               "  -h, --help           Show this help\n");
 }
@@ -546,12 +565,18 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.wasm_plugins_dir = next("--wasm-plugins");
     } else if (a == "--bridge-plugins") {
       cfg.bridge_plugins_dir = next("--bridge-plugins");
+    } else if (a == "--content") {
+      cfg.content_dir = next("--content");
     } else if (a == "--mods") {
       cfg.mods_dir = next("--mods");
     } else if (a == "--mod-key") {
       cfg.mod_keys.emplace_back(next("--mod-key"));
     } else if (a == "--mods-cache") {
       cfg.mods_cache = next("--mods-cache");
+    } else if (a == "--mods-url") {
+      cfg.mods_url = next("--mods-url");
+    } else if (a == "--mods-required") {
+      cfg.mods_required = true;
     } else if (a == "--allow-unsigned-mods") {
       cfg.allow_unsigned_mods = true;
     } else if (a == "--validate-config") {
@@ -636,7 +661,8 @@ mc::modapi::VerifyOptions mod_verify_options(const Config& cfg) {
 // Verify each package, then extract it under a content-addressed cache. A bad
 // package is logged and skipped; only a bad --mods path or cache directory is
 // fatal. The marker keeps a later boot from trusting a half-written cache.
-bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* fatal) {
+bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* fatal,
+                  std::vector<mc::server::mods::Pack>* advert_packs) {
   if (cfg.mods_dir.empty())
     return true;
   std::error_code ec;
@@ -696,6 +722,20 @@ bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* 
         logging::warn("mods: cannot write cache marker ", marker.string());
     }
     roots->push_back(destination);
+    if (advert_packs != nullptr) {
+      mc::server::mods::Pack pack;
+      pack.id = report.id;
+      pack.version = report.version;
+      pack.archive_sha256 = report.archive_sha256;
+      pack.host = report.host;
+      pack.engine = report.engine;
+      pack.api = report.api;
+      pack.signature = report.signature;
+      std::error_code size_ec;
+      const auto bytes = fs::file_size(package, size_ec);
+      pack.archive_bytes = size_ec ? 0 : static_cast<std::uint64_t>(bytes);
+      advert_packs->push_back(std::move(pack));
+    }
     logging::info("mods: verified ", report.id, " ", report.version, " (", report.signature,
                   ") from ", package.filename().string());
   }
@@ -891,6 +931,8 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   // to be absent (most servers have no JVM plugins); an explicit one is not.
   if (!cfg.bridge_plugins_dir.empty() && !fs::is_directory(cfg.bridge_plugins_dir, ec))
     err("--bridge-plugins " + cfg.bridge_plugins_dir.string() + " is not a directory");
+  if (!cfg.content_dir.empty() && !fs::is_directory(cfg.content_dir, ec))
+    err("--content " + cfg.content_dir.string() + " is not a directory");
 
   // --mods has the same typo rule. A package that fails verification is a
   // package-level failure, not a startup failure: the server still starts
@@ -915,6 +957,16 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
     if (!fs::is_regular_file(key, ec))
       err("--mod-key " + key.string() + " is not a file");
   }
+  // The advertisement is a promise: a URL with nothing verified behind it, or a
+  // required pack nothing can install, is a config error at boot rather than a
+  // surprise at the first join.
+  if (!cfg.mods_url.empty() && cfg.mods_dir.empty())
+    err("--mods-url needs --mods: there is nothing to advertise");
+  if (!cfg.mods_url.empty() && !mc::server::mods::is_publishable_url(cfg.mods_url))
+    err("--mods-url '" + cfg.mods_url +
+        "' is not an absolute http(s) URL (no userinfo, no space, quote or backslash)");
+  if (cfg.mods_required && cfg.mods_url.empty())
+    err("--mods-required needs --mods-url: a required pack has to be downloadable");
   if (!cfg.mods_cache.empty() && fs::is_regular_file(cfg.mods_cache, ec))
     err("--mods-cache " + cfg.mods_cache.string() + " is a file");
 
@@ -1641,6 +1693,27 @@ int main(int argc, char** argv) {
 
   mc::net::TcpServer server;
   mc::net::TcpServer::Options opts;
+  // Phase 12 (docs/PHASE12.md) — the session content pack. It is loaded here,
+  // before `settings` is captured by the connection handler, because that copy
+  // is what every session reads its content pointer from. Loading verifies every
+  // asset's size and SHA-256 before the listener opens, so the channel can only
+  // ever serve bytes the manifest vouches for; an explicit `--content` that does
+  // not verify refuses to boot rather than serving a partial pack.
+  std::unique_ptr<mc::content::ContentPack> content_pack;
+  if (!cfg.content_dir.empty()) {
+    content_pack = std::make_unique<mc::content::ContentPack>();
+    mc::content::ContentPackReport content_report;
+    if (!content_pack->load(cfg.content_dir, &content_report)) {
+      logging::error("content: refusing ", cfg.content_dir.string(), ": ",
+                     content_report.reason);
+      return 1;
+    }
+    logging::info("content: ", content_report.name, " v", content_report.version, ": ",
+                  content_report.asset_count, " asset(s), ",
+                  content_report.total_bytes / 1024, " KiB, every sha256 verified");
+    settings.content = content_pack.get();
+  }
+
   opts.host = cfg.host;
   opts.port = cfg.port;
   // The socket's receive timeout is the "peer is gone" backstop, and the
@@ -1655,7 +1728,12 @@ int main(int argc, char** argv) {
   logging::info("socket read timeout: ", opts.receive_timeout_ms / 1000, "s (keep-alive ",
                 settings.keep_alive_ms / 1000, "s + ", settings.keep_alive_timeout_ms / 1000,
                 "s reply window)");
-  opts.handler = [settings](mc::net::Connection& conn) {
+  // Captured by reference on purpose: `settings` outlives the server (both live
+  // in `main`, and every write to it happens before `server.start`), and a
+  // session must read the boot path's own object. A by-value copy is what made
+  // the Phase 12 content pack invisible to sessions that were captured before
+  // it loaded, and the 13B mod advertisement would hit the same trap.
+  opts.handler = [&settings](mc::net::Connection& conn) {
     mc::server::serve_connection(conn, settings);
   };
 
@@ -1892,10 +1970,66 @@ int main(int argc, char** argv) {
   // here too; PMC_EVENT_SERVER_START waits until the listener is up.
   std::vector<fs::path> packaged_mods;
   std::string mods_error;
-  if (!prepare_mods(cfg, &packaged_mods, &mods_error)) {
+  std::vector<mc::server::mods::Pack> advert_packs;
+  if (!prepare_mods(cfg, &packaged_mods, &mods_error,
+                    cfg.mods_url.empty() ? nullptr : &advert_packs)) {
     logging::error(mods_error);
     return 1;
   }
+  // Phase 13B, server half (docs/MOD_DISTRIBUTION.md) — the join-time pack
+  // advertisement. Built from what `prepare_mods` actually verified, so the
+  // host, engine and API in the manifest describe this machine rather than the
+  // author's hope, and the launcher's download is checked against the archive
+  // hash the server is really running.
+  if (cfg.mods_required && cfg.mods_url.empty()) {
+    logging::error("mods: --mods-required needs --mods-url: a required pack has to be "
+                   "downloadable");
+    return 1;
+  }
+  if (!cfg.mods_url.empty() && !mc::server::mods::is_publishable_url(cfg.mods_url)) {
+    logging::error("mods: --mods-url '", cfg.mods_url,
+                   "' is not an absolute http(s) URL (no userinfo, no space, quote or "
+                   "backslash)");
+    return 1;
+  }
+  if (!cfg.mods_url.empty() && advert_packs.size() > 1) {
+    // One --mods-url names one archive, and the manifest has one URL field: a
+    // launcher that downloaded it would install exactly one of these packs.
+    // Refuse instead of advertising a set the URL cannot fulfil.
+    logging::error("mods: --mods-url publishes one archive, but ", advert_packs.size(),
+                   " packages verified; keep one package per advertised directory");
+    return 1;
+  }
+  if (!cfg.mods_url.empty() && !advert_packs.empty()) {
+    mc::server::mods::Advert advert;
+    advert.url = cfg.mods_url;
+    advert.required = cfg.mods_required;
+    advert.packs = advert_packs;
+    settings.mods_manifest = mc::server::mods::manifest_json(advert);
+    if (settings.mods_manifest.size() > mc::server::mods::kMaxManifestBytes) {
+      logging::error("mods: the advertisement for ", advert.packs.size(),
+                     " package(s) is ", settings.mods_manifest.size(),
+                     " bytes, over the ", mc::server::mods::kMaxManifestBytes,
+                     "-byte login probe limit");
+      return 1;
+    }
+    for (const auto& pack : advert.packs)
+      settings.mods_hashes.push_back(pack.archive_sha256);
+    settings.mods_required = advert.required;
+    const std::string mods_channel = mc::server::mods::kChannel;
+    if (std::find(settings.login_plugin_channels.begin(), settings.login_plugin_channels.end(),
+                  mods_channel) == settings.login_plugin_channels.end())
+      settings.login_plugin_channels.push_back(mods_channel);
+    logging::info("mods: advertising ", advert.packs.size(), " pack(s) on ", mods_channel, " (",
+                  settings.mods_manifest.size(), " bytes, ",
+                  advert.required ? "required" : "optional", ") from ", advert.url);
+  } else if (!cfg.mods_url.empty()) {
+    logging::warn("mods: --mods-url is set but no package verified, so nothing is advertised");
+  } else if (cfg.mods_required) {
+    logging::error("mods: --mods-required needs --mods-url: a required pack has to be downloadable");
+    return 1;
+  }
+
   if (!cfg.plugins_dir.empty()) {
     std::string plugin_error;
     if (!mc::plugins::host().load_directory(cfg.plugins_dir.string(), &plugin_error)) {
