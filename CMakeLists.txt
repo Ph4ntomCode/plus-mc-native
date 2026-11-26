@@ -58,10 +58,55 @@ add_subdirectory(src)
 # server session code is instantiated.
 #   ./build/plusmc-client --host 127.0.0.1 --port 25565 --json
 # ---------------------------------------------------------------------------
+# Phase 14B: the vendored window/input/audio layer for the native client. The
+# source tree is third_party/SDL3 (release-3.4.20, tests/examples/docs removed);
+# `-DPLUSMC_CLIENT_WINDOW=OFF` still builds a headless client.
+option(PLUSMC_CLIENT_WINDOW "Build the native client window on the vendored SDL3" ON)
+set(PLUSMC_SDL3_AVAILABLE OFF)
+if(PLUSMC_CLIENT_WINDOW AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL3/CMakeLists.txt)
+  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+  set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+  set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+  set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/SDL3 EXCLUDE_FROM_ALL)
+  set(PLUSMC_SDL3_AVAILABLE ON)
+  message(STATUS "plusmc-client: window support from third_party/SDL3")
+else()
+  message(STATUS "plusmc-client: headless only (no vendored SDL3)")
+endif()
+
 add_executable(plusmc-client
+  client/asset_cache.cpp
+  client/assets.cpp
+  client/atlas.cpp
+  client/chunk_data.cpp
+  client/chunk_mesh.cpp
+  client/chunk_store.cpp
+  client/entity_store.cpp
+  client/hotbar.cpp
+  client/inventory.cpp
   client/main.cpp
-  client/headless_client.cpp)
-target_link_libraries(plusmc-client PRIVATE plusmc-core)
+  client/headless_client.cpp
+  client/raster.cpp
+  client/menu.cpp
+  client/picking.cpp
+  client/pixel_font.cpp
+  client/player.cpp
+  client/png.cpp
+  client/sha1.cpp
+  client/window.cpp)
+target_link_libraries(plusmc-client PRIVATE plusmc-core ZLIB::ZLIB)
+# The vanilla asset loader parses the game's asset index with the same small
+# JSON reader the vanilla-data tool uses.
+target_include_directories(plusmc-client PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+if(PLUSMC_SDL3_AVAILABLE)
+  target_link_libraries(plusmc-client PRIVATE SDL3::SDL3)
+  target_compile_definitions(plusmc-client PRIVATE PLUSMC_HAVE_SDL3=1)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-client PRIVATE -Wall -Wextra)
 endif()
@@ -100,6 +145,73 @@ endif()
 
 # The server uses the same verifier/extractor for `--mods`.
 target_link_libraries(plusmc PRIVATE plusmc-modapi plusmc-wasm-core)
+
+# Phase 13B: the launcher core — probe `plusmc:mods/v1`, download the advertised
+# archive, verify it with the same preflight the server uses, and install it into
+# a per-`host:port` profile (docs/MOD_DISTRIBUTION.md §5).
+add_executable(plusmc-launch tools/plusmc_launch.cpp)
+target_link_libraries(plusmc-launch PRIVATE plusmc-core plusmc-modapi)
+target_include_directories(plusmc-launch PRIVATE tools/vanilla-data/src)
+if(CURL_FOUND)
+  target_link_libraries(plusmc-launch PRIVATE CURL::libcurl)
+  target_compile_definitions(plusmc-launch PRIVATE HAVE_LIBCURL=1)
+  message(STATUS "plusmc-launch: using libcurl for pack downloads")
+else()
+  message(STATUS "plusmc-launch: libcurl not found — pack downloads will report unavailable")
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-launch PRIVATE -Wall -Wextra)
+endif()
+
+# The native launcher shell. `plusmc-launch` remains the headless engine;
+# `plusmc-launcher` is the window that reads the same preferences and will
+# eventually call that engine. The settings model is deliberately separate from
+# SDL so it can be tested on a machine without a display.
+add_library(plusmc-launcher-settings STATIC
+  launcher/settings.cpp
+  launcher/servers.cpp)
+target_include_directories(plusmc-launcher-settings PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/launcher)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-launcher-settings PRIVATE -Wall -Wextra)
+endif()
+
+if(PLUSMC_SDL3_AVAILABLE)
+  add_executable(plusmc-launcher
+    launcher/main.cpp
+    launcher/app.cpp
+    launcher/text.cpp
+    client/pixel_font.cpp)
+  target_link_libraries(plusmc-launcher PRIVATE plusmc-launcher-settings SDL3::SDL3)
+  target_include_directories(plusmc-launcher PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/launcher
+    ${CMAKE_CURRENT_SOURCE_DIR}/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+  target_compile_definitions(plusmc-launcher PRIVATE
+    PLUSMC_HAVE_SDL3=1
+    PLUSMC_VERSION_STRING="${PROJECT_VERSION}")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-launcher PRIVATE -Wall -Wextra)
+  endif()
+
+  # Prefer the platform's proportional UI face over the 5x7 client face. This is
+  # optional: a machine without FreeType still gets a working Settings screen,
+  # just with the bitmap fallback. The design's Avenir Next is a system face on
+  # macOS, so the launcher never ships a potentially unlicensed font file.
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(PLUSMC_FREETYPE QUIET IMPORTED_TARGET freetype2)
+  endif()
+  if(PLUSMC_FREETYPE_FOUND)
+    target_link_libraries(plusmc-launcher PRIVATE PkgConfig::PLUSMC_FREETYPE)
+    target_compile_definitions(plusmc-launcher PRIVATE PLUSMC_LAUNCHER_FREETYPE=1)
+    message(STATUS "plusmc-launcher: using the platform UI face via FreeType")
+  else()
+    message(STATUS "plusmc-launcher: FreeType not found — using the bitmap font fallback")
+  endif()
+else()
+  message(STATUS "plusmc-launcher: SDL3 not available — native Settings shell skipped")
+endif()
 
 # ---------------------------------------------------------------------------
 # +MC Converter analyzer (Phase 7, slice 1). A static, decompile-free scan of a
@@ -600,6 +712,18 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME trim
     COMMAND plusmc-trim-test)
+
+  # Phase 9: the reverse item-stack projection a translated client's creative
+  # slot write is read through — an opaque component keeps its bytes, count 0
+  # clears, and an item the canonical registry cannot name refuses the write.
+  add_executable(plusmc-item-stack-read-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_stack_read_test.cpp)
+  target_link_libraries(plusmc-item-stack-read-test PRIVATE plusmc-core)
+  if(NOT MSVC)
+    target_compile_options(plusmc-item-stack-read-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME item-stack-read
+    COMMAND plusmc-item-stack-read-test)
 
   # Milestone D2: the recipe book — the display list over the whole table, the
   # update_recipes / recipe_book_add / settings / ghost bodies, and place_recipe.
@@ -1351,6 +1475,94 @@ if(BUILD_TESTING)
   add_test(NAME protocol-ids
     COMMAND plusmc-protocol-ids-test)
 
+  # 14B step 4: the client's movement model (walk/sprint, jump, gravity and
+  # AABB contact against the decoded spawn batch). Pure C++, no SDL or server.
+  # player.cpp carries both block_solid_at overloads (the raw chunk vector and
+  # the streaming ChunkStore); linking the store overload's ChunkStore::id_at
+  # means the store's own translation unit has to be in this target too.
+  add_executable(plusmc-client-player-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/player.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_test.cpp)
+  target_link_libraries(plusmc-client-player-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-player-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-player-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-player COMMAND plusmc-client-player-test)
+
+  # 14B step 5: the streaming world's pure halves — the chunk store (insert,
+  # replace, prune, column order, cell lookup) and the incremental mesher (a
+  # column's seam faces change when a neighbour arrives or unloads; the cached
+  # mesh must equal a from-scratch one). No SDL, no socket, no assets.
+  add_executable(plusmc-client-stream-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_mesh.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_data.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_stream_test.cpp)
+  target_link_libraries(plusmc-client-stream-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-stream-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-stream-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-stream COMMAND plusmc-client-stream-test)
+
+  # 14C's first slice: the crosshair's pick (faces, cursor, reach, a chunk seam)
+  # and the cell writes a block update applies (a change, a no-op, an appended
+  # palette entry, a refused cell), plus the pick's own cost. No SDL, no socket.
+  add_executable(plusmc-client-picking-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_data.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/picking.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/player.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_picking_test.cpp)
+  target_link_libraries(plusmc-client-picking-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-picking-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-picking-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-picking COMMAND plusmc-client-picking-test)
+
+  # 14C's entities slice: the Add Entity / Entity Position Sync / Remove Entities
+  # layouts the server writes, the store's spawn / re-pair / sync / remove
+  # semantics, truncated bodies, and the per-sync cost. No SDL, no socket.
+  add_executable(plusmc-client-entity-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/entity_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_entity_store_test.cpp)
+  target_link_libraries(plusmc-client-entity-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-entity-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-entity-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-entities COMMAND plusmc-client-entity-test)
+
+  # 14C's inventory slice: the clientbound ItemStack (every component codec the
+  # 26.3 registry can write has to consume its own bytes, because a patch value
+  # carries no length), the player menu's content and slot packets, and the
+  # hotbar HUD drawn from that inventory on a raw pixel buffer. No SDL, no
+  # socket, no cache.
+  add_executable(plusmc-client-inventory-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/inventory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/hotbar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/pixel_font.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_inventory_test.cpp)
+  target_link_libraries(plusmc-client-inventory-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-inventory-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-inventory-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-inventory COMMAND plusmc-client-inventory-test)
+
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     # The wire client's transcript layer (tests/wire_client.py): record a run's
@@ -1444,6 +1656,66 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_assets_test.py)
     set_tests_properties(vanilla-assets PROPERTIES LABELS "static")
+    # The client's own prepared cache (`docs/PHASE14.md` §4 step 1): preparation
+    # writes a versioned, hash-indexed tree, the frame loop reads only that tree,
+    # and an absent or edited cache degrades to the generated art. A synthetic
+    # jar and asset store stand in for the player's copy.
+    add_test(NAME asset-cache
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/asset_cache_test.py
+              $<TARGET_FILE:plusmc-client>)
+    set_tests_properties(asset-cache PROPERTIES LABELS "static")
+    # 14B step 2: the block atlas built from that cache — a 16x16 grid with a mip
+    # chain, drawn one texel per pixel and as the scene's ground, with the jar
+    # deleted first so only the cache can be its source.
+    add_test(NAME asset-atlas
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/asset_atlas_test.py
+              $<TARGET_FILE:plusmc-client>)
+    set_tests_properties(asset-atlas PROPERTIES LABELS "static")
+    # 14B step 3: the spawn chunk batch decoded off the wire, meshed into per-face
+    # quads from the cache's atlas and drawn in first person from the server's
+    # synchronise-position camera, with the install deleted first.
+    add_test(NAME world-mesh
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_mesh_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(world-mesh PROPERTIES LABELS "static")
+    # 14B step 5: a streaming world. The client walks far enough to cross two
+    # chunk boundaries; the server streams the new square, the client drops what
+    # left the cache radius, and the final frame is drawn from the streamed
+    # columns with the incremental mesh equal to a from-scratch rebuild.
+    add_test(NAME world-stream
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_stream_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(world-stream PROPERTIES LABELS "static")
+    # 14C: block interaction. The client breaks the block under itself and places
+    # a block back into the hole, both through the click path; the server's own
+    # block updates are what make the store (and the frame) change.
+    add_test(NAME world-interact
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_interact_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(world-interact PROPERTIES LABELS "static")
+    # 14C's entities slice: a real server pairs the client with a mob another
+    # connection summoned; the client's store takes the Add Entity and its
+    # position sync, and the one frame it draws shows the billboard.
+    add_test(NAME entity-stream
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/entity_stream_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(entity-stream PROPERTIES LABELS "static")
+    # 14C's inventory slice: the hotbar the frame draws is the server's own
+    # player menu. A creative client seeds four slots, and the frame is drawn
+    # only after the content packet and the slot echo have arrived, so the
+    # pixels under test came off the wire rather than from a local sample.
+    add_test(NAME inventory-stream
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inventory_stream_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(inventory-stream PROPERTIES LABELS "static")
+
     # The read side of the same tree: block models and PNGs resolve from a
     # prepared assets directory without reopening the client jar.
     add_test(NAME texture-source
@@ -1667,6 +1939,67 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(mod-package PROPERTIES LABELS "static")
       endif()
+      # Phase 13B, server half: the login-time pack advertisement
+      # (plusmc:mods/v1) against a packaged mod and a scripted launcher.
+      if(TARGET plusmc-mod AND TARGET plusmc-plugin-greeter AND TARGET plusmc)
+        add_test(NAME mods-advert
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mods_advert_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(mods-advert PROPERTIES LABELS "static" TIMEOUT 300)
+      endif()
+      # The launcher's saved preferences, with no display and no Python: the
+      # same load/save path the Settings window uses.
+      if(TARGET plusmc-launcher-settings)
+        add_executable(plusmc-launcher-settings-test launcher/settings_test.cpp)
+        target_link_libraries(plusmc-launcher-settings-test PRIVATE plusmc-launcher-settings)
+        add_test(NAME launcher-settings COMMAND $<TARGET_FILE:plusmc-launcher-settings-test>)
+        set_tests_properties(launcher-settings PROPERTIES LABELS "static")
+        add_executable(plusmc-launcher-servers-test launcher/servers_test.cpp)
+        target_link_libraries(plusmc-launcher-servers-test PRIVATE plusmc-launcher-settings)
+        add_test(NAME launcher-servers COMMAND $<TARGET_FILE:plusmc-launcher-servers-test>)
+        set_tests_properties(launcher-servers PROPERTIES LABELS "static")
+      endif()
+      # Phase 13B: the launcher core — real server, real HTTP archive, real cache.
+      if(TARGET plusmc-launch AND TARGET plusmc-client AND TARGET plusmc-mod
+         AND TARGET plusmc-plugin-greeter AND TARGET plusmc)
+        add_test(NAME launcher
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-launch>
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(launcher PROPERTIES LABELS "static" TIMEOUT 300)
+        add_test(NAME launcher-flows
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_flows_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-launch>
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(launcher-flows PROPERTIES LABELS "static" TIMEOUT 300)
+      endif()
+      # Phase 14B: the native client's first frame, headless (SDL dummy driver).
+      if(TARGET plusmc-client AND PLUSMC_SDL3_AVAILABLE)
+        add_test(NAME client-window
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_window_test.py
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(client-window PROPERTIES LABELS "static" TIMEOUT 180)
+      endif()
+      # The native launcher's Settings screen, rendered with SDL's dummy driver.
+      if(TARGET plusmc-launcher AND PLUSMC_SDL3_AVAILABLE)
+        add_test(NAME launcher-ui
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_ui_test.py
+                  $<TARGET_FILE:plusmc-launcher>)
+        set_tests_properties(launcher-ui PROPERTIES LABELS "static" TIMEOUT 180)
+      endif()
       # Phase 7 slice 1: the converter analyzer. Builds synthetic class files
       # and JARs in the test, so it needs no Java toolchain and no fixtures.
       if(TARGET plusmc-convert)
@@ -1727,6 +2060,38 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_loader_test.py
                   $<TARGET_FILE:plusmc-bridge-plan>)
         set_tests_properties(bridge-loader PROPERTIES LABELS "static")
+      endif()
+      # Phase 12: the session content channel, end to end against a real
+      # server and a real content pack (docs/PHASE12.md).
+      if(TARGET plusmc)
+        add_test(NAME content-channel
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/content_channel_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
+        set_tests_properties(content-channel PROPERTIES LABELS "static" TIMEOUT 400)
+      endif()
+      # Phase 11: the untrusted-input fuzz target in its deterministic
+      # standalone form (Apple clang 13 cannot link -fsanitize=fuzzer: the
+      # runtime archive is absent). Only present when the build was configured
+      # with -DPLUSMC_BUILD_FUZZERS=ON; a fixed seed and a bounded iteration
+      # count keep the run reproducible, and CTest's TIMEOUT is the wall clock.
+      if(TARGET fuzz-frame-standalone)
+        add_test(NAME fuzz-frame
+          COMMAND fuzz-frame-standalone
+                  ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/corpus/frame_reader
+                  --iters 3000 --seed 51966)
+        set_tests_properties(fuzz-frame PROPERTIES LABELS "fuzz" TIMEOUT 180)
+      endif()
+      # Phase 11: the repeated join/play/disconnect soak. Ten cycles of a real
+      # session with its RSS sampled after each leave.
+      if(TARGET plusmc)
+        add_test(NAME soak-cycles
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/soak_cycles_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
+        set_tests_properties(soak-cycles PROPERTIES LABELS "static" TIMEOUT 400)
       endif()
       # Phase 11 slice 2: the deterministic robustness pass. Seeded garbage
       # bodies on every declared play id, malformed frames, wrong-state packets
@@ -2155,6 +2520,12 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_wire_test.py
                   $<TARGET_FILE:plusmc>)
+        # The prime's neighbour fan-out: a settled fluid beside the TNT flows
+        # into the vacated cell, and its spread lands after the prime's air.
+        add_test(NAME tnt-prime-fluid
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/tnt_prime_fluid_test.py
+                  $<TARGET_FILE:plusmc>)
         # Milestone H: arrows and thrown items over the real wire protocol —
         # the bow's draw on the session clock and the 0.1 power gate, the
         # charge curve's two ends, the arrow's move-before-drag tick order, the
@@ -2419,6 +2790,57 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:plusmc-plugin-oldhost>
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
         endif()
+        # Phase 9: a translated placement and break fire the same plugin block
+        # events as a canonical one, and a `/blockguard` denial restores the
+        # cell for every audience without consuming the stack. Both wires are
+        # exercised: 1.21.11 (774, T1) and 26.2 (776, T0), because the ids,
+        # layouts and block-state numbering all differ between them.
+        if(TARGET plusmc-plugin-greeter)
+          foreach(_translated_protocol 774 776)
+            add_test(NAME translated-plugin-block-${_translated_protocol}
+              COMMAND ${Python3_EXECUTABLE}
+                      ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_plugin_block_test.py
+                      $<TARGET_FILE:plusmc>
+                      $<TARGET_FILE:plusmc-plugin-greeter>
+                      ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml
+                      ${_translated_protocol})
+          endforeach()
+        endif()
+        # Phase 9: entity metadata and arm animations cross the translated
+        # bridge over both wires. A canonical swing reaches the translated
+        # peer's `animate`, a translated `swing` reaches the canonical viewer,
+        # and the mob pairing carries the health word for 26.1/26.2 (a 1.21.11
+        # peer stays fail-closed on metadata — no 1.20.5 index table here).
+        foreach(_entity_protocol 774 776)
+          add_test(NAME translated-entity-sync-${_entity_protocol}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_entity_sync_test.py
+                    $<TARGET_FILE:plusmc>
+                    ${_entity_protocol})
+        endforeach()
+        # One item population for both client kinds: a canonical drop reaches the
+        # translated peer, a translated break's drop reaches the canonical
+        # observer, the take is visible to both, and held stacks are mirrored.
+        # `translated_item_visibility_test.py` drives 774 and 776.
+        foreach(_item_protocol 774 776)
+          add_test(NAME translated-item-visibility-${_item_protocol}
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_item_visibility_test.py
+                    $<TARGET_FILE:plusmc>
+                    ${_item_protocol})
+        endforeach()
+        # The component half of the same path: a canonical stack's damage,
+        # enchantments, armor trim and potion contents reach the 1.21.11 peer
+        # under *1.21.11's* data_component_type ids (potion_contents 49, trim
+        # 54), and a component 1.21.11 does not have is dropped rather than sent
+        # under a canonical id. `translated_item_components_test.py` is 774-only:
+        # 775/776 are the T0 wire, whose component projection has its own
+        # coverage.
+        add_test(NAME translated-item-components-774
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_item_components_test.py
+                  $<TARGET_FILE:plusmc>
+                  774)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
           COMMAND ${Python3_EXECUTABLE}

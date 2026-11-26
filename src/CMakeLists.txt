@@ -11,6 +11,10 @@ add_library(plusmc-core STATIC
   net/tcp_server.cpp
   protocol/framing.cpp
   protocol/packet_table.cpp
+  content/content_pack.cpp
+  content/hash.cpp
+  server/content_channel.cpp
+  server/mods_advert.cpp
   server/client_config.cpp
   server/commands.cpp
   server/hosting.cpp
@@ -21,6 +25,7 @@ add_library(plusmc-core STATIC
   sim/region_scheduler.cpp
   server/status.cpp
   server/void_chunk.cpp
+  translation/item_stack_read.cpp
   translation/t0_content.cpp
   translation/t1_content.cpp
   world/anvil.cpp
@@ -93,6 +98,10 @@ add_library(plusmc-core STATIC
   world/registry.cpp)
 
 target_include_directories(plusmc-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# The content manifest reader uses the same single-header JSON parser the
+# modular package verifier already compiles against (tools/vanilla-data/src).
+target_include_directories(plusmc-core PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tools/vanilla-data/src)
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
