@@ -269,9 +269,13 @@ carrying a damaged, enchanted diamond sword then has to come back through
 item and the sharpness holder are the ones the earlier inventory decode read,
 so the echo proves the reverse map rather than a hardcoded id); a stone stack
 written into hotbar 0 places a block, is not consumed, and a break of that block
-is instant and spawns no item entity; `/gamemode survival` restores the
+is instant and spawns no item entity; a negative slot drops the submitted stack
+as an item entity carrying that item and count, which is the screen's
+throw-it-out action rather than a slot write; `/gamemode survival` restores the
 abilities and a creative slot write is then ignored, so the gate is the
-connection's mode and not the packet.
+connection's mode and not the packet. That last check only counts the exact
+stack it sent — a damaged sword in a count the starter kit never holds — so a
+resync arriving in the same window cannot pass for the write.
 
 ## 4. T0 26.1/26.2 entry
 
@@ -323,8 +327,11 @@ stack, and a count of zero clears the slot. A modelled component whose payload
 does not read in full is dropped on its own, like an unknown one, rather than
 discarding the whole write. `tests/item_stack_read_test.cpp` pins the reader
 directly: an opaque component keeps its type and bytes, count 0 clears, an
-unknown item and a body that ends mid-stack refuse, and the T0 reader picks its
-tables from the protocol it is given.
+unknown item and a body that ends mid-stack refuse, a damaged component with an
+empty value and an enchantment list that ends mid-entry are dropped while the
+stack still reads, an enchantment the canonical registry cannot name is skipped
+without losing the rest of the component, and the T0 reader picks its tables
+from the protocol it is given.
 
 The translated play layer now owns a small canonical `Inventory` and projects it
 onto the vanilla 46-slot player menu (`container_set_content`). It handles the
@@ -692,7 +699,7 @@ cmake --build build-phase9 -j8
 ctest --test-dir build-phase9 -j4 --output-on-failure
 ```
 
-The full suite on this tree, rebuilt first as above, is 217 tests: **214 passed,
+The full suite on this tree, rebuilt first as above, was 217 tests: **214 passed,
 0 failed, 3 skipped**, 1418.85 s of wall clock at `-j4`. The three skips are the
 project's own asset/client-gated tests (`scene-texture-parity`, `mob-grid-ab`,
 `real-client-smoke`), so every test that can run here passes. The translated
