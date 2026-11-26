@@ -92,7 +92,16 @@ TRANSLATED_TARGET = (1, 201, 2)  # the cell A fills with dirt for B to break; ke
 # `ctest -j 1` run spends far longer than that in wall-clock time on the same
 # server ticks (it hit this step at 59 s once), so the deadline is generous while
 # every assertion stays strict.
-STEP_TIMEOUT = 90.0
+#
+# The canonical take is the one step that needs more than that: its pickup is a
+# delay of ten server ticks, and on a full `ctest -j 4` suite `plugin-load` (253 s)
+# can starve the tick thread for the whole of a 90 s deadline — the `-j4` run hit
+# it with the drop still present after 248 pokes. The take therefore gets its own
+# deadline, long enough to outlast that overlap, and still ends in a failure if
+# the take never arrives.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+STEP_TIMEOUT = 90.0 * SLOWDOWN
+TAKE_TIMEOUT = 300.0 * SLOWDOWN
 
 
 def read_varint(buf, pos=0):
@@ -331,7 +340,7 @@ def main():
         # A deadline, not a packet count: 32 pokes was eight wall-clock seconds,
         # which a loaded suite can spend without the tick thread running enough
         # pickups (the full run failed here once at 26 s for the whole step).
-        deadline = time.time() + STEP_TIMEOUT
+        deadline = time.time() + TAKE_TIMEOUT
         started = time.time()
         attempt = 0
         while time.time() < deadline:
