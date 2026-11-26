@@ -1,6 +1,7 @@
 # +MC launcher — UI direction
 
-**Status: design exploration. Nothing here is wired to `plusmc-launch` yet.**
+**Status: design signed off. The native SDL3 Settings slice is in `launcher/`
+(`plusmc-launcher`); the Home/server workflow is still prototype-only.**
 
 Preview: [`design/launcher/index.html`](../design/launcher/index.html) — self-contained
 HTML/CSS/JS, no build step.
@@ -116,13 +117,16 @@ headers, and no explanatory paragraph under every section.
 - Sections sit directly on the app background, separated by 1 px rules.
 - Each row is an inline label/control pair, like macOS System Settings.
 - Theme choices are visual mini-mockups with a clear active ring and check.
-- An accent row supports five presets plus a colour picker and an editable hex
-  field. **Reset** returns to the selected theme's built-in accent. The chosen
-  accent is stored locally and can be passed with `?accent=`.
+- An accent row supports five presets (plus a native colour picker in the
+  prototype) and an editable hex field in the native slice. **Reset** returns
+  to the selected theme's built-in accent. The chosen
+  accent is stored locally (the native slice writes it to `launcher.toml`; the
+  prototype can also receive `?accent=`).
 - Client and cache paths use one joined field plus **Browse…** button, so every
   control column ends on the same right edge.
-- Storage has a small usage bar and a **Clear unused** action; the cache action
-  is a contained secondary button.
+- Storage has a small usage bar and a **Clear unused** action in the prototype;
+  the native slice currently has the cache path picker and leaves usage
+  reporting for the content-cache integration.
 - Profile art is omitted until it has a real editor, not shown as a fake control.
 - The Offline name setting updates the sidebar profile name and avatar initial;
   the collapsed profile chip keeps the name in its tooltip.
@@ -197,13 +201,15 @@ launcher, so there is no external art dependency.
 
 1. **Static prototype** (this slice): no build step; used to settle hierarchy,
    density, palette and prompt.
-2. **Shell decision**: keep `plusmc-launch` as the engine and make the GUI a thin
-   caller. Native SDL3 keeps one stack but needs more layout/text work; a
-   platform webview/Tauri shell reaches this visual quality faster but adds a
-   second runtime. Decide after the design is signed off.
-3. **Integration**: JSON output for every action, state read from the profile
+2. **Shell decision** (made): keep `plusmc-launch` as the engine and add a
+   separate native SDL3 `plusmc-launcher` for the GUI. One stack, no webview
+   runtime, and the CLI stays scriptable for tests and server integration.
+3. **Settings slice** (landed): the committed Settings layout, theme cards,
+   accent presets/hex/reset, offline name, saved preferences and the two native
+   paths (§8).
+4. **Integration**: JSON output for every action, state read from the profile
    directory, one process per launch, and the same active-marker rule.
-4. **Packaging**: `.app`, Windows installer and Linux package are 14E work.
+5. **Packaging**: `.app`, Windows installer and Linux package are 14E work.
 
 ## 7. Open choices
 
@@ -214,3 +220,44 @@ launcher, so there is no external art dependency.
   prototype hides it below 900 px.
 - Whether custom profile art is worth the storage/editor work after the first
   launcher release.
+
+## 8. Native Settings slice
+
+`plusmc-launcher` is the new GUI target; `plusmc-launch` remains the headless
+engine. The first slice owns only Settings, so the other rail rows are visible
+but say they are not wired yet.
+
+```
+./build/plusmc-launcher
+./build/plusmc-launcher --settings ./launcher.toml
+./build/plusmc-launcher --render-smoke settings.ppm
+SDL_VIDEODRIVER=dummy ./build/plusmc-launcher --window --frames 2
+```
+
+- Preferences live at `~/.plusmc/launcher.toml` (override with `--settings`).
+  Theme, custom accent, offline name, client executable and cache path are
+  written atomically; a missing file loads defaults, a malformed one is shown
+  in the footer and is not overwritten until the user makes a change.
+- Theme and accent changes apply immediately and save on the same action. The
+  accent is one global override; **Reset** returns to the selected theme's
+  built-in accent. `dawn` and `horizon` remain accepted aliases in the file.
+- **Browse…** beside the client and cache fields calls SDL's native open-file /
+  open-folder dialogs. The callback may run off the UI thread, so its result is
+  handed to the main loop through a mutex and applied there.
+- The typography uses the platform's UI face (Avenir Next on macOS) through
+  FreeType when CMake finds it. Without FreeType the shell falls back to
+  `client/pixel_font`, so the target still builds and renders headlessly.
+- The scene cards are drawn deterministically in software from the same tokens
+  and mini-landscape as the prototype; no external art is loaded.
+
+Headless checks (also registered with CTest):
+
+```
+./build/plusmc-launcher-settings-test
+python3 tests/launcher_ui_test.py ./build/plusmc-launcher
+```
+
+They cover the configuration round trip, both palettes, a custom accent,
+byte-identical renders, the dummy-driver window path, the minimum size and the
+unusable-driver error. Native dialog interaction itself needs a desktop session
+and is not exercised by the headless test.

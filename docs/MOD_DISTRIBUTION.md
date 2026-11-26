@@ -1,11 +1,19 @@
 # Mod delivery, launcher and companion client (future design)
 
-> **Status: design + 13A implementation.** The repository contains the +MC **server**.
-> 13A is complete: `plusmc-mod` packs, verifies and extracts signed `.pmcmod` archives,
-> and the server's `--mods` path verifies a package, extracts it into a content-addressed
-> cache and hands it to the native plugin host. There is still no launcher and no
-> companion client. The native plugin API is documented in
-> [`PLUGIN_API.md`](PLUGIN_API.md). 13B-13D remain scheduled for Phase 13 (post-1.0)
+> **Status: design + 13A implementation + 13B implementation.** The repository contains
+> the +MC **server**. 13A is complete: `plusmc-mod` packs, verifies and extracts signed
+> `.pmcmod` archives, and the server's `--mods` path verifies a package, extracts it into
+> a content-addressed cache and hands it to the native plugin host. 13B's server half is
+> also in place: with `--mods-url` the server answers the login-plugin channel
+> `plusmc:mods/v1` with the signed-package session manifest (id, version, archive SHA-256
+> and size, verified host/engine/API), optionally requires a launcher, and disconnects a
+> client that declines a required pack with a reason it can read
+> ([`PHASE13.md`](PHASE13.md)). `plusmc-launch` now covers the launcher alpha: probe,
+> list, prompt, TLS download, hash and signature verification, atomic install into a
+> per-`host:port` profile, cache hit, client launch with profile activation, rollback,
+> remove and clear-cache, with refusals that leave nothing behind. There is still no
+> companion client (13C). The native plugin API is documented in
+> [`PLUGIN_API.md`](PLUGIN_API.md). 13C-13D remain scheduled for Phase 13 (post-1.0)
 > because a useful launcher needs the content pipeline from §9.6 and a client runtime to
 > make packs worth installing. The long-term companion client is the native C++ binary in
 > [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); it has no JVM at runtime and the launcher does not
@@ -50,7 +58,7 @@ machine that can build them), refuses a correct-format binary declared for the w
 operating system or architecture, and refuses an entry whose declared size is over the
 per-entry cap from the central directory without inflating it.
 
-Still future work: the launcher/companion client, WASM client packs, dependency
+Still future work: the companion client, WASM client packs, dependency
 resolution across packages, and the catalog/revocation layer described below.
 
 ## 1. What "mod" means here
@@ -426,7 +434,8 @@ The server and launcher must fail closed and stay understandable:
 
 ## 10. Performance rules
 
-These are design targets, not measurements; the repository has no launcher or client yet.
+These are design targets, not measurements; the launcher alpha and the 14A headless
+client exist, but there is not yet a packaged desktop product or renderer.
 
 - **Download once, not once per join.** Content-addressed cache entries are shared by hash;
   the per-server profile stores only metadata and activation links.
@@ -469,7 +478,7 @@ plusmc-mod extract claims-1.4.0.pmcmod --out /tmp/claims --key author.pub.pem
 plusmc-mod verify claims-1.4.0.pmcmod --host linux-x86_64 --allow-unsigned
 ```
 
-Still future: `inspect` as a separate summary, the launcher/companion client, and the
+Still future: `inspect` as a separate summary, the companion client, and the
 catalog/revocation layer. `verify` is the same code the server uses, so a package that
 passes the CLI passes the runtime trust checks.
 
@@ -478,7 +487,7 @@ passes the CLI passes the runtime trust checks.
 | Milestone | Scope | Depends on | Exit gate |
 |---|---|---|---|
 | **13A — server distribution core** | **Landed:** bounded `.pmcmod` reader/writer, `pack`/`verify`/`extract`/`host`/`keygen`/`sign`, Ed25519, per-module SHA-256, ABI/engine ranges, exact host target, ELF/Mach-O/PE header check, content-addressed server cache, `--mods` loading and refusal logs. | Phase 6 ABI v1; Phase 7/10 not required | G1, G2 |
-| **13B — launcher alpha** | Vanilla launching, per-server profiles, login-plugin probe, signed session manifest, prompt, HTTPS download, cache, atomic install, rollback, remove. No custom rendering. | 13A; a server that publishes a pack; a client binary to launch | G3, G4 |
+| **13B — launcher alpha** | **Landed:** the `plusmc:mods/v1` probe, the session manifest built from verified packages, the accept/decline acknowledgement, required-pack refusal and the `--mods-url` gate. `plusmc-launch` probes, lists, prompts, downloads over TLS, verifies size/SHA-256 plus the 13A preflight, installs atomically into a per-`host:port` profile, launches the native client only after verification, activates on a successful launch, and supports cache hits, rollback, remove and clear-cache (`docs/PHASE13.md` §2b–§2c). No custom rendering; a graphical installer is 14E packaging. | 13A; a server that publishes a pack; the 14A native client | G3, G4 |
 | **13C — companion client preview** | Fixed host interface, WASM component host, asset handles, per-server registry view, safe mode, pack acknowledgement. | Phase 8 WASM host; Phase 12 content manifest; 13B | G5 |
 | **13D — catalog and hardening** | Author keys, catalog countersignatures, revocation, review process, fuzzing, notarization/Authenticode packaging, incident runbook. | 13C | G6 |
 
