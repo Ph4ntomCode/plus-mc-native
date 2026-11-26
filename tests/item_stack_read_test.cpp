@@ -89,7 +89,8 @@ int main() {
 
   // --- count 0 is an empty stack, and it consumes only its own varint ------
   {
-    mc::net::Reader r(stack_body(0, 0, 0, {}));
+    const std::vector<uint8_t> body = stack_body(0, 0, 0, {});
+    mc::net::Reader r(body);
     ItemStack stack;
     CHECK(mc::translation::t1::read_item_stack(r, &stack));
     CHECK(stack.empty());
@@ -99,7 +100,8 @@ int main() {
 
   // --- an item the canonical registry does not know refuses the write ------
   {
-    mc::net::Reader r(stack_body(1, 99999, 0, {}));
+    const std::vector<uint8_t> body = stack_body(1, 99999, 0, {});
+    mc::net::Reader r(body);
     ItemStack stack;
     CHECK(!mc::translation::t1::read_item_stack(r, &stack));
     CHECK(stack.item == kAirItemId);
@@ -110,7 +112,8 @@ int main() {
     mc::net::Writer w;
     w.varint(1);
     w.varint(t1_stone);
-    mc::net::Reader r(std::move(w).take());
+    const std::vector<uint8_t> body = std::move(w).take();
+    mc::net::Reader r(body);
     ItemStack stack;
     CHECK(!mc::translation::t1::read_item_stack(r, &stack));
   }
@@ -119,16 +122,19 @@ int main() {
   {
     const int32_t t0_stone = mc::translation::t0::target_item_id(776, kStone);
     CHECK(t0_stone >= 0);
-    mc::net::Reader r(stack_body(5, t0_stone, 0, {}));
+    const std::vector<uint8_t> body = stack_body(5, t0_stone, 0, {});
+    mc::net::Reader r(body);
     ItemStack stack;
     CHECK(mc::translation::t0::read_item_stack(776, r, &stack));
     CHECK(stack.item == kStone);
     CHECK(stack.count == 5);
 
-    mc::net::Reader unknown(stack_body(1, 99999, 0, {}));
+    const std::vector<uint8_t> unknown_body = stack_body(1, 99999, 0, {});
+    mc::net::Reader unknown(unknown_body);
     CHECK(!mc::translation::t0::read_item_stack(776, unknown, &stack));
 
-    mc::net::Reader empty(stack_body(0, 0, 0, {}));
+    const std::vector<uint8_t> empty_body = stack_body(0, 0, 0, {});
+    mc::net::Reader empty(empty_body);
     CHECK(mc::translation::t0::read_item_stack(775, empty, &stack));
     CHECK(stack.empty());
   }
