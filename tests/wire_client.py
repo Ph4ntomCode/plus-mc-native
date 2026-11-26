@@ -419,18 +419,28 @@ class Reader:
         a window that idles too long changes the thing under test. This returns
         as soon as the conversation stops.
         """
-        return self.collect(deadline=time.time() + limit, quiet=quiet)
+        return self.collect(deadline=time.time() + limit, quiet=quiet, wait_first=True)
 
-    def collect(self, deadline, quiet=None):
+    def collect(self, deadline, quiet=None, wait_first=False):
         """What arrives before `deadline`; with `quiet`, stop at the first gap
-        of that many seconds instead of waiting the whole deadline out."""
+        of that many seconds instead of waiting the whole deadline out.
+
+        `wait_first` keeps the quiet window from closing *before* the first
+        packet: a loaded tick thread answers a command a second or more later,
+        and silence ahead of the reply is not the conversation ending. One empty
+        0.3 s window is how a full `ctest -j 3` run saw `/invget`, `/entities`
+        and `/itemguard` answer nothing at all. It belongs to reply drains only:
+        a caller that reads *until* the stream goes quiet (`settle` in the
+        protocol tests) must still be able to conclude that it already has —
+        with the wait-first rule there, every settle ran to its deadline.
+        """
         self._window_marker()
         packets = []
         while True:
             remaining = deadline - time.time()
             if remaining <= 0:
                 return packets
-            if quiet is not None:
+            if quiet is not None and (packets or not wait_first):
                 remaining = min(remaining, quiet)
             try:
                 item = self.queue.get(timeout=remaining)

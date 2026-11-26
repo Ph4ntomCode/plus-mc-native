@@ -835,6 +835,15 @@ def main():
         screen = None
         heard = []
         while time.time() < deadline and screen is None:
+            # A farmer paces: it shares the villager brain's random-stroll goal,
+            # so the spot it spawned on is not where it is two seconds later.
+            # Follow the newest sync it has sent before reaching for it, or the
+            # interact is out of range the moment it lands — which is exactly
+            # how this step failed on a loaded suite run while passing alone.
+            for sync in (read_position_sync(b)
+                         for b in bodies(heard, CB_ENTITY_POSITION_SYNC)):
+                if sync["entity"] == villager:
+                    bot.move_to(sync["x"], sync["y"], sync["z"])
             bot.send(SB_INTERACT, ct.varint(villager) + ct.varint(0) + b"\x00" + bytes([0]))
             heard += drain(bot, 0.3)
             screen = find(heard, CB_OPEN_SCREEN)

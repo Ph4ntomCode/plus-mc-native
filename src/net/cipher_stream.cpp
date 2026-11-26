@@ -63,6 +63,12 @@ bool CipherStream::read_exact(uint8_t* out, size_t n) {
   return static_cast<size_t>(produced) == n;
 }
 
+bool CipherStream::wait_readable(int timeout_ms) {
+  if (!impl_)
+    return false;
+  return impl_->raw.wait_readable(timeout_ms);
+}
+
 bool CipherStream::write_all(const uint8_t* data, size_t n) {
   if (!impl_ || !impl_->enc)
     return false;

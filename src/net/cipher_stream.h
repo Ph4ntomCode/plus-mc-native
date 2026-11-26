@@ -28,6 +28,9 @@ public:
 
   bool read_exact(uint8_t* out, size_t n) override;
   bool write_all(const uint8_t* data, size_t n) override;
+  // Readiness is the transport's to report: the cipher holds no bytes of its
+  // own, so a readable socket is a readable stream.
+  bool wait_readable(int timeout_ms) override;
 
 private:
   struct Impl;

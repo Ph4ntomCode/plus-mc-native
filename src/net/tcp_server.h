@@ -46,6 +46,9 @@ public:
 
   // Reads exactly `n` bytes. Returns false on EOF, timeout, or error.
   bool read_exact(uint8_t* out, size_t n) override;
+  // Waits up to `timeout_ms` for a readable byte, Read-ahead included: a frame
+  // already sitting in the buffer must not make the caller wait on the socket.
+  bool wait_readable(int timeout_ms) override;
   // Writes all `n` bytes. Returns false on error / closed peer.
   //
   // Serialized per connection: two threads writing this socket (a session

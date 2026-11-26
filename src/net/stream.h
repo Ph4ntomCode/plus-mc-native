@@ -9,8 +9,10 @@
 // transforms) is required: CFB8 feedback state persists across calls.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <thread>
 
 namespace mc::net {
 
@@ -22,6 +24,16 @@ public:
   virtual bool read_exact(uint8_t* out, size_t n) = 0;
   // Writes all `n` bytes. Returns false on error / closed peer.
   virtual bool write_all(const uint8_t* data, size_t n) = 0;
+  // Waits up to `timeout_ms` for at least one readable byte, without consuming
+  // it. A caller uses this to keep a fixed cadence of its own work (a session's
+  // per-tick sweep) while no packet arrives; `read_exact` on its own blocks for
+  // the whole receive timeout. Transports that cannot answer keep the default,
+  // which spends the wait and reports nothing: a caller then simply ticks and
+  // waits again.
+  virtual bool wait_readable(int timeout_ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+    return false;
+  }
 };
 
 } // namespace mc::net

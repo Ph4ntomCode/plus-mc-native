@@ -24,6 +24,7 @@
 #include "net/byte_buffer.h"
 #include "net/stream.h"
 #include "protocol/framing.h"
+#include "protocol/packet_table.h"
 
 namespace {
 
@@ -61,6 +62,28 @@ private:
 
 // Walks a decoded packet with net::Reader: the byte at the current position
 // selects the next typed read, so mutations explore different codec paths.
+// The dispatch entry: the state's crosswalk turns an on-wire id into a packet
+// name, and that name is what the play loop dispatches on. Asking every state
+// for a fuzzed id covers the table's own bounds (an unknown id must be a miss,
+// never a wild entry) without needing a session.
+void exercise_dispatch(const std::vector<uint8_t>& pkt) {
+  mc::net::Reader r(pkt);
+  uint32_t id = 0;
+  if (!r.varint(&id))
+    return;
+  const mc::protocol::State states[] = {
+      mc::protocol::State::Handshake, mc::protocol::State::Status,
+      mc::protocol::State::Login,     mc::protocol::State::Configuration,
+      mc::protocol::State::Play};
+  for (const auto state : states) {
+    const auto* entry = mc::protocol::serverbound_packet(state, id);
+    // A resolved id must carry its canonical name; nothing may appear for an
+    // id the state does not declare (the table is a lookup, not a scan).
+    if (entry != nullptr && (entry->name == nullptr || entry->name[0] == '\0'))
+      __builtin_trap();
+  }
+}
+
 void walk_packet(const std::vector<uint8_t>& pkt) {
   mc::net::Reader r(pkt);
   uint32_t u = 0;
@@ -71,6 +94,7 @@ void walk_packet(const std::vector<uint8_t>& pkt) {
   float f = 0.0f;
   double d = 0.0;
   std::string s;
+  exercise_dispatch(pkt);
   for (size_t step = 0; step < kMaxReaderSteps && !r.at_end(); ++step) {
     const size_t before = r.position();
     const uint8_t sel = pkt[r.position()];
@@ -197,8 +221,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 // corpus) so the parsing layer can be exercised under ASan/UBSan without
 // libFuzzer. Usage: fuzz-frame-standalone <corpus-file>... [--iters N]
 //                                          [--max-len N] [--seed N]
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
@@ -210,6 +236,25 @@ std::vector<uint8_t> read_file(const std::string& path) {
   std::ifstream f(path, std::ios::binary);
   return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)),
                               std::istreambuf_iterator<char>());
+}
+
+// A corpus argument may be a directory: every regular file inside it is read in
+// sorted order, so a run is reproducible from a committed corpus directory
+// without the caller having to expand a glob in a fixed order.
+void add_corpus_path(const std::string& path, std::vector<std::vector<uint8_t>>* corpus) {
+  const std::filesystem::path p(path);
+  std::error_code ec;
+  if (std::filesystem::is_directory(p, ec)) {
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(p, ec))
+      if (entry.is_regular_file())
+        files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    for (const auto& file : files)
+      corpus->push_back(read_file(file.string()));
+    return;
+  }
+  corpus->push_back(read_file(path));
 }
 
 std::vector<uint8_t> mutate(const std::vector<uint8_t>& base, std::mt19937_64& rng) {
@@ -268,12 +313,12 @@ int main(int argc, char** argv) {
     } else if (arg == "--seed") {
       next_is_seed = true;
     } else {
-      corpus.push_back(read_file(arg));
+      add_corpus_path(arg, &corpus);
     }
   }
 
-  std::fprintf(stderr, "corpus files: %zu, iters: %zu, max-len: %zu\n", corpus.size(), iters,
-               max_len);
+  std::fprintf(stderr, "corpus files: %zu, iters: %zu, max-len: %zu, seed: %llu\n",
+               corpus.size(), iters, max_len, static_cast<unsigned long long>(seed));
   std::mt19937_64 rng(seed);
   for (size_t i = 0; i < iters; ++i) {
     std::vector<uint8_t> input;

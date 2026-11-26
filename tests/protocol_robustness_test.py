@@ -53,7 +53,17 @@ MOVE_POS = 0x1E
 PLAY_SYSTEM_CHAT = 0x7C
 REPLY_BOUND = 4096                     # no reply should ever exceed this
 CASE_TIMEOUT = 4.0                     # wall clock per hostile case
-TOTAL_BUDGET = 150.0
+# The whole-pass ceiling is a *hang* backstop, not a performance gate. Every
+# hostile case already has its own deadline (CASE_TIMEOUT) and every reply read
+# has the harness's own, so a case that blocks fails by name; what this catches
+# is the pass getting stuck *between* those deadlines. It therefore has to sit
+# well above the wall clock the pass needs on a busy machine: the pass measures
+# 96 s alone on the development box and measured 316 s inside a full suite while
+# two other builds saturated that box's CPUs. The old 150 s ceiling fired on
+# that load alone -- while every functional check had printed PASS -- which is a
+# false alarm about the machine, not a finding about the server. 600 s is more
+# than six times the solo pass, so only a genuine hang reaches it.
+TOTAL_BUDGET = 600.0
 
 
 def varint(value: int) -> bytes:

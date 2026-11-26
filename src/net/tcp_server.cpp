@@ -134,6 +134,28 @@ bool Connection::write_all(const uint8_t* data, size_t n) {
   return true;
 }
 
+// A wait that does not touch the receive path: the read-ahead buffer is checked
+// first, because a frame the last `recv` already pulled in must not make the
+// caller sit in select() for a socket that looks idle. The receive timeout is
+// deliberately not involved — this is a short, caller-chosen cadence, not the
+// silence backstop that ends a session.
+bool Connection::wait_readable(int timeout_ms) {
+  if (read_pos_ < read_len_)
+    return true;
+  if (!socket_valid(fd_))
+    return false;
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(fd_, &read_set);
+  timeval wait{};
+  if (timeout_ms > 0) {
+    wait.tv_sec = timeout_ms / 1000;
+    wait.tv_usec = static_cast<int>((timeout_ms % 1000) * 1000);
+  }
+  const int ready = ::select(select_nfds(fd_), &read_set, nullptr, nullptr, &wait);
+  return ready > 0 && FD_ISSET(fd_, &read_set) != 0;
+}
+
 void Connection::close() {
   if (socket_valid(fd_)) {
     close_socket(fd_);
