@@ -862,7 +862,10 @@ disconnect). The generator compiles
 nodes, 63 noise parameter sets, 118 splines) and reproduces the real 26.2 server's own
 noise-stage chunks **byte-identically** (98,304 cells each), and its surface stage
 reproduces twelve biome-shaped post-surface chunks — 1,179,648 cells —
-**state-identically**: `ctest -R worldgen` passes all 152,191 of its fixture checks.
+**state-identically**: `ctest -R worldgen` passes all 152,191 of its fixture checks. Those
+fixtures are 26.2 ground truth only; the open 26.3 re-dump (mapped server jar, ported
+probe, regenerated tables, re-pinned tests) is scoped in
+`convo/request_All_worldgen_263_redump.json`.
 The biome stage
 places the real overworld biomes from the multi-noise preset (7,594 parameter points
 dumped from the game's own registry, searched with a port of the game's RTree), and
