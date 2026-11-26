@@ -7,15 +7,69 @@ entity ids, movement, chat, inventory, block placement/breaking, item
 drops/pickup, nearby-mob pairing, translated-peer player tracking,
 bidirectional translated/canonical player visibility, canonical-player synched
 data and equipment, and player/crafting-table/container/smithing/stonecutter/
-enchanting-table/anvil/merchant menus) are implemented. The four modelled item components — damage, enchantments, potion
+enchanting-table/anvil/merchant menus) are implemented, and a translated edit
+runs the canonical world side effects — the neighbour fan-out, the redstone hook
+and both plugin block events, with a plugin's veto restoring the cell and
+keeping the held stack (`translated-plugin-block-774`, `-776`). The four modelled item components — damage, enchantments, potion
 contents and armour trims — are projected too, potion display colours/names are
-preserved, and opaque components are forwarded with target type ids. T0 still
-lacks full entity metadata and reverse-direction synched data beyond the skin
-mask; T1 now serves translated 1.21.11 terrain, a real player inventory, block
-placement/breaking, item drops/pickup, nearby item/mob/player tracking and the
-level's world clock and rain, but still lacks projected item-component patches
-(blocked on 1.21.11 `data_component_type` registry ids this tree does not have),
-full entity metadata and trading.**
+preserved, and opaque components are forwarded with target type ids. Mob
+synched data now rides the mob pairing on T0 (health, and the baby bit when the
+mob has one), and swing animations fan out in both directions — canonical to
+translated and translated to canonical — through the one shared play path
+(`translated-entity-sync-774`, `-776`). Items are one population for both kinds
+of client now: a translated break's drop is a canonical `ItemEntity`, a canonical
+drop is projected to the translated peers, a take is reported to both sides, and
+held stacks are mirrored both ways (`translated-item-visibility-774`, `-776`).
+T1 now serves translated 1.21.11 terrain, a real player inventory, block
+placement/breaking, item drops/pickup, nearby item/mob/player tracking, the
+level's world clock and rain, and item-component patches: 1.21.11's
+`data_component_type` ids are generated from that release's own data-generator
+report (`tools/gen_t1_item_components.py`), damage/enchantments/potion
+contents/armour trim are projected like the canonical and T0 paths (so
+`potion_contents` goes out as 49, not the canonical 53, and `trim` as 54, not
+58), and a *component 1.21.11 does not have* is dropped instead of being sent
+under a canonical id (`translated-item-components-774`; `t1-config` decodes the
+same projection out of the real play inventory, one stack per component plus an
+opaque one). T1 mob synched data is served too: 1.21.11's synched-data indexes
+and serializer ids are read out of that release's own bytecode
+(`tools/gen_t1_mob_metadata.py` → `t1_mob_metadata.generated.h`), so a paired
+mob's health goes out at index **13** (26.3 puts it at 9, where 1.21.11 reads the
+effect-particle list) with the float serializer, and the baby bit at 16
+(`translated-entity-sync-774`, `-776`). A villager's `VillagerData` rides the
+same burst: 1.21.11's `Villager` value is index **18**, not 26.3's 19, because
+`AbstractVillager` appends its unhappy counter first — and that release's
+`Villager` defines exactly one value, so there is no finalized word to follow
+it. The payload is the same `type, profession, level` triple, with both registry
+ids re-mapped by name from both releases' own data-generator reports
+(`tools/gen_t1_villager_registries.py`). Living-entity effects ride it too: the
+`DATA_EFFECT_PARTICLES` list is index **9** on 1.21.11 (26.3 has it at 10, and
+26.3's 9 is health) and the ambience byte index 10, both measured from the same
+bytecode, and the particle ids inside the list are the tier's own —
+`minecraft:entity_effect` is 21 on 1.21.11, 28 on 26.x, and the omens are
+111/112, 113/114 and 120/121 against 26.3's 123/124
+(`tools/gen_particle_ids.py`, from each release's data-generator report). That
+generator also caught a canonical bug: `effect_particles` had 26.2's omen ids
+baked in, so a 26.3 client drew `vault_connection`/`dust_pillar` for a raid or
+trial omen (`translated-entity-sync-774`, `-776`). Trading is served on 774
+too: a villager right-click opens 1.21.11's merchant screen (menu 19, its
+name-mapped id), the offers go out in that release's own `merchant_offers`
+codec, and `select_trade`, `container_click` and `container_close` run through
+the translated window layer, with the take recorded against the offer's own use
+count (`translated-entity-sync-774`). The use key is served too: 1.21.11's
+`use_item` in air starts a consumable's use, the 20 Hz use tick finishes it, the
+held stack resyncs (a drunk potion leaves its glass bottle), the granted effect
+rides that release's `update_mob_effect`, and the player's own health, food and
+saturation reach the client as `set_health` — a translated connection is not a
+canonical `Player`, so nothing else on this server ever wrote that word. Creative
+mode is served on 774 as well: `/gamemode` owns a per-connection mode and sends
+that release's change-game-mode Game Event and Player Abilities, and the creative
+screen's `set_creative_mode_slot` is projected back into canonical ids
+(`translation/item_stack_read.*` with 1.21.11's reverse maps) before it reaches
+the same player menu. `t1-config` puts a damaged, enchanted sword through that
+packet and requires the same item, damage and enchantment ids back, then places
+without consuming the stack, breaks without a drop, and finds a survival write
+refused. What T1 still lacks is the remaining 774 play layouts, and then
+766–773.**
 
 This phase maps older clients onto the canonical 26.3 / protocol 777 simulation. The
 tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
@@ -25,8 +79,8 @@ tier boundaries and packet/semantic work are defined in `docs/PLAN.md` §5.2 and
 
 | Tier | Client range | Protocols | State in this tree |
 |---|---|---|---|
-| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, translated-peer player tracking, bidirectional canonical/translated player visibility, canonical-player synched data/equipment, movement, chat) for 775/776 |
-| T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, translated terrain, play entry, movement, chat, inventory, placement/breaking, drops/pickup and nearby item/mob/player tracking (774); item-component patches and full entity metadata still pending |
+| T0 | 26.1–26.3 | 775–777 | canonical 26.3 for 777; 26.1–26.1.2/26.2 login/configuration and translated entry (real terrain, own block/item/entity ids, translated damage/enchantment/trim/potion components, opaque components, inventory, menus, placement/breaking, drops/pickup, nearby mobs, translated-peer player tracking, bidirectional canonical/translated player visibility, canonical-player synched data/equipment, mob synched data, swing animations in both directions, one item population with drop/take visibility both ways, movement, chat) for 775/776 |
+| T1 | 1.20.5–1.21.11 | 766–774 | status for all; 1.21.11 login/configuration, translated terrain, play entry, movement, chat, inventory, placement/breaking, drops/pickup, nearby item/mob/player tracking, item visibility both ways, projected item-component patches against 1.21.11's own `data_component_type` ids, and mob synched data (health, baby bit, a villager's `VillagerData`, the effect-particle list and its ambience byte) against that release's own synched-data indexes and particle ids read out of its bytecode and reports, and villager trading (the merchant window, its offer codec, the trade selection, the take and the offer's use count), and the use key (a consumable's use tick and its completion, the granted effect as `update_mob_effect`, and the player's own `set_health`) (774) |
 | T2–T9 | 1.20.4 and older | ≤765 | classified as unsupported for now |
 
 `src/translation/tier.h` is the single release table. It deliberately contains
@@ -92,9 +146,17 @@ entry path:
   stacks, container clicks and menu opens. Block placement maps the canonical
   placement state through the T1 block table; breaking sends a mapped block
   update, an item-entity spawn with a target item stack, and pickup returns the
-  translated stack to the player menu. The component patch is intentionally
-  empty for now: item ids and counts are projected, but 1.21.11's older
-  component codecs are not yet modelled.
+  translated stack to the player menu. The component patch is projected too:
+  `t1::write_item_stack` sends 1.21.11's own `data_component_type` ids from
+  `t1_item_components.generated.h` (damage, enchantments, potion contents, trim,
+  plus the opaque pass-through), and drops a component the release does not
+  have rather than renaming it. `t1-config` pins both halves of that contract on
+  the inventory path: the starter stone carries no components at all (the config
+  path adds none of its own), while the starter pickaxe, sword, chestplate,
+  potion and paper arrive with exactly the damage, sharpness, trim, potion and
+  glint-override payloads the server put on them. The earlier `added == 0`
+  assertion predated the projection and was replaced by per-component decoding
+  plus those exact per-slot expectations, not by a weaker check.
 - **The level's clock and weather reach 1.21.11.** A translated viewer is not a
   canonical `Player`, so the level-wide broadcasts never reached it: the client
   sat at its own midnight and never saw rain. Play entry now sends 1.21.11's Set
@@ -115,6 +177,74 @@ entry path:
   `/weather` dispatch through the engine's command handler and return 774
   `system_chat` feedback; other commands receive an explicit refusal until
   their translated play layouts exist.
+- **Trading uses 1.21.11's own shapes.** A right-click on a villager arrives as
+  1.21.11's `ServerboundInteractPacket` — `[varint entity][varint ActionType]
+  [payload][bool]`, where the action is that enum's ordinal and INTERACT (0)
+  carries only the hand — not 26.x's hand/location/flag layout, so the two tiers
+  decode separately. An ATTACK and the off hand are refusals, as they are on T0.
+  The open screen names menu 19 through `translated_menu_id`, and
+  `merchant_offers` (0x32) carries the same `MerchantOffers` composition 26.x
+  uses: each cost is `[item][count][empty DataComponentExactPredicate]`, the
+  result is an `ItemStack`, then the out-of-stock boolean, `uses`, `max_uses`,
+  `xp`, `special_price_diff`, the `price_multiplier` float and `demand`, with
+  `level`, `xp`, `showProgress` and `canRestock` after the list. Both offer
+  classes (`dvl` offer, `dvj` item cost) were read out of 1.21.11's own
+  obfuscated server jar, which pinned the widths as well as the order: the item
+  ids and counts are varints, the five counters are `writeInt`, and the tail is
+  two varints and two booleans. `select_trade` (0x32 serverbound) is a single
+  varint offer index, and the take is the ordinary translated
+  `container_click`.
+- **The use key uses 1.21.11's own shapes.** A right-click in air arrives as
+  `ServerboundUseItemPacket` (`akf`), `[varint hand][varint sequence][f32
+  yRot][f32 xRot]` — the canonical `handle_use_item` decodes the same
+  composition, but its completion ends in canonical writers, so the translated
+  wire finishes the consume itself. The use runs on vanilla's 20 Hz clock
+  (`LivingEntity.updateUsingItem`) rather than on the client's packets, and a
+  `player_action` RELEASE_USE_ITEM stops it where it is. The completion shrinks
+  the stack, applies the item's remainder (`use_remainder` — a potion leaves its
+  glass bottle), resyncs the menu, and sends the drink's own effect as
+  1.21.11's `update_mob_effect` (`ahv`: `[varint entity][varint effect][varint
+  amplifier][varint duration][u8 flags]`, all read out of that class; effect ids
+  are id-identical between the two releases). The player's own status bar is
+  `set_health` (`agu`: `[f32 health][varint food][f32 saturation]`), sent once
+  after the entry's position handoff and again whenever one of the three numbers
+  moves — the guard is `ServerPlayer.doTick`'s own. Refused by name, rather than
+  silently dropped or half-applied: the shield, the bow and the throwables (each
+  needs a clientbound layout this slice does not send — the using-item metadata,
+  the draw's release, a projectile spawn), an item whose `on_consume_effects` is
+  a world action, a drink whose effect instance lands after the drink (the T0
+  tiers have no measured effect layout), and an off-hand use. Food is gated by
+  `Player.canEat` exactly as vanilla, and a translated state has no hunger tick
+  yet, so a food item is refused in practice until a survival tick lands; a
+  food-free consumable is served now (`translated-entity-sync-774`).
+- **Creative mode reaches a translated client.** `/gamemode` used to be one of
+  the commands the narrow translated dispatcher refused; a translated
+  connection now owns a mode of its own (`PlayState::translated_gamemode`) and
+  `/gamemode <mode>` sends the two clientbound packets a real client acts on —
+  the change-game-mode Game Event (event 3) and Player Abilities — in that
+  release's own ids, then answers with the same `Set own game mode to ...`
+  feedback a canonical session gets. Every translated interaction path reads
+  `current_gamemode(legacy_state)` rather than the server's `--gamemode` flag:
+  the creative break, the placement/consume rules, the click layer's creative
+  flag, the food check's spectator/creative exemption and the peer's tab-list
+  entry. A targeted `/gamemode <mode> <player>` is still refused, because
+  another player's state is owned by that player's own session.
+- **The creative inventory works.** 1.21.11's and 26.1/26.2's `set_creative_mode_slot`
+  (`[short slot][ItemStack]`) is decoded on the translated wire and applied to
+  the connection's own player menu, under vanilla's
+  `if (player.hasInfiniteMaterials())` gate — so a survival client cannot
+  conjure a stack with it. Because the client sends the stack in *its* release's
+  item and data-component ids, the write goes through a reverse projection
+  (`translation/item_stack_read.{h,cpp}` with each tier's reverse maps): the
+  item, the four modelled components (damage, enchantments, potion contents,
+  armour trim) and every registry id inside them are mapped back by name, an
+  opaque component keeps its bytes under its canonical type, and an item the
+  canonical registry cannot name refuses the write instead of guessing. The
+  accepted slot is echoed back to the player menu in the client's own ids.
+  Negative slots are the creative screen's `Player.drop`; slots 1..4 land in the
+  player menu's 2x2 grid and re-derive the result. A placement or break that
+  follows a slot write leaves the stack alone, and a break in creative produces
+  no item entity.
 - Canonical 777 sessions keep their existing login, configuration and play
   path unchanged.
 
@@ -131,6 +261,17 @@ play entry (1.21.11's `gameTime`/`dayTime`/`tickDayTime` Set Time), a `/time
 query daytime` command and its 774 feedback, `/time set 0` and `/time set 1000`
 each arriving as a Set Time carrying that value, `/weather rain 100` arriving as
 the start-raining Game Event, and the explicit refusal of an unsupported command.
+The creative arm drives `/gamemode creative` and requires the change-game-mode
+Game Event (value 1) and Player Abilities (`0x05`, the vanilla speeds) in 774
+ids plus the `Set own game mode to Creative` reply; a `set_creative_mode_slot`
+carrying a damaged, enchanted diamond sword then has to come back through
+`container_set_slot` as the same 1.21.11 item, damage and enchantment ids (the
+item and the sharpness holder are the ones the earlier inventory decode read,
+so the echo proves the reverse map rather than a hardcoded id); a stone stack
+written into hotbar 0 places a block, is not consumed, and a break of that block
+is instant and spawns no item entity; `/gamemode survival` restores the
+abilities and a creative slot write is then ignored, so the gate is the
+connection's mode and not the packet.
 
 ## 4. T0 26.1/26.2 entry
 
@@ -170,11 +311,51 @@ The payload is not transcoded, so a component that embeds a registry id (for
 example one naming an attribute, item or block tag) can still refer to the
 canonical id; registry-independent payloads are the byte-identical case.
 
+The reverse direction — a translated client writing into its own inventory,
+which the creative screen's `set_creative_mode_slot` does — goes through
+`src/translation/item_stack_read.cpp`: the legacy
+`[count][item][added][removed]` stack is read back into a canonical `ItemStack`,
+with damage, enchantments, potion contents and trim decoded and every registry
+id inside them mapped back by name through the same generated tables, and opaque
+components kept as raw bytes under their canonical type id. An item the
+canonical registry cannot name refuses the write instead of writing a guessed
+stack, and a count of zero clears the slot.
+
 The translated play layer now owns a small canonical `Inventory` and projects it
 onto the vanilla 46-slot player menu (`container_set_content`). It handles the
 hotbar selection, block placement through the canonical block-state/placement
 rules, survival block breaking, block drops as translated item entities, and
-item pickup with `take_item_entity`/`remove_entities`. Nearby canonical mobs are
+item pickup with `take_item_entity`/`remove_entities`. The pickup sweep is
+`Player.aiStep`'s, run once per translated tick: the translated play loop is
+woken by a frame, so it waits at most one vanilla tick (50 ms) for one —
+`mc::net::Stream::wait_readable`, answered by `Connection` from `select` — and
+spends an idle wait on that sweep. Frame-driven pickup alone was a real bug — a
+drop whose 10-tick pickup delay outlived the client's last movement packet was
+never taken, which is what stalled `t0-config` (only keep-alives arrived after
+the block break) and dropped `t1-config`'s connection at the same step. The new
+idle path is covered by sanitizer runs: ASan+UBSan `t0-config` and `t1-config`
+both pass with no report, and a TSan build of the same two tests passes with no
+thread warning (the only harness change needed was scaling the test's wall-clock
+deadlines through `PLUSMC_TEST_SLOWDOWN`, because a sanitized server is an order
+of magnitude slower — the waits are deadlines, not assertions).
+
+The canonical session had the same hole from the other side. Its player clock is
+`tick_survival_on_packet`: the survival tick advances when a recognised
+serverbound packet arrives, which is the 20 Hz player tick for a real client
+because a vanilla client sends one packet per game tick. A client that goes
+quiet therefore stops its own tick — a drop under its feet is never taken, an
+effect never expires, regeneration never lands, the pickup delay never finishes
+— until the next frame. That is not vanilla (the server ticks the player whatever
+the client sends), and it showed up as `translated-item-visibility-774`'s
+"the canonical player never took the translated drop" in a full suite: the bot
+teleported onto the drop and then stayed silent. The play loop now waits at most
+50 ms for a frame and spends the idle window on the same
+`tick_survival_on_packet` call the packet path uses (the clock already converts
+elapsed wall time into whole ticks, so a quiet second is twenty ticks, not one),
+followed by the two mirror publishes. Sessions on `PLUSMC_SURVIVAL_CLOCK=packet`
+keep the packet clock exactly as before, so a test that counts ticks is never
+handed extras for keeping quiet. Nearby
+canonical mobs are
 paired to the translated viewer by name-mapped entity type and receive position
 syncs; item entities use the target item-entity type id (71 in both releases,
 not canonical 72).
@@ -274,6 +455,68 @@ canonical client; moving back must respawn them without resending the global
 Player Info entries. It synthesises the wire bytes, so it cannot catch a codec
 shape the real client rejects.
 
+`tests/translated_entity_sync_test.py` pins the entity half of that bridge on
+both translated wires (`translated-entity-sync-774`, `-776`). The scene puts a
+summoner on a `/setblock` floor — the spawn column is air here, so a summoned
+mob otherwise falls out of the world before it can be tracked — summons a cow
+and lists it; the translated peer then walks to the cow's own reported position
+so the pairing sweep runs from a known point. The pairing must carry the cow's
+`set_entity_data` health word in the tier's own packet id and the tier's own
+index: 9 with the float serializer on T0 (26.1/26.2 share 26.3's order) and
+**13** on T1, where 1.20.5 moved health past the arrow and stinger counts and
+index 9 is `DATA_EFFECT_PARTICLES` — the 774 arm also asserts that no word claims
+the canonical index, so a table that kept 26.3's numbering fails instead of
+handing the client a float where it reads a particle list. Animations are
+exercised in both directions: a
+canonical `punch` must reach the translated peer as its own `animate` naming the
+translated client's canonical entity id, and a translated `swing` must reach the
+canonical observer as 26.3 `animate` naming the proxy entity id it was given.
+Both arms were also run against a control build with the three wirings disabled
+(`notify_legacy_animation`, the translated `swing` branch and the T0 metadata
+block) and failed there (`the translated 774 client never saw the canonical
+swing`, `a T0 peer got no mob metadata at all`), so the pair pins the seam rather
+than the scene. The T1 index was pinned the same way: with the generated table's
+`kHealthIndex` reverted to 26.3's 9 and the tree rebuilt, the 774 arm fails with
+"the cow's health word (index 13, float 10.0) never arrived for 774" and the
+seized packet `02 09 03 41200000 ff` (index 9, float 10.0) in the message;
+regenerating the header byte-identically turns it green again — two consecutive
+runs at 13, with 776 still at 9.
+
+`tests/translated_item_visibility_test.py` closes the item half of that item
+(`translated-item-visibility-774`, `-776`). The scene is absolute — `/tp` puts
+the canonical bot on a stone floor the test builds at y=199 around 0,0, and the
+drops are dirt, so both `/setblock ... destroy` and a bare-handed break produce
+one — and each behaviour is asserted on both sides of the wire: (A) a canonical
+drop reaches the translated peer as its own Add Entity (item entity type 71) plus
+Set Entity Data with count 1 and the tier's own dirt id (55 on 26.2, 28 on
+1.21.11); (B) a translated break's drop reaches the canonical observer as Add
+Entity type 72 plus Set Entity Data with canonical dirt 55; (C) the translated
+take sends `take_item_entity` and Remove Entities to that client while the
+canonical viewer gets Remove Entities for the same id, and the canonical player's
+own take sends the canonical `take_item_entity` while the translated peer gets
+Remove Entities; (D) after the pickup the canonical observer sees the picked-up
+dirt in the translated proxy's main hand, and when the canonical player selects
+a slot holding dirt the translated peer sees it in that tier's id. Control run:
+with the five relay calls disabled (`notify_legacy_item_spawned`, the tick's
+data/removal pair, and `drain_item_pickups`' removal/data pair) both arms fail
+(`the canonical drop never reached the translated 776 peer`); restored, they
+pass.
+
+A translated break's drop spawns with no pickup delay, deliberately. A
+translated session has no player tick: its only pickup attempt is a movement
+packet, so a drop still counting down vanilla's ten ticks when the client stops
+moving could never be collected — break a block at your feet, walk off, and the
+drop stays there forever. Vanilla's tick would retry; without one, the drop is
+takeable from the moment it lands, which is also what the pre-slice legacy drop
+did. Canonical block drops keep their delay, because `drain_item_pickups` runs
+on the player tick. This is what `t0-config` and `t1-config` caught: both place,
+break and walk onto the drop in one go, and both hung in their pickup loop until
+the delay was dropped (`t1-config` 1.21.11 and `t0-config` 26.1/26.2 now pass).
+The canonical half of the scene has the mirror-image lesson: this server drains
+a player's queued pickups on its survival clock, which a packet advances, so the
+canonical bot re-teleports itself while it waits for the take — a bot that stood
+still after one `/tp` queued the pickup and never resolved it.
+
 `tests/real_client_smoke_test.py` is the opt-in companion: it launches a
 **supplied** 26.1/26.2 client jar against `plusmc`, validates the jar's own
 `version.json` protocol (775/776), and requires the client to join and stay in
@@ -320,30 +563,103 @@ This slice does **not** claim full T0 survival. Still required for T0:
    crafting-table, storage-container, smithing-table, stonecutter,
    enchanting-table, anvil and merchant screens (including window packets and
    container clicks) are implemented for T0.
-2. **Complete entity coverage:** player-vs-player tracking between translated
-   T0 peers and bidirectional canonical/translated player visibility, including
-   range gating and reverse synched data (health, effects, absorption, flags and
-   equipment), are implemented; mob metadata, animations and
-   canonical/translated item visibility across both populations remain.
-3. **World side effects:** neighbour/redstone updates and plugin events for
-   translated placement and breaking.
+2. **Entity coverage:** player-vs-player tracking between translated T0 peers
+   and bidirectional canonical/translated player visibility, including range
+   gating and reverse synched data (health, effects, absorption, flags and
+   equipment), are implemented. Mob synched data rides the mob pairing on both
+   wires: health as a float at index 9 on T0 and at index **13** on T1, the baby
+   bit at index 16 when set, and swing animations fan out in both directions
+   (`translated-entity-sync-774`, `-776`). The T1 indexes are not hand-written:
+   since 1.20.5 a synched value has no literal index, so
+   `tools/gen_t1_mob_metadata.py` reads the `Builder.define` order out of
+   1.21.11's own obfuscated server jar (through Mojang's server mappings for the
+   same release) and the serializer ids out of `EntityDataSerializers`'
+   initializer, into `t1_mob_metadata.generated.h`; that is also why 1.21.11's
+   health is 13 and not 26.3's 9. The chain the tool walks now reaches
+   `AbstractVillager` and `Villager`, which is what makes a villager's
+   `VillagerData` sendable: its index is inherited bookkeeping, not a constant to
+   remember. 1.21.11 puts it at **18** — the release is *older* than 26.3 yet
+   the value lands one slot earlier, because 26.3 appends `AGE_LOCKED` to
+   `AgeableMob` and a second `Villager` accessor (`DATA_VILLAGER_DATA_FINALIZED`)
+   that 1.21.11 does not have. So T1 gets one word where T0 gets two, and the
+   generator's measurement of `Villager` defining exactly one value is the fact
+   that says so. The payload's registry ids are mapped by name from both
+   releases' reports (`tools/gen_t1_villager_registries.py`), and a type or
+   profession 1.21.11 does not have drops the word instead of naming another
+   villager. Like health, this is the pairing burst only: a career rise is a
+   canonical fan-out and a paired translated peer keeps the level it was paired
+   with.
+   **Living-entity effects are done on both wires as well:** the pairing burst
+   carries `DATA_EFFECT_PARTICLES` (index 10 on T0, **9** on T1) and
+   `DATA_EFFECT_AMBIENCE_ID` (11 / **10**), when the mob has a visible effect —
+   an empty list is the synched default and vanilla's pairing sends nothing for
+   it. Both indexes come out of `t1_mob_metadata.generated.h`. The particle ids
+   inside the list are the tier's own, because `minecraft:particle_type` is a
+   built-in registry that differs per release: `entity_effect` 28 on 26.2,
+   21 on 1.21.11, omens 120/121 vs 111/112 (and 26.1 at 21/113/114), all read
+   from each release's own data-generator report by
+   `tools/gen_particle_ids.py` into `particle_ids.generated.h`. A particle the
+   release does not have drops the whole word rather than shorten the list.
+   That generator also found the canonical side wrong: `effect_particles` had
+   26.2's omen ids baked in, so a 26.3 client was told `vault_connection` /
+   `dust_pillar` where it should draw `raid_omen` / `trial_omen` — a
+   `static_assert` now ties `world/effect.h`'s constants to the generated
+   canonical triple.
+   **Item visibility is done for both populations:** there is one item
+   population (`g_items`), a translated break's drop goes into it, a canonical
+   drop is projected to the translated peers, spawn/data/removal and the take
+   reach both sides, and held stacks are mirrored
+   (`translated-item-visibility-774`, `-776`). **Item components are done on
+   both wires:** T1's patch is filled from 1.21.11's own
+   `data_component_type` ids (`translated-item-components-774` covers damage,
+   enchantments, armour trim, potion contents and the drop of a 26.3-only
+   component).
+3. **World side effects:** done. A translated write runs the neighbour fan-out
+   and the redstone hook (`t0-place-neighbour-wire-775`/`-776`,
+   `t0-neighbour-wire-775`/`-776`, `t1-neighbour-wire`, `t1-place-neighbour-wire`),
+   and both plugin block events fire at the canonical veto point — read the
+   block, fire, cancel or write — on **both** translated wires: 1.21.11 (774,
+   T1) and 26.1/26.2 (775/776, T0). A denial leaves the cell and the held stack
+   alone and corrects the client's prediction in that tier's own block-state
+   numbering (`translated-plugin-block-774`, `translated-plugin-block-776`).
+   Both arms were run against a control build with the two event calls disabled
+   and failed there (`the denied translated placement never reached the log`),
+   so the tests pin the seam rather than the scene.
 
 This slice does **not** claim a T1 client can play. Play entry is not a join;
 still required:
 
 1. **The rest of T1 play:** the player inventory, drops/pickup, nearby
-   item/mob/player tracking, the world clock and weather are served; full entity
-   metadata and the remaining 774 play layouts, then the same for 766–773, are
-   not.
+   item/mob/player tracking, the world clock and weather are served, as is a
+   paired mob's synched data (health, baby bit, a villager's `VillagerData`, the
+   effect-particle list and its ambience byte) in that release's own indexes,
+   and villager trading is served inside the same window layer (the merchant
+   screen and its offer codec, `select_trade`, the take and the offer's use
+   count) and the use key (the consume tick, its completion, the granted effect
+   and the player's own `set_health` word), as are `/gamemode` (a per-connection
+   mode with the Game Event/Player Abilities pair) and the creative screen's
+   `set_creative_mode_slot` with its reverse item-stack projection; the
+   remaining 774 play layouts, then the same for 766–773, are not.
+   An effect
+   that lands *after* the pairing is not resent — the boundary health and the
+   villager data share.
 2. **Content mapping:** item data-component evolution and per-release registry
-   drift between 1.20.5 and 1.21.11. **Blocked for 1.21.11:** the projected
-   component patch needs that release's `data_component_type` registry ids (the
-   id per component name); the captured 1.21.11 configuration carries only the
-   clientconfig enchantment and trim lists, not that registry, so the patch stays
-   empty and no id is invented. The seam is ready: `t1::write_item_stack` writes
-   count, item and an empty patch, and filling an id table from a real
-   `reports/registries.json` is the only missing input — the per-component
-   encoders the T0 path already uses then emit the patch.
+   drift between 1.20.5 and 1.21.11. **1.21.11 is unblocked:** the ids are
+   generated from 1.21.11's own data-generator report
+   (`java -DbundlerMainClass=net.minecraft.data.Main -jar <server.jar> --reports
+   <dir>`, the jar being the cached one whose sha1 matches Mojang's `server.jar`),
+   merged with the captured client-config enchantment/trim lists, by
+   `tools/gen_t1_item_components.py` into `t1_item_components.generated.h`
+   (122 canonical components, 102 exact, 20 absent; damage 3, enchantments 13,
+   potion contents 53→49, trim 58→54). `t1::write_item_stack` now projects them
+   the way the canonical and T0 writers do, sends nothing for a component 1.21.11
+   lacks, and forwards opaque components with remapped type ids. Every payload
+   registry (`potion`, `mob_effect`, `enchantment`, `trim_material`,
+   `trim_pattern`) happens to be id-identical between 26.3 and 1.21.11, so the
+   maps there are protective rather than corrective. Still open for 1.20.5–1.21.10
+   (766–773), which have no report captured in this tree; and the opaque payloads
+   are forwarded, not transcoded, so a component that embeds a canonical
+   registry id can still name the canonical entry — the same caveat as T0.
 3. **Feature policy:** degrade or hide 26.x-only content, with an explicit
    default and per-feature override.
 4. **Old-client fixtures:** real 1.20.5 and 1.21.11 play captures, so layout

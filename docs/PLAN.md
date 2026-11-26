@@ -1302,16 +1302,46 @@ configuration. After Finish Configuration the server enters 1.21.11 Play with Jo
 Game, the load-start event, a view-distance batch of translated terrain, initial
 position and a keep-alive. Movement, chat, the player inventory, block
 placement/breaking, item drops/pickup and nearby item/mob/player tracking are
-implemented; projected item-component patches, full entity metadata and trading
-remain pending. Protocols 766–773 still fail closed. The 774 path also carries
+implemented; projected item-component patches and per-tier entity metadata (the
+health and baby words, a villager's `VillagerData`, and a mob's effect-particle
+list with its ambience byte — whose indexes *and* particle ids are generated
+from each release's own bytecode and data-generator report) are served, and so
+is villager trading (1.21.11's merchant screen, its own offer codec — read out
+of that release's classes — the trade selection, the take and the offer's use
+count). The use key is served too: 1.21.11's `use_item` in air starts and
+finishes a consumable's use on vanilla's 20 Hz clock (the held slot resyncs, a
+drunk potion leaves its bottle, the granted effect rides that release's
+`update_mob_effect`), and the player's own health/food/saturation now reach the
+client as `set_health`. Protocols 766–773 still fail closed. The 774 path also carries
 the level's world clock (Set Time in 1.21.11's `gameTime`/`dayTime`/`tickDayTime`
 shape, at entry and on every `/time`) and the weather tick's rain Game Events, so
 a translated sky matches the canonical one instead of a frozen midnight. `ctest
 -R status-t1` and `ctest -R t1-config` pin the boundary. Tracker:
-`docs/PHASE9.md`. Projecting 1.21.11 item components stays blocked on that
-release's `data_component_type` registry ids, which the captured configuration
-does not contain — no id is invented; the remaining implementable item is full
-entity metadata.
+`docs/PHASE9.md`. 1.21.11's `data_component_type` ids are generated from that
+release's own data-generator report (`tools/gen_t1_item_components.py`), and its
+synched-entity-data indexes and serializer ids from its own bytecode
+(`tools/gen_t1_mob_metadata.py`) — no id is invented, and what remains is the
+rest of the 774 play layouts, and then 766–773.
+
+**Phase 9 — creative mode on a translated connection.** `/gamemode` was one of
+the commands the translated dispatcher refused; it now owns a per-connection
+mode (`PlayState::translated_gamemode`) and sends that release's change-game-mode
+Game Event and Player Abilities, so the client learns the mode it is in instead
+of only the Join Game byte. Every translated interaction path reads it (creative
+break, placement and consume rules, the click layer's creative flag, the food
+check, the peer's tab-list entry), which also means a translated peer can be in
+creative while the server's `--gamemode` stays survival. The creative screen's
+`set_creative_mode_slot` is decoded too, through a new reverse projection
+(`translation/item_stack_read.*` plus each tier's reverse maps): the item, the
+four modelled components and every registry id inside them are mapped back by
+name, opaque components keep their bytes, and an item the canonical registry
+cannot name refuses the write instead of guessing. `t1-config` pins it end to
+end — `/gamemode creative` arrives as event 3 with abilities `0x05` and the
+vanilla speeds, a damaged enchanted sword written through the packet echoes with
+the same item/damage/enchantment ids, a stone stack places without being
+consumed, a break is instant with no drop, and `/gamemode survival` makes the
+same write a no-op. The creative arm runs after the weather window, so a
+longer session cannot turn the rain check flaky.
 
 **Phase 10 started — the JVM bridge's plugin front end.** Nothing can be enabled
 in an embedded JVM before the host knows which jars exist, what each declares and
@@ -1368,10 +1398,345 @@ everything it aims at is already bounded (`read_frame`'s caps and bounded
 inflate, `Reader::string`'s `remaining` check, `ItemRegistry::by_id`'s range
 guard, `Inventory::valid`, the finite/±30 000 000 clamps), and the first
 failures were the harness misreading a JSON disconnect and a hand-built desync.
-The phase's remaining items — a fuzz pass in CI, the crash/leak soak, packaging
-and the data-refresh upgrade story — each need a CI runner, a quiet measurement
-box or an owner decision, named per item in `docs/PHASE11.md`.
+**Phase 11's third slice runs the verification instead of deferring it.** An
+ASan+UBSan build of the server (Apple clang 13, `-fsanitize=address,undefined`,
+`UBSAN_OPTIONS=halt_on_error=1`) passes every suite — t0/t1-config, status-t1,
+wasm 6/6, neighbour 6/6, the three tier gates, commands, hostile-command,
+protocol-robustness, bridge-loader, bridge-startup — with no sanitizer report and
+no server change, because none was warranted. libFuzzer itself cannot link on
+this toolchain (`ld: file not found: …/libclang_rt.fuzzer_osx.a`, quoted in
+`docs/PHASE11.md`), so the repository's deterministic standalone target was
+extended instead: it now also resolves every parsed packet id through the
+dispatch tables for all five states, accepts a corpus directory, and carries five
+new seeds (a 64 MiB decompression bomb behind an 8 MiB `dataLength`, the legal
+`dataLength = 0` branch, an oversized string length, a frame past the cap, a
+VarInt continuation run). 30 000 seeded inputs under ASan+UBSan end `RC=0` with
+no crash and no UB report; `ctest -R fuzz-frame` is the 3000-iteration per-sweep
+form. The soak (`tests/soak_cycles_test.py`, CTest `soak-cycles`) runs 30
+join/play/disconnect cycles against the release binary — 29 MiB baseline,
+peak growth 11 MiB, then a flat 37–40 MiB band — and 20 cycles under ASan with a
+bounded quarantine, plateauing at ~300 MiB; no leak, no abort. The only defects
+the pass found were in this project's own test harnesses (a quiet-window drain
+mistaken for a deadline and a teleport request accepted after its own three-second
+expiry in the commands test, and a hostile-input test that wrote before the join
+burst had drained); all three are fixed. What remains is
+ownership, not engineering: packaging (per-platform archive recommended, blocked
+on data-redistribution terms) and the data-refresh upgrade story (refuse on a
+`DataVersion` mismatch now, migrate when a second release exists), written up
+with options and recommendations in `docs/PHASE11.md` §6–§7. The fuzz pass and
+the leak soak still need a Linux runner for libFuzzer and LeakSanitizer, and the
+exact commands for each are in §8.
 
+
+**Phase 12 started — server-driven content, server half.** §9.6 describes a
+session content manifest, a SHA-256-verified asset cache, data-driven
+registries, typed presentation parameters and sandboxed Lua. The client-facing
+half needs the Phase 14 renderer to consume a registry and a Lua runtime to
+sandbox, neither of which exists here, so the server-owned half landed entire:
+`--content <dir>` loads `content.json` plus a content-addressed `assets/<sha256>`
+store, verifies every asset's size and SHA-256 **before the listener opens**, and
+serves the pack on a new `plusmc:content/v1` plugin channel (`manifest`, `asset`
+by hash, chunked at 30 000 bytes per message so a 32 767-byte plugin message is
+never exceeded). No filename from the wire or the manifest ever reaches the
+filesystem — the hash is both the only key and the only path segment, ids reject
+`..`, `\`, `:` and control characters, and the manifest the client receives is
+rebuilt from verified data rather than copied, so it carries no path and cannot
+be broken by a crafted name. Budgets are per session (4096 requests, 128 MiB
+served) and per pack (1024 assets, 64 MiB each, 512 MiB total); without
+`--content` the channel answers "not enabled" and a stock client is never sent
+anything, and a pack that lies about a hash, names a traversing id, declares an
+oversized asset or is missing a file refuses to boot by reason. `ctest -R
+content-channel` drives all of it against the real server and the canonical
+client, including a 76 800-byte asset across three chunks and an asset swapped on
+disk after boot (re-hashed on every read, so it is refused). The slice caught two
+bugs of its own: `SessionSettings` is captured **by value** into the connection
+handler, so the pack must be loaded before that capture or sessions read a copy
+without it, and `Writer::bytes` appends raw bytes with no length prefix, which
+had eaten one byte per chunk. Tracker: `docs/PHASE12.md`. **The Lua question is settled: no Lua.** The owner
+dropped §9.6's script layer on performance grounds, so content logic stays in
+native C++ plugins and the WASM host, and the manifest's registry half plus the
+typed presentation parameters land with the native client's registry view (they
+have no consumer before it). §6 of that document records the decision and the
+options it rejected.
+
+**Phase 13's server half is done — the join-time pack advertisement.** 13A
+(the `.pmcmod` format, `plusmc-mod pack/verify/extract`, the host/ABI/engine gate
+and `--mods` loading through the native plugin host) was already in the tree.
+The launcher itself needs a client binary to start, so this slice built the half
+that needs none: a server with verified packages and `--mods-url <absolute
+http(s)>` answers the login-plugin channel `plusmc:mods/v1` with a session
+manifest — id, version, archive SHA-256 and size, and the host/engine/API the
+package was actually verified for on this machine, plus the download URL and a
+required flag. The launcher answers `{"accept":true,"sha256":[…]}`; an optional
+pack falls back to vanilla when the client declines or is a stock client
+(vanilla answers an unknown channel unsuccessfully), a required pack turns that
+into a `Login Disconnect` the player can read, and an accept that names another
+archive is a refusal rather than consent. The manifest is a pointer, not a trust
+anchor (the launcher verifies the archive against its hash and the package's own
+signature), and the server never serves the bytes, so no client-chosen path
+exists on the game listener. `ctest -R mods-advert` builds a real signed package,
+boots the real server and drives every row: accepted, declined, silent, wrong
+hash, no `--mods-url` (no probe at all), and `ftp://`/credential-bearing/spaced
+URLs refusing to boot. Tracker: `docs/PHASE13.md`. The launcher core also
+landed: `plusmc-launch --host … --accept` probes the channel, lists what the
+server offers, downloads the archive over TLS (libcurl, redirects capped, the
+declared size as a hard ceiling), checks size and SHA-256 against the manifest,
+runs the 13A preflight with an operator key, and extracts atomically into
+`<cache>/<host>_<port>/<sha256>` with a marker, so a second run is a cache hit
+with no HTTP request; a download that does not match its hash, a package whose id
+differs from the manifest's, or an unsigned package without a key is refused and
+leaves no profile, partial directory or archive behind. `ctest -R launcher` drives
+all of it against a real server and a real loopback HTTP server. That slice also
+closed a server-side gap: one `--mods-url` names one archive, so advertising more
+than one verified package now refuses to boot instead of advertising a set the
+URL cannot fulfil. The launcher then gained the player-visible flows: an
+interactive prompt (install and play / play without mods / cancel, with required
+packs restricted to install or cancel), client launch with the selected profile
+and `PLUSMC_*` environment, activation only after the client exits 0, automatic
+retention of the previous revision when a launch fails, explicit `--rollback`,
+`--remove` with fallback to the newest remaining revision, and `--clear-cache`.
+Two signed revisions sharing one `host:port` profile are exercised by
+`ctest -R launcher-flows`, including a real `plusmc-client` launch and a scripted
+failing launch; the original launcher test and `native-client` remain green.
+Remaining in Phase 13 is the companion client (13C) and catalog trust (13D),
+which need the Phase 14 renderer and a review process.
+
+**The translated item-component contract is now checked on both arms, and the
+idle tick is proven under sanitizers.** `t1-config` used to assert that every
+translated stack carried an empty component patch — true before
+`t1::write_item_stack` projected 1.21.11's `data_component_type` ids, false
+after, which is why it failed on whatever stack happened to carry a component
+that run. The assertion is gone in favour of what it was actually protecting:
+the test now decodes the patch component by component (and fails on an id it
+does not know, because a skipped component mis-frames the next slot) and pins
+the starter inventory's plain stone as carrying **no** components — the config
+path adds none of its own — while the starter pickaxe, sword, chestplate,
+potion and paper carry exactly damage 100, sharpness 3, trim `(5, 18)`, potion
+`49 'Starter Tonic'` and glint override `21`. Two consecutive runs are green.
+The idle-tick pickup path added last pass now has sanitizer coverage: ASan+UBSan
+builds of `t0-config` and `t1-config` pass with no report, and a TSan build of
+both passes with no thread warning. The one harness change that needed was
+`PLUSMC_TEST_SLOWDOWN`, which scales the tests' wall-clock deadlines (not their
+assertions) because an instrumented server is an order of magnitude slower:
+`t0-config` failed under TSan at a 3 s/1.5 s wait that a correct-but-slow server
+could not meet.
+
+**Translated players now pick things up while standing still.** The translated
+play loop is frame-driven — a packet is the only thing that wakes it — so its
+pickup sweep only ran when the client moved. A drop whose ten-tick pickup delay
+outlived the client's last movement packet was therefore never taken, which is
+what made `t0-config` hang (only keep-alives ever arrived after the block break)
+and `t1-config` lose its connection at the same step. `mc::net::Stream` gained a
+`wait_readable` (the `Connection` answers it from `select`, read-ahead included;
+the cipher delegates), and the translated loop now waits at most one vanilla
+tick — 50 ms — for a frame and spends an idle wait on `pickup_legacy_items()`,
+which is what vanilla's `Player.aiStep` gets from the server tick. Both tests
+are green again (`t0-config` 25 s, `t1-config` 97 s, the times they had before),
+and `t0-config`'s pickup wait is now bounded, so a future stall fails in seconds
+naming the missing packet instead of burning ctest's 900 s timeout.
+
+**14B-3 — the client reads a prepared cache, not the jar.** Phase 14B's next
+unit after the title screen was the prepared asset cache, and it is in:
+`plusmc-client --prepare-assets` reads the player's own client jar and asset
+store once and writes a versioned, hash-indexed tree under the user's directory
+(`<root>/<version>/assets/**` plus a `cache.json` of sizes and SHA-1s), built as
+`<version>.new` and renamed into place so an interrupted run cannot look complete.
+The frame loop now reads only that cache — no jar parse at startup, which is what
+`docs/NATIVE-CLIENT.md` §3 asks for — and the title screen reports which cache it
+used. A missing cache is prepared from the install on first use; an entry that no
+longer matches its digest is rebuilt, and with no install left the menu run fails
+and names the file that disagreed: there is no generated fallback, as
+`docs/VANILLA_CLIENT_UI.md` §6 now states. Measured: preparation is 4.8 s once for
+26.3 (11,604 files, 10.3 MB), a warm `--menu-smoke` frame is **0.49 s** against
+**4.7 s** for a run that must prepare first, so the frame loop stopped paying the
+jar's extraction on every start (dropping a per-file temp-file rename, 11k of
+them, took preparation itself from 10.8 s to 4.8 s). `ctest -R asset-cache` runs
+the new `tests/asset_cache_test.py` against a synthetic jar and store: manifest
+digests checked with `hashlib`, `assets/../escape.txt` skipped and never written,
+the rendered frame byte-identical after the install is deleted, one edited byte
+and a missing manifest each making a menu run exit non-zero and name what is
+wrong (no generated art is drawn), and an explicit `--assets` path that does not
+exist reported instead of silently replaced by another install. Next unit: the texture atlas built from that cache.
+
+On the fresh Release/Ninja build the whole suite is green: **207 passed, 0 failed,
+3 expected skips** (`scene-texture-parity`, `mob-grid-ab`, `real-client-smoke`),
+210 tests in 1402 s (`build-buffy/ctest-14b3b.log`). One earlier run of the same
+binary had `entity-relay-visibility` fail its pre-slice arm at 1.73 writes per
+payload against a 1.8 floor; that arm's average is timing-dependent by
+construction (B is out of range while the entities spawn and walks in later, so
+early payloads can only be written once) and it is green twice in isolation and
+in the full run, so it is recorded as a load flake in an area this slice does not
+touch, not as a regression. ASan+UBSan built `plusmc-client` and ran
+`asset-cache`, `client-window` and a real 26.3 `--prepare-assets` (11,604 files)
+with **0 reports**.
+
+**14B-4 — the block atlas, from the cache.** Step 2 of `docs/PHASE14.md` §4 is
+in: `client/atlas.cpp` packs the prepared cache's `textures/block/*.png` into a
+256×256 RGBA atlas — a 16×16 grid of 16×16 tiles in sorted path order — with a
+four-level mip chain built **per tile** (an alpha-weighted 2×2 average), so no
+filter crosses a tile boundary. Each file is hash-checked against the cache
+manifest before it is decoded, animated strips contribute their first frame, and
+non-16×16 images are skipped rather than guessed at; the client jar is never
+opened outside preparation, and the test deletes both the jar and the asset store
+before rendering anything. The scene's flat checker ground is replaced by rows of
+the game's own block textures that grow toward the viewer and sample the mip that
+matches their size (`--render-smoke`, `--scene`), and `--atlas-smoke [--atlas-mip
+N]` renders the atlas itself one texel per pixel. The atlas is built only for
+runs that draw blocks: on an idle machine building it costs **0.15 s**
+(`--atlas-smoke` 0.64 s against `--menu-smoke` 0.49 s before the guard), which a
+title screen cannot use, so it is skipped there — measured under load the
+difference is inside the noise (0.99 s vs 1.01 s; minima 0.77 vs 0.87), which is
+why the idle numbers are the ones that justify the guard. `ctest -R asset-atlas`
+(`tests/asset_atlas_test.py`) compares the atlas **texel for texel** with the
+cache's PNGs (and `hashlib` digests), compares mip 1 with an average computed
+independently in the test, renders the scene with the jar and store deleted,
+checks the ground carries the textures' colours, that two runs are byte-identical
+and that a cache-less run still draws the checker. On a fresh Release
+configure+build the full suite is **208 passed, 0 failed, 3 expected skips** out of
+211 (1543.63 s, `build-buffy/ctest-atlas.log`), and ASan+UBSan ran `asset-atlas`,
+`asset-cache`, `client-window` and a real 26.3 atlas render with **0 reports**.
+**Chunk meshing has landed on the window path (14B-5).** `plusmc-client --world`
+joins a server, keeps the spawn chunk batch and draws it in first person;
+`--world-smoke frame.ppm` renders one frame offscreen. The chunk body is decoded
+section by section (paletted containers, registry ids, light masks) with no jar
+access, the registry ids are resolved through the shared block-state table, and
+each visible face becomes a quad carrying its atlas tile and the light of the
+cell it looks into — through vanilla's lightmap ramp, `0.15 + 0.85 * light / 15` —
+times vanilla's face brightness. Chunks are meshed in column order, so a batch is
+the same quad list and the same frame every run; two sessions are compared by
+batch, not pixel by pixel, since the server keeps ticking its world between them. A perspective-correct,
+z-buffered CPU rasteriser draws them (SDL's geometry path is affine and has no
+depth buffer). The atlas grid had to grow: a real 26.3 cache holds 1251 block
+textures, so the fixed 16×16 grid 14B-4 shipped left `stone`, `dirt` and most of
+the world without a tile — it is 32 columns with as many rows as needed (512×656
+for 26.3), while a small cache still gets the 256×256 atlas.
+`ctest -R world-mesh` (`tests/world_mesh_test.py`) runs a real 26.3 server, joins
+with the install directory deleted, and checks the batch, the quads, the camera
+(the packet's position and look), every near-ground pixel as a cache texture
+its light and a face shade, two byte-identical frames of one batch, two sessions
+that agree on the batch, and the untextured report. Meshing a 49-chunk batch takes
+**113 ms** after two caches (best of three; **735 ms** before them, byte-identical
+image), and the frame draws 208,952 quads in ~51 ms. On a fresh out-of-tree
+Release build (`build-fresh`) the full suite is **210 passed, 0 failed, 3 expected
+skips** out of 213 (1651.78 s, `build-buffy/verify-final.log`), and ASan+UBSan ran
+`world-mesh` and `asset-atlas` with **0 reports**.
+**14B-6 — the camera moves.** Input is in: `--world` captures the mouse on
+click (Escape releases), relative motion turns yaw/pitch (0.15°/pixel, pitch
+clamped), and WASD/arrows, Shift and Space move and jump a local player;
+`client/player.cpp` is a pure 0.6×1.8×0.6 AABB with axis-separated bisected
+contacts against the decoded spawn batch, using the shared registry's
+`blocksMotion()` predicate (walk 4.317 m/s, sprint 5.612, jump 8.4 m/s under
+32 m/s² gravity, eye `feet + 1.62`). `ctest -R client-player` pins the signs,
+speeds, wall contact and jump; `--world --window --frames 2` is the live path
+smoke (49 chunks, 110,524 quads). These moves are local — full player
+physics/reconciliation is 14C. Details: `docs/PHASE14.md` §2f.
+**14B-5b — the world streams, which completes 14B.** `--world` keeps the session
+open instead of stopping at the spawn batch: the client sends its position at
+vanilla's 20 Hz cadence, the server moves its chunk centre and streams one batch
+of the missing columns per crossing, and the client holds exactly the announced
+square. The server sends no Forget Level Chunk, so `client/chunk_store.cpp`
+prunes on Set Chunk Cache Center against the advertised radius, and a chunk the
+server queued before a prune is dropped on arrival — the held set is bounded by
+`(2r+1)^2`, 49 at view distance 3. Meshing is per column: `client/chunk_mesh.cpp`
+resolves block names and tiles once per session (`MeshCache`), keeps one quad
+list per column, rebuilds only the columns an arrival or an unload can change
+(and invalidates the four neighbours of a dropped column itself), and
+`client/raster.cpp` draws those lists in place, so a frame that streams nothing
+meshes nothing and a frame that does copies no quads. Measured on the release
+build against a real 26.3 server: a 48-block walk (10.6 s) crosses three chunk
+boundaries, 15 columns arrive and 15 are pruned, 49 are held throughout, 249
+position packets are sent, 79 columns are meshed at 3.0–3.5 ms each, and the
+incremental mesh equals a from-scratch rebuild. `ctest -R world-stream` is the
+end-to-end path (walk, settle on the full square, textured frame, two identical
+frames); `ctest -R client-stream` pins the store, seams and budget with no
+server. Details: `docs/PHASE14.md` §2g.
+
+**14C-1 — a click breaks and places.** The first 14C slice is the interaction
+loop end to end: `client/picking.cpp` casts the crosshair's ray with the shared
+`mc::world::clip_solids` walk (the one the server's arrows use) against the
+client's own store, so both sides agree on the block and on the face ordinal the
+wire carries; `LiveSession` sends `player_action`/`use_item_on` with a sequence,
+applies the `block_update` that comes back through a palette write
+(`ChunkStore::set_state`, which appends an unseen state and reports a cell it
+does not hold), and counts the `block_changed_ack` — which the server sends for
+refused actions too, so a prediction is never left hanging. The window binds
+left click to dig (creative: one START; survival: START on press, STOP on
+release), right click to place, keys 1–4 to the hotbar, and draws a crosshair
+only while a window is open; a creative session seeds four hotbar slots with the
+same `set_creative_mode_slot` write the inventory screen will send, because an
+empty hand cannot place. `--world-interact <ppm>` is the click path with no
+event loop, and `ctest -R world-interact` is its test; `ctest -R client-picking`
+pins the six faces, the cursor, the reach, a chunk seam and the store's write
+path with no window at all. Measured: 0.51 µs per pick (20,000 casts), break 2 ms
+and place 0 ms against a local server, 2 updates / 2 acks, and the edited
+columns' incremental mesh equals a from-scratch rebuild. On a tree rebuilt before
+the run (`build-phase9`, Release) the full suite is **214 passed, 0 failed, 3
+expected skips** out of 217 (1418.85 s); 14C-2 adds `client-entities` and
+`entity-stream` on top of that, run focused on the same build. Details:
+`docs/PHASE14.md` §2h.
+
+**14C-2 — other entities.** The server's tracked-entity relay is now read end to
+end: `client/entity_store.{h,cpp}` decodes the canonical 777 Add Entity (LpVec3
+velocity, three rotation bytes), Entity Position Sync (26.3's `PositionPath`
+type plus the end position — not the translated builder's velocity triple, which
+is what a client on this protocol never receives) and Remove Entities, and keeps
+an id-ordered map with the spawn/re-pair distinction and the sync's merge.
+`LiveSession::poll` applies them and counts spawns, removals and syncs; Set
+Entity Data is counted, not decoded (its body is framed, so skipping it cannot
+misalign the stream, and this slice reads no synched value), and the
+relative-move packets are not emitted by this server, so there is no decoder for
+them. The frame draws each entity as a camera-facing quad in the terrain's own
+depth buffer, one flat colour per type, rebuilt from the store every frame. Two
+packets are the whole source: a store never predicts an entity's motion.
+Measured: 0.016 µs per applied sync; one summoned pig paired in 988 ms, 6.47
+blocks away, 20 syncs and 1,818 billboard pixels over 91,130 terrain pixels; after
+`/mobs kill` the Remove Entities lands and the second frame has no billboard and
+no pixel of the pig's colour; a real second client's player pairs through the
+same store at type 159 and 12.11 blocks, 760 pixels. `ctest -R client-entities`
+and `ctest -R entity-stream` are the unit and end-to-end tests. Details:
+`docs/PHASE14.md` §2i.
+
+**The canonical player got the same idle clock.** The 26.x play loop's survival
+tick lived inside `tick_survival_on_packet`, so a player who sent nothing did not
+tick: a drop under their feet was never taken, an effect never expired,
+regeneration never landed, the pickup delay never finished — until the next
+frame. A real vanilla client sends a packet every game tick, which is why this
+survived so long; a bot that teleports onto a drop and then stays silent does
+not, which is exactly how the full suite failed
+`translated-item-visibility-774` (`the canonical player never took the
+translated drop`, twice, 40 s apart). The loop now waits at most 50 ms for a
+frame and spends the idle window on the same clock the packet path uses — wall
+time already converts to whole ticks, so a quiet second is twenty ticks — plus
+the two mirror publishes. `PLUSMC_SURVIVAL_CLOCK=packet` sessions are untouched,
+so a tick-counting test still gets one tick per packet and no extras.
+
+**Long waits around the suite are deadlines, not packet counts.** Five tests
+that shared the box with a concurrent build failed in ways that were all one
+bug: a single quiet window or a short poke budget for something the tick thread
+had not produced yet. `dragon_fight_test.py` waited for `y > start_y + 9.0` when
+the dragon settles at +8.5 and needs ticks rather than a stopwatch;
+`plugin_test.py` read `/invget` and the primed TNT's `/entities` listing from one
+2 s drain (both now use the file's own `wait_for_chat`);
+`translated_item_visibility_test.py` poked the canonical take 32 times (8 s) and
+now works against `STEP_TIMEOUT`. Each was reproduced red and then green, and
+every previously failing test was re-run at least twice against the same binary.
+
+**Phase 14's first visible slice — the native client renders a frame.** With the
+owner's two decisions recorded (vendor SDL3 for the window layer; build the
+asset cache from the player's own client jar; no Lua anywhere), 14B-1 landed:
+`third_party/SDL3` is `release-3.4.20` with only tests/examples/docs/IDE projects
+removed, wired static-only into CMake behind `-DPLUSMC_CLIENT_WINDOW=OFF`, and
+`plusmc-client --window` opens a window that presents frames while
+`--render-smoke frame.ppm` renders one frame offscreen as a PPM. Rendering always
+goes through a software surface, so the same pixels come out with or without a
+display and `ctest -R client-window` checks the frame headless with SDL's dummy
+video driver: the sky gradient, sun, ground and HUD regions are distinct, two
+runs are byte-identical (the frame reads no clock, which is what makes a future
+screenshot comparison mean anything), `--window` presents a fixed frame count
+and exits, an unusable video driver fails with a message, and a malformed
+`--size` is refused before rendering. That is not a playable client: the scene
+is a placeholder until 14B's prepared asset cache and chunk meshing replace it,
+which is the next unit and needs no GPU. Tracker: `docs/PHASE14.md`.
 
 **The crowded write path no longer has a global lock.** §8's 118.9 ms at 200
 clustered movers was four costs, not one: a single `g_write_mutex` for every
