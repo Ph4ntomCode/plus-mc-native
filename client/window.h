@@ -168,6 +168,10 @@ struct WindowSummary {
   int entity_moves = 0;
   int entity_data = 0;
   int entity_held = 0;
+  // The type ids entity_held counted, in id order. A run that paired with two
+  // things reports both (a pig and a player, say) instead of only "2", so a
+  // failure names what paired rather than just counting it.
+  std::vector<int> entity_held_types;
   int entity_nearest_id = -1;
   int entity_nearest_type = -1;
   double entity_nearest_distance = 0;
@@ -179,6 +183,9 @@ struct WindowSummary {
   // billboard really left with the entity).
   bool entity_removed_seen = false;
   int entity_held_after_removal = -1;
+  // The type ids that count still counted: empty when the kill really emptied
+  // the store, and the survivor's own type when it did not.
+  std::vector<int> entity_held_after_removal_types;
   double entity_removed_wait_ms = 0;
   int entity_removed_billboards = 0;
   long long entity_removed_pixels = 0;

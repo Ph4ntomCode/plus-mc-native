@@ -300,6 +300,16 @@ bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width,
 
 #endif // PLUSMC_HAVE_SDL3
 
+// Snapshot the held set into a summary count and its type ids: one pass, one
+// order (the store's, by id), so the two fields can never disagree.
+void record_held(const EntityStore& store, int* held, std::vector<int>* types) {
+  const std::vector<Entity> entities = store.ordered();
+  *held = static_cast<int>(entities.size());
+  types->clear();
+  for (const Entity& entity : entities)
+    types->push_back(entity.type);
+}
+
 } // namespace
 
 int run_window(const WindowOptions& options, WindowSummary* summary) {
@@ -928,7 +938,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       out.entity_nearest_distance = distance;
       out.entity_colour = billboard_colour(nearest->type);
       // What the smoke's own frame held, before a removal run waits one out.
-      out.entity_held = static_cast<int>(session.entities().size());
+      record_held(session.entities(), &out.entity_held, &out.entity_held_types);
       // The smoke aims the camera at the entity before drawing, the same way the
       // interaction smoke looks down: the frame has to show the thing under test
       // without a human turning the mouse. Yaw 0 faces +Z and pitch is positive
@@ -1128,7 +1138,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             out.entity_removed_seen = session.entities().empty() &&
                                       session.entity_removals() > removals_before;
           }
-          out.entity_held_after_removal = static_cast<int>(session.entities().size());
+          record_held(session.entities(), &out.entity_held_after_removal,
+                      &out.entity_held_after_removal_types);
         } else if (frame_index == 1 && entity_removed_frame.empty()) {
           entity_removed_frame.assign(frame, frame + pixels);
           out.entity_removed_billboards = world_stats.billboards;
@@ -1358,7 +1369,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   // A removal run reports what it held when the first frame was drawn (the
   // smoke set it); every other run reports the store as it ended.
   if (!options.world_entities)
-    out.entity_held = static_cast<int>(session.entities().size());
+    record_held(session.entities(), &out.entity_held, &out.entity_held_types);
   // A removal run's world_stats are the last frame's (drawn without the entity);
   // the run recorded the frame with it above.
   if (options.entity_removed_screenshot.empty()) {

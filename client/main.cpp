@@ -13,6 +13,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -124,6 +125,19 @@ std::string json_escape(std::string_view text) {
       }
     }
   }
+  return out;
+}
+
+// A list of integers, for the summaries that carry one (the entity types a run
+// held, in id order).
+std::string json_ints(const std::vector<int>& values) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    if (i != 0)
+      out += ',';
+    out += std::to_string(values[i]);
+  }
+  out += ']';
   return out;
 }
 
@@ -569,6 +583,8 @@ int main(int argc, char** argv) {
                 << ",\"entity_moves\":" << window_summary.entity_moves
                 << ",\"entity_data\":" << window_summary.entity_data
                 << ",\"entity_held\":" << window_summary.entity_held
+                << ",\"entity_held_types\":"
+                << json_ints(window_summary.entity_held_types)
                 << ",\"entity_nearest_id\":" << window_summary.entity_nearest_id
                 << ",\"entity_nearest_type\":" << window_summary.entity_nearest_type
                 << ",\"entity_nearest_distance\":"
@@ -581,6 +597,8 @@ int main(int argc, char** argv) {
                 << (window_summary.entity_removed_seen ? "true" : "false")
                 << ",\"entity_held_after_removal\":"
                 << window_summary.entity_held_after_removal
+                << ",\"entity_held_after_removal_types\":"
+                << json_ints(window_summary.entity_held_after_removal_types)
                 << ",\"entity_removed_wait_ms\":" << window_summary.entity_removed_wait_ms
                 << ",\"entity_removed_billboards\":"
                 << window_summary.entity_removed_billboards
@@ -653,7 +671,8 @@ int main(int argc, char** argv) {
       if (window_summary.entity_spawns > 0 || window_summary.entity_held > 0)
         std::cout << "entities: " << window_summary.entity_spawns << " spawned, "
                   << window_summary.entity_removals << " removed, "
-                  << window_summary.entity_held << " held, "
+                  << window_summary.entity_held << " held ["
+                  << json_ints(window_summary.entity_held_types) << "], "
                   << window_summary.entity_moves << " position syncs, "
                   << window_summary.entity_data << " data packets; nearest "
                   << window_summary.entity_nearest_id << " (type "
@@ -665,7 +684,9 @@ int main(int argc, char** argv) {
       if (window_summary.entity_held_after_removal >= 0)
         std::cout << "; removed " << window_summary.entity_removals << " after "
                   << window_summary.entity_removed_wait_ms << " ms, "
-                  << window_summary.entity_held_after_removal << " held, second frame "
+                  << window_summary.entity_held_after_removal << " held ["
+                  << json_ints(window_summary.entity_held_after_removal_types)
+                  << "], second frame "
                   << window_summary.entity_removed_billboards << " billboard(s), "
                   << window_summary.entity_removed_pixels << " pixels";
       std::cout << "\n";
