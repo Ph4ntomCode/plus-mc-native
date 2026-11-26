@@ -1,0 +1,64 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching src/server/session.cpp's translated play loop and legacy writers, tests/translated_entity_sync_test.py, or the T1 rows of docs/PHASE9.md and docs/PLAN.md)",
+  "kind": "task completion: the use key on the T1 (1.21.11 / protocol 774) translated wire — `use_item` in air, its consume tick and completion, the granted effect, and the player's own `set_health` — the next fail-closed gap after trading",
+  "status": "Completed",
+  "claim": "src/server/session.cpp (a `use_item` branch in the translated play loop, the wall-clock use tick, `complete_translated_item_use`, the 774 `set_health`/`update_mob_effect`/`remove_mob_effect` writers, the entry status-bar send, and RELEASE_USE_ITEM in the player-action handler), tests/translated_entity_sync_test.py (scene A5: entry set_health, the potion moved to the hotbar and drunk, the glass-bottle remainder, the granted night vision), docs/PHASE9.md (status header, T1 tier row, a §3 bullet with the measured shapes, §5) and docs/PLAN.md (the T1 paragraph)",
+  "why_this_slice": [
+    "docs/PHASE9.md listed what T1 still lacked as 'the remaining 774 play layouts', and the translated play loop had no `use_item` branch at all: a 1.21.11 client's right-click in air — the fourth interaction verb, after block, entity and the new trading window — fell through the dispatch and was dropped without a word. Everything the canonical path does for that packet existed (`handle_use_item`, `complete_item_use`, the use tick in `tick_survival_on_packet`); what did not exist was any way for a translated connection to reach it, because its completion ends in canonical writers.",
+    "The same gap hid a second one: a translated connection is not a canonical `Player`, so nothing on this server ever wrote its `set_health`. Its health bar had no number behind it, and there was nowhere for a consume's result to be reported.",
+    "The two shapes were measured from 1.21.11's own obfuscated server jar rather than assumed from 26.3, because that is what the previous slices did and what the release's `use_item` decode needed: the serverbound layout, the consumable's tick, and the three clientbound words a drink needs."
+  ],
+  "captured_ids": {
+    "source": "the cached 1.21.11 server jar at build-verify-buffy/buffy-scratch/bundler/META-INF/versions/1.21.11/server-1.21.11.jar, read through Mojang's 1.21.11 server mappings (build-verify-buffy/buffy-scratch/12111-server.txt): class names from the mappings, then `javap -p -c` on the extracted classes",
+    "ServerboundUseItemPacket (akf)": "the private writer is `[hand: wx.a(Enum)][sequence: wx.c(I) = varint][yRot: wx.a(F)][xRot: wx.a(F)]` — hand, sequence, two floats, and nothing else",
+    "ClientboundSetHealthPacket (agu)": "`[health: wx.a(F)][food: wx.c(I) = varint][saturation: wx.a(F)]`, no entity id; the packet always describes its reader",
+    "ClientboundUpdateMobEffectPacket (ahv)": "`[entity id: xq.c][effect: holder registry codec][amplifier: xq.c][duration: xq.c][flags: xq.l(byte)]`; the four flag bits are the release's own static fields",
+    "ClientboundRemoveMobEffectPacket (afw)": "record components (entity id, effect holder), written in that order",
+    "ServerboundPlayerActionPacket (aji)": "`[action enum][BlockPos packed long][direction varint][sequence varint]`; RELEASE_USE_ITEM is action 5 (already the ordinal the translated handler reads)",
+    "potion item row": "src/world/item_registry.h: `minecraft:potion` is canonical 1271, max stack 1, consume_ticks **32**, use_remainder **1270 (glass bottle) x1**, no food component — so `Player.canEat`'s food gate does not apply to it and a drunk potion leaves the bottle behind",
+    "774 item ids": "`minecraft:potion` 1121 and `minecraft:glass_bottle` 1120 (t1_registries.generated.h: canonical 1271 -> 1121, 1270 -> 1120)",
+    "effect id": "`minecraft:night_vision` is 15 in the released mob-effect registry (effect_table.h's index is the protocol id, and the id is id-identical between 26.3 and 1.21.11)"
+  },
+  "what_landed": {
+    "src/server/session.cpp (dispatch)": "A `use_item` branch after `set_carried_item`: decodes 1.21.11's `[varint hand][varint sequence][f32 yRot][f32 xRot]`, refuses the off hand, a dead player and an empty hand, then refuses **by name** the three kinds this wire cannot finish (shield, bow, throwable potion/snowball/egg/enderpearl — each needs a clientbound layout: the using-item metadata, the draw's release, a projectile spawn), then applies vanilla's own gates: `consume_ticks == 0` is a PASS, the cooldown group's gate, and `Player.canEat` for a food item. It then starts the use in the shared PlayState fields.",
+    "src/server/session.cpp (tick)": "`tick_translated_item_use` advances `use_ticks_left` on the loop's 50 ms idle clock, capped at 20 catch-up ticks, because `LivingEntity.updateUsingItem` runs at 20 Hz whether or not a frame arrives — the same clock `tick_survival_on_packet` reads for canonical players.",
+    "src/server/session.cpp (completion)": "`complete_translated_item_use` mirrors `complete_item_use`'s order (food, the stack's own consumable listener — the potion contents read before the shrink — then the shrink and the use remainder) but ends in translated writers: a full menu resync, the granted effect, and the status bar. It refuses whole rather than half-applies: an item with `on_consume_effects` (a chorus fruit's hop, effect removals), an effect event it cannot express (damage/absorption ride the canonical damage pipeline), and — on T0 only — a drink that grants a lasting effect, because 26.1/26.2 have no measured effect layout in this tree.",
+    "src/server/session.cpp (writers)": "`make_legacy_set_health`, `make_legacy_update_mob_effect` and `make_legacy_remove_mob_effect`, all built over `translated_clientbound_id` so the id is the tier's own (774: set_health 0x66, update_mob_effect 0x82, remove_mob_effect 0x4c).",
+    "src/server/session.cpp (entry and player_action)": "`send_translated_health` uses `SurvivalState::health_packet_due`/`mark_health_sent` — `ServerPlayer.doTick`'s own guard, whose sentinels start at -1.0e8 so the first call always sends — and is called once after the entry's position handoff, where a real tick's first send would land. `player_action` action 5 (RELEASE_USE_ITEM) now clears the pending use, which is the whole of `LivingEntity.releaseUsing` for a consumable.",
+    "tests/translated_entity_sync_test.py (A5)": "A new scene before the trading one, 774-only (the T1-gated writers), which asserts the join's `set_health` (20.0, 20, 5.0); moves the starter tonic from inventory slot 12 to the hotbar with two shift-clicks (each click carries the revision it believes and is retried on the resync that answers a stale one); selects the hotbar slot; sends `use_item`; then polls until the menu resyncs and asserts the hand is exactly 1x 1120 (the glass bottle), no potion is left anywhere, and the granted effect is night vision (15) for 200 ticks at amplifier 0 in an `update_mob_effect` that names a real entity and is not ambient.",
+    "docs/PHASE9.md / docs/PLAN.md": "Header, T1 tier row, a §3 bullet carrying the measured layouts and the refusals, and §5's T1 list now say the use key and the status bar are served, and that what remains is the rest of the 774 play layouts and then 766–773."
+  },
+  "bugs_found_and_fixed": [
+    "src/server/session.cpp: the translated play loop had no `use_item` branch, so a 1.21.11 client's right-click in air was dropped silently — no consume, no slot update, no way to eat or drink.",
+    "src/server/session.cpp: a translated connection never received `set_health` at all, so its own health/food bar was never given a number by the server; the join now carries one and every move thereafter does.",
+    "tests/translated_entity_sync_test.py: the first version of A5 waited a fixed 4 s for the consume and failed under a loaded `ctest` run while passing standalone; it now polls for the bottle for up to 15 s, because load stretches the server's iterations, not the tick the use is counted in.",
+    "tests/translated_entity_sync_test.py: the first version read the potion at menu slot 21, assuming the menu's main-inventory block started at 9 and the inventory's at 9 — they are the same number for the player menu, so the potion is menu slot 12 and 21 is a starter emerald stack."
+  ],
+  "control": "The `use_item` branch's name was changed to an unknown one and the tree rebuilt (BUILD_RC=0): translated-entity-sync-774 then failed at exactly the new assertion — 'drinking the potion never resynced the player menu: [(43, ...)]' — i.e. the pre-slice behaviour, with the rest of the arm (pairing, villager data, particles, trading, swings) untouched. The branch was restored and rebuilt before the runs below.",
+  "result": {
+    "build": "incremental rebuild of build-verify-buffy (`cmake --build build-verify-buffy --target plusmc -j8`): BUILD_RC=0, session.cpp compiled and linked clean",
+    "translated-entity-sync-774": "PASS 26.49 s under `ctest` (and two further direct runs green): '[A5] 774: the join carried set_health (20.0, 20, 5.0); the use key drank the potion into 1x item 1120 (the glass bottle) and granted effect 15 for 200 ticks at amplifier 0'",
+    "translated-entity-sync-776": "PASS 31.41 s under `ctest` — the T0 arm is untouched by the slice (its writers are 774-gated) and still green",
+    "control (the `use_item` branch removed, rebuilt)": "RED — 'drinking the potion never resynced the player menu: [(43, ...)]', the pre-slice behaviour",
+    "neighbours (same build, `ctest -R` of the translation suites)": "effects PASS 44.95 s, translated-plugin-block-774 PASS 230.45 s, translated-plugin-block-776 PASS 23.69 s, translated-entity-sync-776 PASS 29.17 s in the same run; NEIGHBOUR_RC=8 only because of the two reds below",
+    "t1-config": "RED (104.58 s) at the *creative slot* scene a concurrent agent is adding in the same working tree ('creative slot: item 936 damage 100, sharpness 3', then (None, False)); every scene before it — entry (now carrying the new set_health), inventory, components, placement, breaking, pickup, movement, chat, commands, /gamemode — passed, and this slice does not touch `set_creative_mode_slot`",
+    "t0-config": "RED (5.59 s) because `/gamemode creative` now succeeds on the translated wire (a concurrent agent's in-flight slice) while tests/t0_config_test.py still expects the old 'That command is not available on a translated connection yet.' refusal; this slice does not touch the command path",
+    "full serial suite": "NOT RUN: the working tree currently carries the other agent's in-flight `/gamemode` + creative-slot slice, whose two reds above are their own and would make a suite total say nothing about this slice. The translation suites that can exercise this code were run instead (list above)."
+  },
+  "not_run": [
+    "a real 1.21.11 client pressing right-click — the actor is the project's own per-tier wire client, as in every other translated test",
+    "the food path end to end: `Player.canEat` is implemented and gated exactly as vanilla, but a translated state has no hunger tick yet, so nothing can make it hungry and a food item is refused in practice (a food-free consumable is what A5 drinks)",
+    "the shield's block, the bow's draw and the throwables: each is refused by name on this wire until its clientbound layout (the using-item metadata, the draw's release, a projectile spawn) exists",
+    "the T0 use key: 26.1/26.2 have no measured `update_mob_effect` layout in this tree, so a T0 drink that grants a lasting effect is refused whole, and no T0 health word is sent",
+    "the rest of the 774 play layouts (creative-slot writes, recipe book, sign editing, vehicles) and 766–773, which docs/PHASE9.md still lists as open"
+  ],
+  "files": [
+    "src/server/session.cpp",
+    "tests/translated_entity_sync_test.py",
+    "docs/PHASE9.md",
+    "docs/PLAN.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

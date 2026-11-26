@@ -1,0 +1,70 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching src/server/session.cpp's translated mob pairing (make_legacy_villager_data / track_mobs), src/translation/t1_content.{h,cpp}, the generated translation tables, tools/gen_t1_mob_metadata.py, tools/gen_t1_villager_registries.py, tests/translated_entity_sync_test.py, docs/PHASE9.md §5, docs/PLAN.md's Phase 9 note)",
+  "kind": "task completion: T1 (1.21.11) villager `VillagerData` — the index read out of the release's own bytecode chain, the two registry ids read out of both releases' own data-generator reports",
+  "status": "Completed",
+  "timestamp": "2026-11-18T18:20:00Z",
+  "claim": "src/translation/t1_mob_metadata.generated.h (regenerated: the chain now reaches AbstractVillager/Villager, kVillagerDataIndex = 18), tools/gen_t1_mob_metadata.py (the two classes added to the walked chain), tools/gen_t1_villager_registries.py (new), src/translation/t1_villager_registries.generated.h (new), src/translation/t1_content.cpp (write_entity_data_villager), src/translation/t1_content.h, src/server/session.cpp (make_legacy_villager_data now tier-aware; the `if (t0_play)` gate around the pairing's villager word removed), tests/translated_entity_sync_test.py (both arms now decode the villager word), tests/translated_item_visibility_test.py (its canonical-take step now drives the player tick), docs/PHASE9.md (status header, tier table T1 row, §5 items 1 and 2), docs/PLAN.md (the Phase 9 progress note)",
+  "why_this_slice": [
+    "docs/PHASE9.md §5 named T1's villager `VillagerData` as the next gap: 'its index sits behind the whole Mob -> AgeableMob -> ... -> Villager chain, which this generator does not cover, so it is a gap (the client draws a default profession) rather than a wrong payload'. `track_mobs` therefore wrote the villager word only `if (view.villager && t0_play)`.",
+    "The index is not a table entry to remember: it is the position of `Villager.DATA_VILLAGER_DATA` in the `Builder.define` calls of the class chain, and the existing generator already walks that chain from `Entity` down. The fix is to let the walk go two classes further — `AbstractVillager` then `Villager` — and read what the release's own bytecode says, exactly the way health's 13 was derived.",
+    "The payload's two registry ids are the other half. `VillagerData.STREAM_CODEC` is `type, profession, level` as varints, and the first two are `minecraft:villager_type` / `minecraft:villager_profession` ids. Neither registry is part of the synchronized configuration set, so their ids come from each release's own data-generator report — the same source and shape the item-component map already uses."
+  ],
+  "captured_ids": {
+    "source": "1.21.11 server jar (the cached bundler's inner `META-INF/versions/1.21.11/server-1.21.11.jar`) + that release's Mojang server mappings, and both releases' `generated/reports/registries.json` (26.3 and 1.21.11)",
+    "bytecode tool": "tools/gen_t1_mob_metadata.py — resolves the official class names through the mappings, extracts them, `javap -p -c` them, and replays the getstatic/invokestatic order the runtime uses",
+    "chain 1.21.11": "Entity 8, LivingEntity 7 (health 13), Mob 1 (flags 15), AgeableMob 1 (baby 16), AbstractVillager 1 (DATA_UNHAPPY_COUNTER 17), Villager 1 (DATA_VILLAGER_DATA 18)",
+    "serializer": "VILLAGER_DATA = 18 in 1.21.11's EntityDataSerializers initializer (39 serializers registered)",
+    "the number that moved": "26.3 puts `DATA_VILLAGER_DATA` at 19: its AgeableMob appends AGE_LOCKED after the baby bit and its Villager defines a second value (DATA_VILLAGER_DATA_FINALIZED at 20). 1.21.11 appends neither, so the same value is one slot earlier — the release is older and has *fewer* inherited words, which is why a hand-written 'villager is 19' table would have been wrong there.",
+    "registry ids": "26.3 and 1.21.11 both register villager types as desert 0, jungle 1, plains 2, savanna 3, snow 4, swamp 5, taiga 6 and professions as none 0, armorer 1, butcher 2, cartographer 3, cleric 4, farmer 5, fisherman 6, fletcher 7, leatherworker 8, librarian 9, mason 10, nitwit 11, shepherd 12, toolsmith 13, weaponsmith 14 — generated, not assumed: the tool fails if a name has no counterpart, and the header lists the mapping it emitted",
+    "engine agreement": "the canonical ids the engine writes are `world/trade.h`'s enum and `world/trade.cpp`'s kTypeNames/kProfessionNames; both lists are exactly the 26.3 report's order, which is what lets the generated arrays be indexed by the canonical id"
+  },
+  "what_landed": {
+    "tools/gen_t1_mob_metadata.py": "ENTITY_CLASSES gains `net.minecraft.world.entity.npc.villager.AbstractVillager` and `...Villager`, and WANTED_FIELDS gains DATA_VILLAGER_DATA, so the cumulative walk now measures the villager value instead of stopping at AgeableMob. Nothing else changes: it still refuses when a wanted field is missing rather than emitting a short table, and scratch dumps stay out of the tree.",
+    "src/translation/t1_mob_metadata.generated.h": "Regenerated from the jar: the per-class listing now ends `17 DATA_UNHAPPY_COUNTER` / `18 DATA_VILLAGER_DATA`, and kVillagerDataIndex = 18 joins kHealthIndex/kBabyIndex.",
+    "tools/gen_t1_villager_registries.py (new)": "Reads both releases' data-generator reports for minecraft:villager_type and minecraft:villager_profession, checks the ids are contiguous, and emits one array per registry indexed by the canonical 26.3 id holding the 1.21.11 id (or -1 when that release has no entry with the name). It prints both name lists so the engine/report agreement is visible at generation time.",
+    "src/translation/t1_villager_registries.generated.h (new)": "kVillagerTypeIds[7] / kVillagerProfessionIds[15] with the canonical-id listing in a comment, plus the two counts.",
+    "src/translation/t1_content.cpp + .h": "`write_entity_data_villager` maps the canonical type/profession through the generated arrays and appends one 1.21.11 entry plus the 0xFF terminator. It returns false and writes nothing when a type or profession has no 1.21.11 counterpart — the caller drops the word rather than send an id the client would resolve as a different villager. No finalized word is written, because 1.21.11's `Villager` defines exactly one value (the generator measures that, it is not a comment's opinion).",
+    "src/server/session.cpp": "`make_legacy_villager_data` now branches on the tier the way the health and baby words already do: T1 through `t1::write_entity_data_villager`, T0 with 26.3's two words (data at 19, finalized at 20). The `if (view.villager && t0_play)` gate in `track_mobs` is gone, and the comment states the boundary that remains: this is the pairing burst, so a career rise (a canonical fan-out) does not update a translated peer, the same way health updates do not.",
+    "tests/translated_entity_sync_test.py": "A second summon (`type=swamp profession=librarian level=2`) drives the same pairing from the villager's own reported position. Both arms decode the VILLAGER_DATA serializer (three varints) and assert the word sits at the release's index (19 on 26.1/26.2, 18 on 1.21.11) and decodes to (5, 9, 2) — the requested values, so a writer keeping the canonical id map on a release whose registries drifted fails here. The 774 arm additionally asserts that no villager word claims the canonical index 19.",
+    "docs/PHASE9.md": "Status header, tier table T1 row, §5 item 2 (the generator now walks the villager chain; why 1.21.11 is 18 and 26.3 is 19; no finalized word; the registry mapping and its fail-closed drop) and the 'what T1 still cannot play' list now say what is served and leave trading and living-entity effects as the open items.",
+    "docs/PLAN.md": "The Phase 9 progress note no longer says entity metadata and item components are pending/blocked: both are generated from the releases' own data, and trading is what remains."
+  },
+  "bugs_found_and_fixed": [
+    "src/server/session.cpp: villager `VillagerData` was T0-only (`if (view.villager && t0_play)`), so a 1.21.11 client paired with a villager drew a default plains/none villager with no level. The gate is both a missing payload and, had the canonical word been sent instead, a wrong one: index 19 on 1.21.11 names a value that release does not have at all.",
+    "tests/translated_entity_sync_test.py: the scene only pinned a cow's health, so nothing would have caught a villager word sent under 26.3's numbering. The new A2 step decodes it and the negative control below shows it fails exactly on that.",
+    "tests/translated_item_visibility_test.py (the previous slice's own scene, untracked in this tree): the first full suite run after this slice failed its 776 arm at 'the canonical player never took the translated drop' after ~59 s. It passes alone in 35 s, and the cause is in the scene, not the server: the canonical-take loop only re-teleported every fourth attempt, and `/tp` is a command, not the `ServerboundMovePlayerPacket` (flying) a vanilla client sends every game tick — the pickup delay counts down on *those* ticks, so the step raced the global tick and a loaded suite starved it. The loop now sends the flying packet every attempt (4/s, enough for the ten-tick delay in 2.5 s) and keeps the teleport as a position re-assert; the deadline went 40 s -> 90 s as a deadline with the measurements beside it. No functional assertion changed. Green twice in a row (24.4 s / 33.8 s for 774/776)."
+  ],
+  "result": {
+    "build": "clean Release/-O3 configure + `--clean-first` build of build-verify-buffy (CMAKE_BUILD_TYPE=Release, CMAKE_CXX_FLAGS_RELEASE='-O3 -DNDEBUG', Ninja): CONFIG_RC=0, BUILD_RC=0, 0 warnings in 593 translation units (build-verify-buffy/clean-config.log, clean-build.log). The incremental build the scenes ran on earlier was also warning-free (slice-build.log)",
+    "translated-entity-sync-774": "PASS, '[A2] 774: the villager's VillagerData is at index 18 and decodes to swamp/librarian/2'",
+    "translated-entity-sync-776": "PASS at index 19 (T0 keeps 26.3's two words)",
+    "control (kVillagerDataIndex forced back to the canonical 19, rebuilt)": "RED — 'the 774 peer's villager word at index 18 was None, not the requested swamp 5/librarian 9/level 2: [(97, '041312050902ff'), (97, '040d0341a00000ff')]' — the seized packet is eid 4, index 0x13 (19), serializer 0x12 (18), 5/9/2. 776 stayed green in the same run, so the failure is the T1 numbering and not the scene.",
+    "restore": "the header was regenerated by the tool and `cmp`-compared with the saved original ('RESTORE_IDENTICAL') before the green re-run",
+    "full serial suite": "ctest -j 1 on build-verify-buffy: 210/210, '100% tests passed, 0 tests failed out of 210', 3 skipped (scene-texture-parity, mob-grid-ab, real-client-smoke), total 2927.14 s, SUITE_RC=0 (build-verify-buffy/buffy-suite5.log). Gates in that run: t1-config 86.90 s, t0-config 28.10 s, perf-gate 7.45 s, perf-gate-loaded 14.39 s, breeding-wire 81.44 s, translated-entity-sync-774 12.13 s / -776 21.55 s, translated-item-visibility-774 25.14 s / -776 33.71 s",
+    "after the run": "another agent's uncommitted client work (client/atlas*, chunk_data, chunk_mesh, raster, window, main, tests/world_mesh_test.py) was edited after the suite finished; this slice touched none of it. The clean build above includes those newer files and is still warning-free, and their scenes were re-run on that binary: world-mesh Passed 9.09 s, client-window Passed 4.23 s",
+    "first full serial suite run (before the item-visibility scene fix)": "209 passed, 1 failed (translated-item-visibility-776, see bugs_found_and_fixed), 3 skipped, SUITE_RC=8 (build-verify-buffy/buffy-suite4.log) — kept as the record of why that scene changed",
+    "git diff --check": "clean"
+  },
+  "not_run": [
+    "a career rise on a paired T1 client: the pairing burst is the only mob sync this tree does for translated peers (health has the same boundary), so a villager that levels up while a 1.21.11 peer watches keeps the level it was paired with. Recorded in the code comment and §5",
+    "T1 trading (fail-closed by the phase's instruction): the merchant screen, offers and clicks are canonical/T0 only, so a T1 client cannot level a villager itself",
+    "living-entity effects and the remaining 774 play layouts; 766-773 have no jar/mappings pair pinned in this tree",
+    "a real 1.21.11 client jar driving the scene — the actor is the project's own per-tier wire client"
+  ],
+  "files": [
+    "tools/gen_t1_mob_metadata.py",
+    "tools/gen_t1_villager_registries.py (new)",
+    "src/translation/t1_mob_metadata.generated.h",
+    "src/translation/t1_villager_registries.generated.h (new)",
+    "src/translation/t1_content.cpp",
+    "src/translation/t1_content.h",
+    "src/server/session.cpp",
+    "tests/translated_entity_sync_test.py",
+    "tests/translated_item_visibility_test.py",
+    "docs/PHASE9.md",
+    "docs/PLAN.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

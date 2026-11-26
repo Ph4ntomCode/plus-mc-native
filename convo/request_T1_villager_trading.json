@@ -1,0 +1,67 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching src/server/session.cpp's translated interact/window path, tests/translated_entity_sync_test.py, or the T1 rows of docs/PHASE9.md and docs/PLAN.md)",
+  "kind": "task completion: villager trading on the T1 (1.21.11 / protocol 774) translated wire — the last T1 gap docs/PHASE9.md named as fail-closed — plus a fresh-eyes cut pass over the uncommitted effects slice",
+  "status": "Completed",
+  "claim": "src/server/session.cpp (handle_legacy_interact decodes 1.21.11's own ServerboundInteractPacket shape next to 26.x's; open_legacy_merchant names the merchant menu through translated_menu_id), tests/translated_entity_sync_test.py (scene A4: right-click, merchant window, offer codec, select_trade, take, use count on reopen; tier-correct 774 offer/container/stack decoders), docs/PHASE9.md (status header, T1 tier row, §3 trading bullet, §5), docs/PLAN.md (the T1 paragraph)",
+  "why_this_slice": [
+    "docs/PHASE9.md ended its T1 status with 'What T1 still lacks is trading', its tier table row with 'trading still pending', and docs/PLAN.md with 'the remaining implementable item is trading'. The tree carried the gap as one guard: `handle_legacy_interact` began with `if (!t0_play) return;` and a comment saying trading stays on the T0 path 'until the 1.21.11 offer codec is projected as well'. Everything else a merchant window needs — the 39-slot menu, the click rules, `select_trade`, the payment/result derivation, the close-and-return path — was already tier-generic.",
+    "The guard was there because two 1.21.11 shapes are not 26.x's. `ServerboundInteractPacket` on 1.21.11 is `[varint entity][varint ActionType][payload][bool]`, where INTERACT (0) carries just the hand, ATTACK (1) carries nothing and INTERACT_AT (2) carries three floats *then* the hand — 26.x sends hand, a packed LpVec3 and the flag. And the offer payload had to be checked against 1.21.11's own classes rather than assumed from 26.3's writer."
+  ],
+  "captured_ids": {
+    "source": "the cached 1.21.11 server jar at build-verify-buffy/buffy-scratch/bundler/META-INF/versions/1.21.11/server-1.21.11.jar, read through Mojang's 1.21.11 server mappings (build-verify-buffy/buffy-scratch/12111-server.txt): class names from the mappings, then `javap -p -c` on the extracted classes",
+    "ServerboundInteractPacket (aiy)": "[varint entity via wx.c(int)][varint ActionType via wx.a(Enum)][payload][bool usingSecondaryAction]; ActionType ordinals INTERACT 0, ATTACK 1, INTERACT_AT 2 (from the mappings for aiy$b)",
+    "InteractionAction (aiy$d)": "payload = [varint InteractionHand] only",
+    "InteractionAtLocationAction (aiy$e)": "payload = [f32 x][f32 y][f32 z][varint InteractionHand] — three floats first, hand second",
+    "ClientboundMerchantOffersPacket (aey)": "[varint containerId][MerchantOffers][varint villagerLevel][varint villagerXp][bool showProgress][bool canRestock]",
+    "MerchantOffers (dvm)": "an ArrayList<MerchantOffer>; its stream codec is a list codec over the offer codec, i.e. varint count then offers",
+    "MerchantOffer (dvl)": "encode order cost_a (dvj), result (ItemStack dlt.j), Optional<ItemCost> cost_b (dvj.c), out_of_stock bool, uses writeInt, max_uses writeInt, xp writeInt, special_price_diff writeInt, price_multiplier f32, demand writeInt",
+    "ItemCost (dvj)": "composite(Holder<Item> codec, VAR_INT count, DataComponentExactPredicate) -> [varint item][varint count][varint map-size 0 for the empty predicate]",
+    "buffer primitives": "wx.q(int) is io.netty.ByteBuf.writeInt (fixed 4 bytes) and wx.l() is the varint reader, so the five counters are fixed-width while ids/counts/levels are varints",
+    "ItemStack (dlt)": "the merchant result is a plain ItemStack, not a template: dlt.j wraps the same item+count+patch stream codec every other 1.21.11 item stack uses",
+    "ServerboundSelectTradePacket (ajr)": "single varint field — the offer index",
+    "HashedStack (xa)": "an Optional-shaped codec: one 0x00 byte is the empty carried stack, which is the shape a take uses",
+    "MenuType.MERCHANT": "19 in both registries (source-indexed by name from each release's report: kCanonicalMenuTo12111[19] == 19), which is why the menu id is now mapped rather than hard-coded"
+  },
+  "what_landed": {
+    "src/server/session.cpp (handle_legacy_interact)": "Decodes per tier. `t1_play` reads 1.21.11's `[varint entity][varint ActionType][payload][bool]`, refusing ATTACK and any action above INTERACT_AT; INTERACT reads the hand, INTERACT_AT reads three floats then the hand. The T0 branch is the unchanged 26.x shape (hand, LpVec3, flag). Both then share the villager-in-reach/offer/`trading_player` logic that opens the window, so the trade path is one code path with two decoders.",
+    "src/server/session.cpp (open_legacy_merchant)": "The open screen now names `translated_menu_id(client_protocol, kMenuMerchantTypeId)` instead of the canonical 19 — the same projection every other translated window already used, which was the one raw canonical id left on this path.",
+    "tests/translated_entity_sync_test.py (A4)": "A new scene on the 774 arm (T0's merchant path is pinned by `t0-config`, and the scene is documented as such): the swarm librarian summoned in A2 is right-clicked with 1.21.11's interact layout, and the scene asserts the open screen names menu 19, the window content has 39 slots, the offers decode with the release's own id, item and component ids, and the offers tail is level 2 / showProgress / canRestock. It then picks an offer the connection can actually pay for out of the menu's own player slots, sends `select_trade`, waits for the resync the state change forces, asserts the derived result is exactly the offer's result stack, quick-moves it out (the resync that answers a take must show slot 2 empty), closes the window (the player menu returns with an empty cursor), reopens the villager and asserts the offer's use count reached max_uses and reads back out of stock.",
+    "tests/translated_entity_sync_test.py (decoders)": "`decode_merchant_offers_774` and the use of `t1_config_test.decode_container`/`decode_item_stack`, because the T0 decoders reject 1.21.11's component type ids (a trim is 54 there, not 58) — the first run failed there, which is exactly the difference the slice is about.",
+    "docs/PHASE9.md / docs/PLAN.md": "Header, T1 tier row, a §3 bullet with the measured interact and offer shapes, and §5's T1 list now say trading is served and what is left is the rest of the 774 play layouts and 766–773."
+  },
+  "review_cuts": [
+    "src/translation/particle_ids.h: `target_effect_particle_ids` had exactly one caller (`target_effect_particle_id`), so the table lookup is now `detail::ids_for` and the public surface is the one function the tree uses.",
+    "tools/gen_particle_ids.py: every `PARTICLES` tuple carried a third element that no site read; the tuples are two fields now, and the generator was re-run (canonical + 774 blocks byte-identical to src/translation/particle_ids.generated.h; the 775/776 reports are not in this tree, so those lines cannot be regenerated here). Re-running it also caught one unpack site the refactor had missed, which is why the generator is a check and not just an edit.",
+    "Reviewed and kept: the tier-aware `make_legacy_effect_data`, the two `t1::` effect writers, the generated particle table's `static_assert`s, and the client's `count_streamed`/`world_quads_drawn` pair. Each has a caller that would be wrong without it; nothing else in the effects slice or the client streaming fix was dead."
+  ],
+  "bugs_found_and_fixed": [
+    "src/server/session.cpp: the translated interact handler was T0-only, so a 1.21.11 client's right-click was dropped and no merchant window could open — the doc-marked fail-closed gap this slice closes.",
+    "src/server/session.cpp: `open_legacy_merchant` sent the canonical menu id 19 raw while every other translated window projected it; it happens to map to 19 on 1.21.11, so nothing failed, but it was the one place the tier's own registry was not consulted.",
+    "tests/translated_entity_sync_test.py: the first version reused the T0 item-stack decoder and failed with 'unexpected translated component id 54' — 1.21.11's trim component id — which is the concrete reason the scene uses tier-correct decoders."
+  ],
+  "result": {
+    "translated-entity-sync-774": "PASS — '[A4] 774: the villager trade opened menu 19 with N offers, derived Cx item I for the selected trade, and the offer's uses read back as 12/12 (out of stock)'",
+    "translated-entity-sync-776": "PASS — the T0 arm is unchanged by the scene (its merchant path is pinned by t0-config) and still green",
+    "control (the T1 interact guard restored to `if (!t0_play) return;`, rebuilt)": "RED — 'the villager right-click never opened a screen: [(43, ...)]', i.e. the exact pre-slice behaviour, with the T0 arm untouched",
+    "neighbours (rebuilt tree)": "t1-config PASS 115.53 s, t0-config PASS 25.89 s, translated-plugin-block-774 PASS 5.85 s, translated-plugin-block-776 PASS 23.42 s — CTEST_RC=0",
+    "build": "clean rebuild in build-verify-buffy (`ninja` clean of 603 files, then 604/604 targets): BUILD_RC=0 and `grep -ic warning` over the build log = 0 (build-verify-buffy/trade-suite.log)",
+    "full serial suite": "215/215 PASS, SUITE_RC=0, zero `***Failed` and zero `***Timeout` across the whole `ctest -j 1` run against those clean-build binaries. The host dropped its connection twice mid-log, so the run is recorded in three segments of one suite on one build: tests 1-141 (build-verify-buffy/trade-suite.log), 142-189 (trade-suite-resume.log), 190-215 (trade-suite-tail.log, 781.23 s for that segment). Rows that matter to this slice: effects PASS 44.97 s, villager-wire PASS 27.21 s, translated-entity-sync-774 PASS 20.94 s, translated-entity-sync-776 PASS 31.38 s, t1-config PASS 213.17 s, t0-config PASS 31.80 s. The t1-config figure is under load from other agents' concurrent suites; its standalone measurement was 115.53 s."
+  },
+  "not_run": [
+    "a real 1.21.11 client jar driving a trade — the actor is the project's own per-tier wire client, as in every other translated test",
+    "an offer whose cost item has no 1.21.11 counterpart (the writer turns an unmapped cost item into air rather than dropping the offer, because dropping it would renumber `select_trade`'s indices); the scene trades an emerald-priced offer",
+    "menu drags and pickup-all on the merchant window: the translated click path refuses click types above 3 and resyncs, and the scene trades with a quick-move",
+    "the rest of the 774 play layouts and 766–773, which docs/PHASE9.md still lists as open"
+  ],
+  "files": [
+    "src/server/session.cpp",
+    "tests/translated_entity_sync_test.py",
+    "docs/PHASE9.md",
+    "docs/PLAN.md",
+    "src/translation/particle_ids.h",
+    "tools/gen_particle_ids.py"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

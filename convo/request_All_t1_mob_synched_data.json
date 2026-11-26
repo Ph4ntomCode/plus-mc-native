@@ -1,0 +1,65 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching src/server/session.cpp's translated mob pairing (make_legacy_health_word / make_legacy_baby_word / track_mobs), src/translation/t1_content.{h,cpp}, the generated translation tables, tools/gen_t1_mob_metadata.py, tests/translated_entity_sync_test.py, docs/PHASE9.md §5)",
+  "kind": "task completion: T1 (1.21.11) mob synched data (health, baby bit) against indexes read out of the release's own bytecode",
+  "status": "Completed",
+  "timestamp": "2026-11-16T19:00:00Z",
+  "claim": "src/translation/t1_mob_metadata.generated.h (new), tools/gen_t1_mob_metadata.py (new), src/translation/t1_content.cpp (write_entity_data_health / write_entity_data_baby), src/translation/t1_content.h, src/server/session.cpp (per-tier words, the `if (t0_play)` gate removed), tests/translated_entity_sync_test.py (774 arm now decodes the real 1.21.11 word), docs/PHASE9.md (status header, tier table T1 row, §4 entity-sync paragraph, §5 items 2 and the T1 play list)",
+  "why_this_slice": [
+    "docs/PHASE9.md §5 said T1 mob synched data 'stays fail-closed — the 1.20.5-era index order is reindexed and this tree has no table for it'. `track_mobs` sent a mob's health and baby words only under `if (t0_play)`, so a 1.21.11 peer was paired with a mob it could not draw damage or a child for.",
+    "The table is not in a data pack and not in `reports/registries.json`: since 1.20.5 a synched value has no literal index and no registry. It is *code* — the position in `Entity.defineSynchedData`'s `Builder.define` calls (then LivingEntity's, Mob's, AgeableMob's, one builder threaded down) and the position of a serializer in `EntityDataSerializers`' static initializer — and it is readable mechanically from the release's own obfuscated server jar through that release's Mojang server mappings. So the ids are generated, not remembered."
+  ],
+  "captured_ids": {
+    "source": "1.21.11 server jar (sha1 64bb6d76… = the `downloads.server` object in the release's own version json) + `downloads.server_mappings` for the same release (sha1 5621e925…, 8 678 606 bytes, verified after download)",
+    "tool": "tools/gen_t1_mob_metadata.py — parses the mappings, extracts the classes, `javap -p -c` them, and replays the getstatic/invokestatic order the runtime uses",
+    "serializer ids": "BYTE 0, INT 1, FLOAT 3, BOOLEAN 8, VILLAGER_DATA 18 (39 serializers registered)",
+    "Entity appends": "0 DATA_SHARED_FLAGS_ID, 1 DATA_AIR_SUPPLY_ID, 2 DATA_CUSTOM_NAME_VISIBLE, 3 DATA_CUSTOM_NAME, 4 DATA_SILENT, 5 DATA_NO_GRAVITY, 6 DATA_POSE, 7 DATA_TICKS_FROZEN",
+    "LivingEntity appends": "8 DATA_LIVING_ENTITY_FLAGS, 9 DATA_EFFECT_PARTICLES, 10 DATA_EFFECT_AMBIENCE_ID, 11 DATA_ARROW_COUNT_ID, 12 DATA_STINGER_COUNT_ID, 13 DATA_HEALTH_ID, 14 SLEEPING_POS_ID",
+    "Mob appends": "15 DATA_MOB_FLAGS_ID",
+    "AgeableMob appends": "16 DATA_BABY_ID",
+    "the number that moved": "health is 13 on 1.21.11 and 9 on 26.3/26.1/26.2; on 1.21.11 index 9 is the effect-particle list, so the canonical word would have handed the client a float where it reads a list"
+  },
+  "what_landed": {
+    "tools/gen_t1_mob_metadata.py (new)": "Reads the obfuscated server jar + the release's Mojang server mappings, resolves Entity/LivingEntity/Mob/AgeableMob/EntityDataSerializers/SynchedEntityData$Builder/EntityDataSerializer/EntityDataAccessor by official name, extracts those classes, runs `javap -p -c`, and derives (a) the serializer ids from the registration call order in EntityDataSerializers' <clinit> and (b) the cumulative synched-data indexes from the Builder.define order — Entity's own values are defined in its constructor, every subclass overrides defineSynchedData and calls super first. Fails loudly if a wanted field is missing rather than guessing. Scratch class dumps go to a temp dir, not the tree.",
+    "src/translation/t1_mob_metadata.generated.h (new)": "The derived table with a per-class listing of the cumulative indexes (so a reviewer can see health at 13), the serializer ids, and kSharedFlagsIndex / kMobFlagsIndex / kHealthIndex / kBabyIndex.",
+    "src/translation/t1_content.cpp + .h": "`write_entity_data_health` and `write_entity_data_baby` append one 1.21.11 entry plus the 0xFF terminator using the generated ids. Deliberately no static_assert pinning `kHealthIndex == 13`: the table is the source of truth and the scene is what fails if it is regenerated wrong.",
+    "src/server/session.cpp": "`make_legacy_health_word`/`make_legacy_baby_word` now write the tier's own payload — T1 through `t1::write_entity_data_*`, T0 with 26.3's indexes (26.1/26.2 share them). The `if (t0_play)` gate around the pairing's metadata burst is gone; villager `VillagerData` stays T0-only with a comment saying why (its index is behind the whole Mob → AgeableMob → … → Villager chain, which is not generated) — a gap, not a wrong payload.",
+    "tests/translated_entity_sync_test.py": "Its T1 arm used to assert that a 774 peer got *no* metadata word (the stale fail-closed half). It now decodes the real packet: the cow's health must arrive at the tier's index (9 on T0, 13 on T1) with the float serializer and value 10.0, and the 774 arm additionally asserts that no word claims the canonical index 9. Docstring updated.",
+    "docs/PHASE9.md": "Status header, tier-table T1 row, the §4 entity-sync paragraph (the T1 index, the control run) and §5 items 2 / the T1 play list now record mob synched data as done for both wires and name what T1 still does not send (villager data, living-entity effects) plus the remaining 766–773 gap."
+  },
+  "bugs_found_and_fixed": [
+    "src/server/session.cpp: the fail-closed `if (t0_play)` gate around the mob pairing's health and baby words. Sending 26.3's index 9 to a 1.21.11 client would name DATA_EFFECT_PARTICLES — a wrong payload, not just a missing one, which is why the fix is a per-tier table rather than deleting the gate.",
+    "tests/translated_entity_sync_test.py: the stale assertion that a 774 peer receives no metadata ('a T1 peer was sent 1.20.5-era metadata this tree has no index table for'). Replaced by a decode of the real word at index 13 plus a no-canonical-index assertion.",
+    "tools/gen_t1_mob_metadata.py: three parsing bugs found while building it — javap prints method signatures by bare type name (`ama$a`) while bytecode refs use `L…;`; a method body ends at a two-space declaration, not at `Code:`; and obf method names collide across overloads so the mapping has to keep every official name per obf name. Each produced an empty or wrong table, which is why the tool now refuses rather than emitting a short one."
+  ],
+  "result": {
+    "translated-entity-sync-774 (green, runs 1 and 2, consecutive)": "PASS — '[A] 774: the mob pairing carried the cow's health word at index 13'",
+    "translated-entity-sync-776 (green)": "PASS — '[A] 776: the mob pairing carried the cow's health word at index 9'",
+    "control (generated table kHealthIndex reverted to 26.3's 9, tree rebuilt)": "RED — 'the cow's health word (index 13, float 10.0) never arrived for 774: [(97, '02090341200000ff')]' — the seized packet is eid 2, index 9, serializer 3, float 10.0",
+    "restore": "the header was regenerated by the tool and compared byte-for-byte with the saved original (`cmp` clean) before the two green runs",
+    "translated-entity-sync in the full suite": "774 Passed 9.06 s, 776 Passed 14.19 s",
+    "release build": "clean full Release/Ninja -O3 build in build-verify-buffy: BUILD_RC=0. One warning in the whole build, and it is not this slice's: client/menu.cpp:619 `unused function 'vanilla_glyph'` in another agent's untracked in-flight client work. Every file this slice touched compiled warning-free.",
+    "full serial suite": "209 tests, 3666.17 s: 204 passed, 3 skipped (scene-texture-parity, mob-grid-ab, real-client-smoke), 2 failed — both outside this slice and both re-checked by hand: (1) `protocol-robustness` failed only its wall-clock budget (`the pass took 316s`) while every one of its functional checks printed PASS, and it passes alone in 96.15 s; (2) `breeding-wire` — a canonical-only scene whose file is unmodified — failed at its own 'the harness could not hold [4] still after 3 rounds' step, reproduced twice, and **still fails with this slice's changes reverted and the tree rebuilt**, so it comes from another agent's uncommitted session/net changes, not from here. It passed earlier the same day before those landed.",
+    "perf gates": "perf-gate 8.18 s, perf-gate-loaded 16.73 s, tier-a-gate 16.05 s, tier-b-gate 36.42 s — all Passed",
+    "git diff --check": "clean"
+  },
+  "verified": "The 774 scene decodes the real 1.21.11 set_entity_data and finds health at index 13 with the float serializer; the same scene goes red when the table is reverted to 26.3's 9 and green again after a byte-identical restore, twice. 776 still decodes health at 9. The clean -O3 build is warning-free for every file this slice touched, the perf/tier gates are inside budget, `git diff --check` is clean, and nothing is committed. The two red tests in the full suite were each reproduced by hand and traced away from this slice (a wall-clock budget under load, and a canonical breeding scene that fails identically with this slice reverted).",
+  "not_run": [
+    "the baby bit's own scene: the pairing sends it only for a child and this scene's cow is an adult — `/summon` here takes no NBT (no `Age`), so covering it needs a breeding scene. The word uses the same generated table (16, BOOLEAN 8) as health and the same code path",
+    "villager `VillagerData` on T1: its index is behind the whole Mob → AgeableMob → … → Villager chain and the generator stops at AgeableMob, so a 1.21.11 client draws a default profession",
+    "living-entity effects, arrow counts and mob flags on T1 (indexes are in the generated table now, but nothing sends those words)",
+    "766–773 (1.20.5–1.21.10): no jar/mappings pair is pinned in this tree for those releases, so the T1 table is 1.21.11's",
+    "a real 1.21.11 client jar driving the scene — the actor is the project's own per-tier wire client"
+  ],
+  "files": [
+    "tools/gen_t1_mob_metadata.py (new)",
+    "src/translation/t1_mob_metadata.generated.h (new)",
+    "src/translation/t1_content.cpp",
+    "src/translation/t1_content.h",
+    "src/server/session.cpp",
+    "tests/translated_entity_sync_test.py",
+    "docs/PHASE9.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

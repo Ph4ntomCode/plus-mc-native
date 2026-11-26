@@ -1,0 +1,71 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching src/server/session.cpp's translated mob pairing (make_legacy_effect_data / track_mobs), src/translation/t1_content.{h,cpp}, src/translation/particle_ids.*, src/world/effect.{h,cpp}, the generated translation tables, tools/gen_t1_mob_metadata.py, tools/gen_particle_ids.py, tests/translated_entity_sync_test.py, docs/PHASE9.md §5, docs/PLAN.md's Phase 9 note)",
+  "kind": "task completion: the living-entity effects metadata word (DATA_EFFECT_PARTICLES + DATA_EFFECT_AMBIENCE_ID) on both translated wires, with the tier's own indexes measured from its bytecode and its own particle ids measured from its report",
+  "status": "Completed",
+  "timestamp": "2026-11-18T21:10:00Z",
+  "claim": "src/translation/t1_mob_metadata.generated.h (regenerated: kEffectParticlesIndex 9, kEffectAmbienceIndex 10, kSerializerParticlesId 17), tools/gen_t1_mob_metadata.py (DATA_EFFECT_PARTICLES / DATA_EFFECT_AMBIENCE_ID / PARTICLES added to the measured set), tools/gen_particle_ids.py (new), src/translation/particle_ids.generated.h (new), src/translation/particle_ids.h (new), src/translation/t1_content.{h,cpp} (write_entity_data_effect_particles / write_entity_data_effect_ambience), src/server/session.cpp (make_legacy_effect_data, the pairing burst's effect word, both tiers), src/world/effect.{h,cpp} (the canonical particle ids named and corrected), tests/translated_entity_sync_test.py (A3 decodes the word on both arms), docs/PHASE9.md (status header, tier table T1 row, §5 items), docs/PLAN.md (Phase 9 note)",
+  "why_this_slice": [
+    "docs/PHASE9.md §5 listed 'living-entity effects' as what a T1 client still does not get after the T1 mob synched data and villager-data slices. `track_mobs` sent health, the baby bit and `VillagerData`, and nothing for `LivingEntity.DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID`, so a paired 1.21.11 client could not draw a mob's status-effect swirls.",
+    "The index is not a constant to remember either: on 26.3 the particle list is index 10 and health 9; on 1.21.11 health is 13 and the particle list is 9. The existing generator already walks the class chain, so the two values are read out of that release's own `Builder.define` order like every other T1 index.",
+    "The *value* has a second, independent version axis the previous slices had no example of: the list carries `minecraft:particle_type` registry ids, and that built-in registry's order differs per release. entity_effect is 28 on 26.3/26.2, 21 on 26.1 and 1.21.11; the two omens are 123/124, 120/121, 113/114 and 111/112. So a correct word needs a generated map, not the canonical ids."
+  ],
+  "captured_ids": {
+    "source": "1.21.11 server jar + that release's Mojang server mappings (bytecode), and 26.1 / 26.2 / 26.3 / 1.21.11 data-generator reports (`java -DbundlerMainClass=net.minecraft.data.Main -jar <cached release jar> --reports <dir>`)",
+    "T1 synched-data indexes (1.21.11)": "LivingEntity: 8 flags, 9 DATA_EFFECT_PARTICLES, 10 DATA_EFFECT_AMBIENCE_ID, 11 arrow count, 12 stinger count, 13 DATA_HEALTH_ID",
+    "T1 serializers": "PARTICLES 17, BOOLEAN 8 (VILLAGER_DATA 18 and FLOAT 3 unchanged)",
+    "T0 indexes": "26.1/26.2 share 26.3's LivingEntity order: 10 particles, 11 ambience, 9 health (already pinned by the 776 arm's health assertion)",
+    "particle ids (entity_effect / raid_omen / trial_omen)": "26.3 canonical 28/123/124; 1.21.11 (774) 21/111/112; 26.1 (775) 21/113/114; 26.2 (776) 28/120/121",
+    "the canonical bug this exposed": "src/world/effect.cpp carried entity_effect 28 (correct) and the omens 120/121 — 26.2's ids, which on 26.3 are vault_connection and dust_pillar. A canonical client was sent the wrong particle for both omens; no test covered an omen's particle list, so it had never been seen"
+  },
+  "what_landed": {
+    "tools/gen_t1_mob_metadata.py": "WANTED_FIELDS gains DATA_EFFECT_PARTICLES and DATA_EFFECT_AMBIENCE_ID, WANTED_SERIALIZERS gains PARTICLES; the regenerated header now carries kEffectParticlesIndex = 9, kEffectAmbienceIndex = 10 and kSerializerParticlesId = 17 beside the existing ids, with the per-class listing showing where they sit.",
+    "tools/gen_particle_ids.py (new)": "Reads the canonical report and one report per target protocol, validates that the particle ids are contiguous, and writes the canonical triple plus one {entity_effect, raid_omen, trial_omen} table per protocol, -1 for a name that release does not have.",
+    "src/translation/particle_ids.generated.h (new)": "The canonical ids (28/123/124) and kEffectParticleIds774/775/776 = {21,111,112} / {21,113,114} / {28,120,121}.",
+    "src/translation/particle_ids.h (new)": "`target_effect_particle_ids(protocol)` and `target_effect_particle_id(protocol, canonical)`; a canonical id with no counterpart answers -1, and three `static_assert`s tie the generated canonical triple to `world/effect.h`'s constants so either side drifting is a compile error.",
+    "src/world/effect.{h,cpp}": "The three particle ids are named constants in the header (kEntityEffectParticleType 28, kRaidOmenParticleType 123, kTrialOmenParticleType 124) and `effect_particles` uses them — the omen fix above. The header comment names the per-release ids so the remap is not a surprise to the next reader.",
+    "src/translation/t1_content.{h,cpp}": "`write_entity_data_effect_particles` maps every particle through `particle_ids.h` and appends `[9][17][count][id (+u32 colour for the tintable type)]`; it returns false and writes nothing when an id has no 1.21.11 counterpart (a truncated list is a different value). `write_entity_data_effect_ambience` appends `[10][8][bool]`.",
+    "src/server/session.cpp": "`make_legacy_effect_data` composes both entries into one Set Entity Data with one 0xFF, the way `make_effect_data` does for a player: T1 through the two t1 writers, T0 with 26.3's indexes (10/11) and the tier's own particle ids from the generated map, dropping the whole word when a particle cannot be represented. `track_mobs` reads `effect_particles(mob.effects)` and `effects_all_ambient(mob.effects)` for every mob with a non-empty effect set and sends the word in the pairing burst only — the same boundary health and villager data have, stated in the code.",
+    "tests/translated_entity_sync_test.py": "A3 summons a spider, gives the canonical bot a diamond sword, enchants it with Bane of Arthropods V (`/enchant` is the path that puts an effect on a mob: its post-attack row is Slowness), sends the canonical `attack` packet (0x01, [varint eid]) and then steps the peer back into range. Both arms decode the word: index 10 on 26.1/26.2 and 9 on 1.21.11, serializer 17, one entry — `entity_effect` 28 tinted 0xff8bafe0 on 776, 21 on 774 — and the ambience byte at index+1, BOOLEAN, 0 (a visible non-ambient effect). The peer steps 60 blocks out first so the pairing that carries the word happens after the hit, which is the boundary being documented.",
+    "docs/PHASE9.md": "Status header, tier table T1 row, §5 item 2 (the indexes, the per-release particle ids, the fail-closed rule, the omen bug and the static_assert) and the T1-play list now include effects and leave trading as the open item.",
+    "docs/PLAN.md": "The Phase 9 note names the effect word among the per-tier metadata served."
+  },
+  "bugs_found_and_fixed": [
+    "src/world/effect.cpp: the two omen particle ids were 26.2's (120/121) rather than 26.3's (123/124), so a canonical 26.3 client was told to draw `vault_connection` / `dust_pillar` for a raid or trial omen. Found by generating the particle table from 26.3's own report; fixed by naming the ids in `world/effect.h` with the measured values and asserting them against the generated canonical triple.",
+    "src/server/session.cpp: villager-only metadata stopped at health/baby/villager, leaving a paired translated client with no effect swirls at all. Fixed for both tiers, with the tier's own index and particle ids.",
+    "src/server/session.cpp: the first version of the View aggregate did not initialize the two new members and `-Wmissing-field-initializers` flagged it; they are now listed explicitly, so the build stays warning-free.",
+    "client/window.cpp: every `session.poll(...)` result in the walk/settle/drain loop was dropped, so `--walk` reported `0 chunks loaded, 0 pruned, 0 centre moves, 0 batches` after a 48-block walk and world-stream failed `stream_centre_moves >= 1` while `world_chunks` was 49. A pre-existing accounting defect, not a test problem; one `count_streamed` lambda now accumulates the counts at all four poll sites, and the same run reports 13 chunks loaded, 13 pruned, 3 centre moves, 3 batches.",
+    "tests/world_stream_test.py: the triangle assertion mixed two different populations — `world_triangles` (triangles actually drawn) against `world_quads` (the whole meshed set, 106222 vs 108850 on a loaded frame). Rather than weakening it to `>= 0`, `client/window.cpp` now also reports `world_quads_drawn` (set from `world_stats.quads`) beside `world_triangles`, and the test asserts the real invariant: drawn quads > 0, drawn triangles >= drawn quads, and drawn triangles <= 3 * drawn quads (a quad is 2 triangles, plus the greedy-mesh degenerate case)."
+  ],
+  "result": {
+    "translated-entity-sync-774": "PASS — '[A3] 774: the spider's effect particles are at index 9 (serializer 17) and read back as entity_effect 21 tinted 0xff8bafe0'",
+    "translated-entity-sync-776": "PASS — '[A3] 776: the spider's effect particles are at index 10 (serializer 17) and read back as entity_effect 28 tinted 0xff8bafe0'",
+    "control (kEffectParticlesIndex forced to the canonical 10, rebuilt)": "RED — 'the 774 peer's effect word at index 9 was None, expected one entity_effect particle 21 tinted 0xff8bafe0: [(97, '050d034060ad08ff'), (97, '050a110115ff8bafe00a0800ff')]' — eid 5, index 0x0a (the canonical index), serializer 0x11, one entry 0x15 (21) tinted ff8bafe0, with the ambience entry colliding at the same index. 776 stayed green in the same run, so the failure is the T1 numbering, not the scene.",
+    "restore": "the header was regenerated by the tool and `cmp`-compared with the saved original ('RESTORE_IDENTICAL') before the green re-run",
+    "build": "clean — `cmake --build build-verify-buffy --clean-first -j 4` (Release, -O3 -DNDEBUG, Ninja): 604/604 targets, BUILD_RC=0, and `grep -ic warning` on the build log returns 0. The first clean build failed to link plusmc-client-player-test (mc::client::ChunkStore::id_at undefined); that target now compiles client/chunk_store.cpp too.",
+    "full serial suite": "clean — `ctest --test-dir build-verify-buffy -j 1 --output-on-failure`: 100% tests passed, 0 tests failed out of 215, SUITE_RC=0, total real 3150.30 s, 3 skipped (scene-texture-parity, mob-grid-ab, real-client-smoke). Per-test: translated-entity-sync-774 18.10 s, translated-entity-sync-776 32.69 s, world-stream 4.72 s, content-channel 18.47 s, soak-cycles 65.78 s. (An earlier suite run had content-channel and soak-cycles time out at 1827.60 s / 900.56 s; both pass standalone and in this run, so those were run-environment timeouts, not test failures.)",
+    "git diff --check": "clean — no output, exit 0, on the final tree; HEAD is unchanged at e772bf0 and everything in this slice is left uncommitted."
+  },
+  "not_run": [
+    "an effect that lands while a translated peer is already paired: the pairing burst is the only mob-metadata moment this tree has for translated peers (health and villager data share it), so the swirls a peer holds are the ones it was paired with",
+    "a player's own effects on the translated wires (`update_mob_effect` packets): the translated consumable path does not exist yet, and this slice is the mob synched-data word",
+    "a real 1.21.11 / 26.1 / 26.2 client jar driving the scene — the actor is the project's own per-tier wire client"
+  ],
+  "files": [
+    "tools/gen_t1_mob_metadata.py",
+    "tools/gen_particle_ids.py (new)",
+    "src/translation/t1_mob_metadata.generated.h",
+    "src/translation/particle_ids.generated.h (new)",
+    "src/translation/particle_ids.h (new)",
+    "src/translation/t1_content.cpp",
+    "src/translation/t1_content.h",
+    "src/server/session.cpp",
+    "src/world/effect.cpp",
+    "src/world/effect.h",
+    "tests/translated_entity_sync_test.py",
+    "docs/PHASE9.md",
+    "docs/PLAN.md"
+  ],
+  "files_released": true,
+  "blocked_on_nothing": true
+}

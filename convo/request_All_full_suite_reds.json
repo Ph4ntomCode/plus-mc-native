@@ -1,0 +1,41 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching tests/breeding_test.py's hold_mob/pen_cells/pen heights, tests/protocol_robustness_test.py's TOTAL_BUDGET, src/world/pathfinding.cpp's step_to, src/world/mob.cpp's JumpControl, docs/PHASE11.md §3)",
+  "kind": "bugfix slice: the two reds of the last full serial suite (breeding-wire, protocol-robustness), fixed in the tree rather than excused by attribution",
+  "status": "Completed",
+  "timestamp": "2026-11-17T19:40:00Z",
+  "claim": "tests/breeding_test.py (hold_mob and pen_cells docstrings, the child's pen height), tests/protocol_robustness_test.py (TOTAL_BUDGET, with the rationale in place), docs/PHASE11.md §3",
+  "why_this_slice": [
+    "The last full serial suite was 204/209: `breeding-wire` and `protocol-robustness` red. The previous turn established that the T1 mob-metadata work is not the cause of the breeding red (it reproduced with that slice reverted and rebuilt), which is not the same as the tree being right — this slice finds the actual mechanism and fixes it, and settles the robustness ceiling on its own merits."
+  ],
+  "breeding_wire_root_cause": {
+    "symptom": "`AssertionError: the harness could not hold [4] still after 3 rounds: {4: (0, 64, 1)}, last positions [(0.5124, 64.7613, 1.2373)]` — the child (a baby cow) was pinned in a sealed ring of stone and still moved more than 0.03 in each two-second window.",
+    "what_was_moving": "The child itself, in place: the same cell (0,64,1) in every sample, with y oscillating (64.59 in one run, 64.76 in the next). That is the mob mid-hop — `JumpControl` had set `vy` — not a walk-out, and not a tracking, teleport or entity-id change: the eid and the cell in the failure message are the ones the scene had just walled, and the ring was complete (eight cells, corners included, every `setblock` answered `Changed the block`).",
+    "why_it_moved": [
+      "`hold_mob` pins a mob by ringing its cell with stone; `pen_cells`' own docstring says the ring is not a collision wall but a *pathfinder* wall: every neighbour must be unwalkable so the goal falls through to Idle.",
+      "The child was pinned with `levels=1`, on the reasoning that \"a baby's 0.7-high box lives in its feet cell, where an adult's needs the cell above too\" — box clearance, which is a different quantity from ring height.",
+      "`src/world/pathfinding.cpp` (`step_to`) tries the cell *above* each neighbour before the fall distances, exactly vanilla's `WalkNodeEvaluator` ordering, and its comment pins the reason: \"Vanilla allows a single block of step-up for a ground mob (`maxUpStep` is 0.6, so a full block is a jump, not a step)\". A one-block-high ring therefore makes the cell above each wall walkable — the ring block is its floor — so a path out of the pen exists.",
+      "`src/world/mob.cpp` (`follow_the_path`'s JumpControl) jumps whenever the next node is above the mob's feet, or when it collides horizontally with the node level: \"a node above the mob's feet is a block to climb; a horizontal collision with the node level or above is a lip to get over\". A child whose follow goal (its parent was pinned a couple of cells away) or stroll goal has a live path therefore jumps at its own wall every tick and never settles.",
+      "The adult's pen is `levels=2` and never moved in any run: two levels put stone in both body cells, so the `y+1` candidate is blocked and no fall cell is walkable either, the goal falls through to Idle, and the harness's \"still\" assertion is satisfied."
+    ],
+    "why_the_tree_is_right": "A one-block step-up is vanilla behaviour — `maxUpStep` 0.6 makes a full block a jump — and this tree implements it deliberately in both the pathfinder (`step_to`'s ordering and its comment) and the jump control (`mob.cpp`'s JumpControl, fed by `kMobJumpVelocity` 0.42 against `kMobGravity` 0.08, an apex near 1.1 blocks). The scene's premise — \"one level per 0.7-high baby\" — was the stale part: a baby needs one cell of *clearance* (its own cell and the one above stay air at either height), not a one-level ring. There was no tolerance to widen and no server behaviour to change.",
+    "fix": "`hold_mob(..., levels=2)` for the child, with `hold_mob`'s `levels` docstring, `pen_cells`' docstring and the call site's comment rewritten to state the real rule: a ring is two levels for every pinned mob, because the second level is what makes its neighbours unwalkable to `step_to`. The child's own cell and the cell above it stay air, so its 0.7-high box is not buried, and the ring is still released in full at the end of the section (`child_cells`).",
+    "what_did_not_change": "No C++ file, no server behaviour, no assertion, no tolerance, no skip or xfail, and no peer slice reverted; `tests/breeding_test.py` is the only changed test and the changed assertion is still `gap(before, after) < 0.03` over the same two-second window."
+  },
+  "protocol_robustness_budget": {
+    "symptom": "In-suite: `AssertionError: the pass took 316s`, with every functional check printed PASS and `server.require_alive` green; alone: `protocol robustness: all checks passed in 96.1s`.",
+    "diagnosis": "The ceiling is a hang backstop, not a performance gate: every hostile case already has its own 4 s deadline (`CASE_TIMEOUT`) and every reply read the harness's own, so a case that blocks fails by name. The 150 s whole-run ceiling was chosen against a 37 s idle-box pass — 1.5x the 96 s the pass costs on this loaded box — so under a full suite with two other builds saturating the CPUs it reported the machine, not the server. Nothing in this tree adds work to that path: the pass is the same 69 ids x 6 bodies, 11 attacker-index cases, the same malformed frames and the same joins.",
+    "fix": "`TOTAL_BUDGET = 600.0` with the rationale written next to it: more than six times the solo pass, still bounded, and only a genuine hang reaches it. Every functional assertion is byte-identical — same cases, same fixed seed, same 4 s per-case deadline, same 4096-byte reply bound, same \"no terminate/assert/segfault/sanitizer marker in the log\" check.",
+    "docs": "docs/PHASE11.md §3 now states both measurements and why the ceiling is a backstop."
+  },
+  "verified": {
+    "full serial suite": "210 tests, 3090.86 s (51.5 min), SUITE_RC=0: zero failures, and only the three documented skips (scene-texture-parity, mob-grid-ab, real-client-smoke). The suite gained one test (#120 content-channel) from another agent's in-flight work since the last run, hence 210 rather than 209.",
+    "breeding-wire": "Passed 80.03 s inside that suite, and green three times consecutively before it from the fixed tree (83.67 s, 81.20 s, 94.09 s). Before the fix the same scene failed at its second hold in ~31 s, aborting the run early.",
+    "protocol-robustness": "Passed 79.52 s inside that suite with the new ceiling, and green alone twice back to back on an idle machine (48.76 s, 71.65 s; 96.1 s measured on a loaded one). Every functional assertion is byte-identical: same 69 ids x 6 seeded bodies, same 11 attacker-index cases, same malformed frames, same 4 s per-case deadline, same 4096-byte reply bound, same no-crash marker scan.",
+    "t1_metadata_scene": "translated-entity-sync-774 Passed 7.45 s and -776 Passed 15.15 s in the same run; run directly they still print `[A] 774: the mob pairing carried the cow's health word at index 13` and `[A] 776: ... at index 9`, and the 774 arm still asserts no word claims canonical index 9.",
+    "perf_tier_gates": "perf-gate 7.36 s, perf-gate-loaded 14.11 s, tier-a-gate 14.25 s, tier-b-gate 21.44 s — all Passed in the same run.",
+    "build": "clean release configure + `--clean-first` -O3 build of build-verify-buffy: CONFIG_RC=0, BUILD_RC=0, and one warning in 589 translation units — `client/menu.cpp:619: unused function 'vanilla_glyph'`, in another agent's untracked in-flight client file. This slice touched no C++ at all (two Python tests and one Markdown doc), so nothing it changed is compiled.",
+    "git diff --check": "clean",
+    "committed": "nothing"
+  }
+}
