@@ -319,7 +319,12 @@ with damage, enchantments, potion contents and trim decoded and every registry
 id inside them mapped back by name through the same generated tables, and opaque
 components kept as raw bytes under their canonical type id. An item the
 canonical registry cannot name refuses the write instead of writing a guessed
-stack, and a count of zero clears the slot.
+stack, and a count of zero clears the slot. A modelled component whose payload
+does not read in full is dropped on its own, like an unknown one, rather than
+discarding the whole write. `tests/item_stack_read_test.cpp` pins the reader
+directly: an opaque component keeps its type and bytes, count 0 clears, an
+unknown item and a body that ends mid-stack refuse, and the T0 reader picks its
+tables from the protocol it is given.
 
 The translated play layer now owns a small canonical `Inventory` and projects it
 onto the vanilla 46-slot player menu (`container_set_content`). It handles the
