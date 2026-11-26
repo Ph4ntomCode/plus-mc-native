@@ -39,8 +39,10 @@
 #include "protocol/packet_table.h"
 #include "server/advancement_packets.h"
 #include "server/commands.h"
+#include "server/content_channel.h"
 #include "server/entity_packets.h"
 #include "server/hosting.h"
+#include "server/mods_advert.h"
 #include "server/online_auth.h"
 #include "server/proxy.h"
 #include "server/scoreboard_packets.h"
@@ -51,6 +53,7 @@
 #include "sim/region_scheduler.h"
 #include "translation/t0_content.h"
 #include "translation/t1_content.h"
+#include "translation/particle_ids.h"
 #include "translation/t0_wire.h"
 #include "translation/t1_wire.h"
 #include "translation/tier.h"
@@ -1351,18 +1354,29 @@ LoginAuth run_login_auth(mc::net::Stream& stream, const SessionSettings& setting
 // Vanilla uses this for modded handshakes and proxy protocols; +MC has no
 // consumer yet, so with no channels configured this is a no-op that reads
 // nothing (vanilla clients never send unsolicited plugin responses).
-bool run_login_plugin_exchange(mc::net::Stream& stream, const SessionSettings& settings) {
+bool run_login_plugin_exchange(mc::net::Stream& stream, const SessionSettings& settings,
+                               std::string* kick) {
+  kick->clear();
   int msg_id = 0;
   for (const auto& channel : settings.login_plugin_channels) {
     if (channel.empty() || channel.size() > 64) {
       log::warn("login: skipping invalid plugin channel (empty or > 64 chars)");
       continue;
     }
+    // The mod advertisement (`plusmc:mods/v1`, 13B) only exists when a pack was
+    // verified at boot and an operator declared where to fetch it; a server
+    // with nothing to advertise sends no probe at all.
+    const bool mods_probe = channel == mc::server::mods::kChannel;
+    if (mods_probe && settings.mods_manifest.empty())
+      continue;
     ++msg_id;
     mc::net::Writer req;
     req.varint(kLoginPluginRequestId);
     req.varint(static_cast<uint32_t>(msg_id));
     req.string(channel); // identifier; data follows as the rest of the packet
+    if (mods_probe)      // the session manifest, in place of an empty payload
+      req.bytes(reinterpret_cast<const uint8_t*>(settings.mods_manifest.data()),
+                settings.mods_manifest.size());
     if (!write(stream, -1, std::move(req).take())) {
       log::debug("login: write failed sending plugin request");
       return false;
@@ -1381,16 +1395,40 @@ bool run_login_plugin_exchange(mc::net::Stream& stream, const SessionSettings& s
     if (!resp || std::strcmp(resp->name, "login_plugin_response") != 0 || !r.varint(&rid) ||
         rid != static_cast<uint32_t>(msg_id) || !r.u8(&success))
       return false; // not the response we asked for
-    size_t data_len = 0;
+    std::vector<uint8_t> answer;
     if (success) {
       uint32_t dl = 0;
-      if (!r.varint(&dl) || !r.remaining(dl))
+      if (!r.varint(&dl) || !r.remaining(dl) || !r.bytes(dl, &answer))
         return false;
-      data_len = static_cast<size_t>(dl);
     }
     log::info("login plugin \"", channel, "\": ", success ? "success" : "refused");
-    if (data_len > 0)
-      log::debug("login plugin response carries ", data_len, " bytes of data");
+    if (!answer.empty())
+      log::debug("login plugin response carries ", answer.size(), " bytes of data");
+    if (!mods_probe)
+      continue;
+
+    // A stock client answers an unknown channel with success=false: that is the
+    // "no launcher here" signal, not an error. An optional pack lets it join in
+    // vanilla fallback; a required one is a clear disconnect instead of a
+    // session that silently lacks the content the server assumes.
+    bool accepted = false;
+    std::string reason;
+    if (!success || answer.empty()) {
+      reason = "no +MC launcher answered the mod probe";
+    } else if (!mc::server::mods::parse_answer(
+                   std::string_view(reinterpret_cast<const char*>(answer.data()), answer.size()),
+                   settings.mods_hashes, &accepted, &reason)) {
+      accepted = false; // `reason` already says what was wrong with it
+    }
+    if (accepted) {
+      log::info("mods: launcher accepted ", settings.mods_hashes.size(), " pack(s)");
+      continue;
+    }
+    log::info("mods: ", reason);
+    if (settings.mods_required) {
+      *kick = "This server requires its content pack; join with the +MC launcher";
+      return false;
+    }
   }
   return true;
 }
@@ -1512,6 +1550,20 @@ int32_t translated_canonical_item_id(int protocol, int32_t target_item) {
   if (mc::translation::t0::can_login(protocol))
     return mc::translation::t0::canonical_item_id(protocol, target_item);
   return target_item;
+}
+
+// Reverse of `write_translated_item_stack`: a stack a translated client sent,
+// read back into the canonical ids this server stores. Used by the creative
+// screen's `set_creative_mode_slot`, the one serverbound packet that carries a
+// whole stack; a stack whose item the canonical registry does not know is
+// refused rather than stored under a guessed id.
+bool translated_read_item_stack(int protocol, mc::net::Reader& r,
+                                mc::world::ItemStack* out) {
+  if (mc::translation::t1::can_login(protocol))
+    return mc::translation::t1::read_item_stack(r, out);
+  if (mc::translation::t0::can_login(protocol))
+    return mc::translation::t0::read_item_stack(protocol, r, out);
+  return false;
 }
 
 int32_t translated_entity_type_id(int protocol, int32_t canonical_type) {
@@ -1822,6 +1874,8 @@ struct PlayState {
   // round trip, both published for the plugin player reads.
   uint32_t locale = 25;
   uint32_t ping_ms = 0;
+  // Phase 12: this session's content-channel budget (requests and bytes served).
+  mc::server::content::Budget content_budget;
   // A translated connection is deliberately not registered in `g_players`, so
   // the shared menu/trade helpers cannot find its identity or stance there.
   // These are that connection's stand-ins, read only when set.
@@ -1829,6 +1883,12 @@ struct PlayState {
   bool has_translated_position = false;
   double translated_x = 0.0, translated_y = 0.0, translated_z = 0.0;
   int translated_protocol = 0;
+  // A translated connection's own game mode, or -1 to follow the server's
+  // `--gamemode`. `/gamemode` on a translated wire sets this; every translated
+  // interaction path reads it through `current_gamemode`, because the
+  // connection is not a canonical `Player` and has no registry entry to hold a
+  // mode of its own.
+  int translated_gamemode = -1;
   int translated_xp_level = 30;
   int translated_xp_total = 0;
   float translated_xp_progress = 0.0f;
@@ -5718,6 +5778,15 @@ void sweep_item_viewers_locked(const std::vector<ItemTrack>& items) {
   }
 }
 
+// The translated relay for the item population. One registry (`g_items`) serves
+// both client kinds now, so every change to it is projected to the translated
+// peers here, in that release's own packet ids and item ids. Declared before the
+// spawn and tick call sites; defined beside the translated packet builders,
+// after the LegacyPeer registry they walk.
+void notify_legacy_item_spawned(const ItemTrack& item);
+void notify_legacy_item_data(int32_t entity_id, int32_t item_id, int32_t count);
+void notify_legacy_item_removed(const std::vector<int32_t>& entity_ids);
+
 // Spawns one dropped stack at an exact world position with an explicit launch
 // velocity, and tells every player in play about it.
 //
@@ -5734,10 +5803,10 @@ void sweep_item_viewers_locked(const std::vector<ItemTrack>& items) {
 // because the creative screen's drop is the one source that can carry
 // components (an enchanted book, a potion): `ItemEntity`'s DATA_ITEM holds the
 // whole stack, so narrowing it to a name would silently strip them.
-void spawn_stack_drop(double x, double y, double z, mc::world::ItemStack stack, int pickup_delay,
-                      double vx, double vy, double vz) {
+int32_t spawn_stack_drop(double x, double y, double z, mc::world::ItemStack stack,
+                         int pickup_delay, double vx, double vy, double vz) {
   if (stack.empty())
-    return;
+    return -1;
   mc::world::ItemEntity item;
   item.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
   item.x = x;
@@ -5755,6 +5824,10 @@ void spawn_stack_drop(double x, double y, double z, mc::world::ItemStack stack, 
   }
   std::lock_guard<std::mutex> lock(g_players_mutex);
   announce_item_locked(track);
+  // The translated peers are not canonical players, so the pairing above never
+  // reaches them: the drop is projected to them here, once, for this spawn.
+  notify_legacy_item_spawned(track);
+  return track.entity_id;
 }
 
 // The block-drop shorthand: an item name/count pair spawned at the block's
@@ -6049,6 +6122,14 @@ void tick_item_entities_world(int64_t delta_ticks,
     item_sweep_clock = 0;
     sweep_item_viewers_locked(tracked_items);
   }
+
+  // The translated population sees the same changes through its own packet ids
+  // and its own item ids: a merge's or partial pickup's new count, and the
+  // despawns (expiry, absorb, full pickup).
+  for (const ItemData& update : data_updates)
+    notify_legacy_item_data(update.entity_id, update.item_id, update.count);
+  if (!removed.empty())
+    notify_legacy_item_removed(removed);
 
   if (sync_packets.empty() && data_packets.empty() && removed.empty())
     return;
@@ -12003,13 +12084,15 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
                             mc::world::BlockStateKey{"minecraft:air", ""});
       broadcast_block_update(bx, by, bz, air_state_id());
       redstone_after_world_write(st.settings->world, bx, by, bz);
-      // The prime does not schedule the vacated cell's fluid neighbours. Vanilla
-      // returns air here and lets the water above discover the opening on its own
-      // clock, and doing it eagerly floods the cell before the air update the
-      // sender is owed has been read: the water re-broadcasts the cell as
-      // water[level=8] milliseconds later, so a client that tracks the cell's
-      // last state sees water where the prime put air. The blast's own fan-out
-      // still reschedules everything the explosion touches.
+      // The prime removes a solid block through the same flag-3 write as a dig,
+      // so the six cells around it hear about the opening now: a settled fluid
+      // beside or above the TNT would otherwise keep no pending tick and the
+      // vacated cell would stay dry until the blast's own fan-out. The air
+      // update above goes out first, before the fan-out, so a viewer reading the
+      // cell's last state still sees the prime's air whenever the fluid's first
+      // spread lands later (tests/tnt_prime_fluid_test.py pins that order).
+      notify_block_neighbours(st.settings->world, bx, by, bz,
+                              mc::world::BlockStateKey{"minecraft:air", ""});
       use_flint_and_steel();
       log::info(st.name, " primed TNT at (", bx, ", ", by, ", ", bz, ")");
       write(*st.io, st.threshold, make_block_changed_ack(static_cast<int32_t>(sequence)));
@@ -12161,6 +12244,10 @@ void handle_block_place(PlayState& st, mc::net::Reader& r) {
   log::info(st.name, " placed ", place_item, " at (", px, ", ", py, ", ", pz, ")");
 }
 
+// Defined with the translated play helpers below (it needs `LegacyPeer`):
+// delivers one entity's arm animation to the translated peers tracking it.
+void notify_legacy_animation(int32_t entity_id, uint8_t animation);
+
 void handle_arm_animation(PlayState& st, mc::net::Reader& r) {
   // ServerboundSwingPacket: [hand VarInt]. `ServerGamePacketListenerImpl
   // .handleAnimate` calls `player.swing(hand)`, and `LivingEntity.swing`
@@ -12199,6 +12286,11 @@ void handle_arm_animation(PlayState& st, mc::net::Reader& r) {
       continue;
     write(*p.io, p.threshold, packet);
   }
+  // The translated half. A translated peer that tracks this player holds an
+  // entity for the same canonical id, so it gets the same animation under its
+  // own packet id; without this a 774/775/776 viewer never sees an arm move.
+  notify_legacy_animation(eid, hand == 0 ? mc::protocol::kAnimateSwingMainHand
+                                         : mc::protocol::kAnimateSwingOffHand);
 }
 
 // ServerboundSetCreativeModeSlot (0x38): [slot i16][ItemStack].
@@ -14585,6 +14677,10 @@ void armor_slots(const PlayState& st, mc::world::ItemStack* out) {
 }
 
 uint8_t current_gamemode(const PlayState& st) {
+  // A translated connection is not in `g_players`; its own `/gamemode` result
+  // lives on the PlayState instead of on a registry entry.
+  if (st.translated_gamemode >= 0)
+    return static_cast<uint8_t>(st.translated_gamemode);
   std::lock_guard<std::mutex> lock(g_players_mutex);
   for (const auto& pl : g_players)
     if (pl.io == st.io)
@@ -17222,6 +17318,7 @@ void drain_item_pickups(PlayState& st) {
   for (const PendingItemPickup& pickup : mine) {
     int accepted = 0;
     int32_t item_id = 0;
+    int remaining = 0;
     {
       // The inventory add and the entity's shrink are one step: the registry
       // lock is held across both so no tick can merge the drop out from under
@@ -17233,13 +17330,27 @@ void drain_item_pickups(PlayState& st) {
         item_id = item.stack.item;
         const int leftover = st.inventory.add(item.stack, st.held_slot);
         accepted = item.stack.count - leftover;
-        if (accepted > 0)
+        if (accepted > 0) {
           mc::world::item_apply_pickup(g_items, item.entity_id, accepted);
+          // A full take erases the entity here, on this session thread, so the
+          // item tick's report never carries it: the translated peers are told
+          // from the same place the drop actually left the world.
+          remaining = 0;
+          for (const mc::world::ItemEntity& survivor : g_items)
+            if (survivor.entity_id == pickup.item_entity_id)
+              remaining = survivor.stack.count;
+        }
         break;
       }
     }
     if (accepted <= 0)
       continue; // full inventory: the drop stays, and stays reported
+    // The translated population's view of the take: one Remove Entities when the
+    // drop is gone, the shrunken DATA_ITEM when the inventory only fitted part.
+    if (remaining <= 0)
+      notify_legacy_item_removed({pickup.item_entity_id});
+    else
+      notify_legacy_item_data(pickup.item_entity_id, item_id, remaining);
     // `player.take(this, orgCount)`: the pickup animation for every client, then
     // the taker's own menu resync (vanilla's take packet leaves playerTouch and
     // the menu broadcast follows at the end of the tick; a drop that survives a
@@ -22146,12 +22257,40 @@ void handle_player_command(PlayState& st, mc::net::Reader& r) {
     st.sprinting = false;
 }
 
+// Phase 12 (docs/PHASE12.md): the session content channel. A plugin message on
+// `plusmc:content/v1` asks for the manifest or for one asset by the SHA-256 the
+// manifest declared; the replies are chunked plugin messages carrying data only
+// — no code, bytecode or shader source crosses this channel, and no server-local
+// path is ever sent. Any other plugin-message channel is left untouched.
+void handle_custom_payload(PlayState& st, mc::net::Reader& r) {
+  std::string channel;
+  if (!r.string(&channel))
+    return;
+  std::vector<std::vector<uint8_t>> messages;
+  if (!mc::server::content::handle_request(st.settings->content, channel, r, &st.content_budget,
+                                           &messages))
+    return;
+  // Resolved once at compile time from the generated table rather than per
+  // chunk: this loop can run a few thousand times for one large asset.
+  constexpr int kPlayCustomPayloadId = mc::protocol::checked_packet_id(
+      mc::protocol::clientbound_id(mc::protocol::State::Play, "custom_payload"));
+  for (const auto& payload : messages) {
+    mc::net::Writer p;
+    p.varint(kPlayCustomPayloadId);
+    p.string(std::string(mc::server::content::kChannel));
+    p.bytes(payload);
+    if (!write(*st.io, st.threshold, std::move(p).take()))
+      return;
+  }
+}
+
 struct PlayHandler {
   const char* name; // canonical packet name (packet_table.h)
   void (*fn)(PlayState&, mc::net::Reader&);
 };
 
 constexpr PlayHandler kPlayHandlers[] = {
+    {"custom_payload", handle_custom_payload},
     {"chat_message", handle_chat_message},
     {"chat_command", handle_chat_command},
     {"chat_command_signed", handle_chat_command_signed},
@@ -22349,11 +22488,13 @@ std::string last_reply_peer(const std::string& player) {
   return {};
 }
 
-// Ground items created by a translated break. They are deliberately separate
-// from the canonical g_items list: their stack ids and entity metadata are
-// projected for 26.1/26.2, and keeping the canonical list untouched means a
-// translated client never sees a 26.3 item id. The entity ids still come from
-// the shared counter, so they cannot collide with a canonical entity either.
+// One dropped stack as a translated peer is told about it: its own packet ids
+// and its own item id, projected from the canonical item population (`g_items`)
+// at the moment of the send. This used to be a second registry, written by a
+// translated break and read only by translated peers, which meant a canonical
+// player could neither see nor take a translated client's drop and the two
+// populations drifted apart. There is one population now; this is just the
+// projected view the translated packet builder and the join replay share.
 struct LegacyGroundItem {
   int32_t entity_id = 0;
   int32_t item_id = mc::world::kAirItemId;
@@ -22361,9 +22502,6 @@ struct LegacyGroundItem {
   double x = 0.0, y = 0.0, z = 0.0;
   uint8_t uuid[16]{};
 };
-
-std::mutex g_legacy_items_mutex;
-std::vector<LegacyGroundItem> g_legacy_items;
 
 std::vector<uint8_t> make_legacy_block_update(int protocol, int x, int y, int z, int32_t state_id) {
   const int id = static_cast<int>(
@@ -22441,6 +22579,77 @@ std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int me
     w.component_translate(title, {});
   else
     w.component_text(title);
+  return std::move(w).take();
+}
+
+// set_health for a translated player: `[f32 health][varint food][f32
+// saturation]`, no entity id (the packet always describes its reader). The
+// composition was read out of 1.21.11's own `ClientboundSetHealthPacket` (`agu`, whose
+// writer calls `wx.a(F)`, `wx.c(I)`, `wx.a(F)`), which is the same one 26.3's
+// `make_set_health` writes. Only 774 is served: the 26.1/26.2 translated entry
+// sends no health word until a capture pins their own shape.
+std::vector<uint8_t> make_legacy_set_health(int protocol, float health, int32_t food,
+                                            float saturation) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_health"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.f32(health);
+  w.varint(static_cast<uint32_t>(food));
+  w.f32(saturation);
+  return std::move(w).take();
+}
+
+// update_mob_effect for a translated player: `[varint entity id][varint effect
+// id][varint amplifier][varint duration][u8 flags]`. 1.21.11's own
+// `ClientboundUpdateMobEffectPacket` (`ahv`) writes exactly that — the entity
+// through `xq.c`, the effect through its registry holder codec, `xq.c` again for
+// the amplifier and the duration, then `xq.l` for the flags byte — so the
+// canonical composition applies unchanged. Effect ids are id-identical between
+// 26.3 and 1.21.11 (`t1_registries.generated.h`'s maps are protective there),
+// so the canonical id is the target id.
+std::vector<uint8_t> make_legacy_update_mob_effect(int protocol, int32_t entity_id,
+                                                   int32_t effect_id, int32_t amplifier,
+                                                   int32_t duration, bool ambient, bool visible,
+                                                   bool show_icon, bool blend) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "update_mob_effect"));
+  if (id < 0)
+    return {};
+  uint8_t flags = 0;
+  if (ambient)
+    flags |= mc::protocol::kMobEffectFlagAmbient;
+  if (visible)
+    flags |= mc::protocol::kMobEffectFlagVisible;
+  if (show_icon)
+    flags |= mc::protocol::kMobEffectFlagShowIcon;
+  if (blend)
+    flags |= mc::protocol::kMobEffectFlagBlend;
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.varint(static_cast<uint32_t>(effect_id));
+  w.varint(static_cast<uint32_t>(amplifier));
+  w.varint(static_cast<uint32_t>(duration));
+  w.u8(flags);
+  return std::move(w).take();
+}
+
+// remove_mob_effect for a translated player: `[varint entity id][varint effect
+// id]`, 1.21.11's `ClientboundRemoveMobEffectPacket` (`afw`, whose components
+// are the entity and the effect holder).
+std::vector<uint8_t> make_legacy_remove_mob_effect(int protocol, int32_t entity_id,
+                                                   int32_t effect_id) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "remove_mob_effect"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.varint(static_cast<uint32_t>(effect_id));
   return std::move(w).take();
 }
 
@@ -22538,8 +22747,60 @@ std::vector<uint8_t> make_legacy_merchant_offers(
   return std::move(w).take();
 }
 
+// A living entity's effects, in a translated connection's packet id: the
+// `DATA_EFFECT_PARTICLES` list and the `DATA_EFFECT_AMBIENCE_ID` byte
+// `LivingEntity.updateSynchronizedMobEffectParticles` writes beside it (one
+// method, so one packet when both move — the same pairing the canonical
+// `make_effect_data` does). The indexes are the tier's own: 10 and 11 on
+// 26.1/26.2 (they share 26.3's order), 9 and 10 on 1.21.11, where health moved
+// down the list. The particle *ids* are the tier's own too — a 1.21.11 client
+// reads `entity_effect` as 21, not 26.3's 28, and the omens as 111/112, not
+// 123/124 — through `translation/particle_ids.h`. If a particle cannot be
+// represented on that release the whole word is dropped: a list with an entry
+// missing is a different value, not a shorter one.
+std::vector<uint8_t> make_legacy_effect_data(
+    int protocol, int32_t entity_id, const std::vector<mc::world::EffectParticle>& particles,
+    bool ambience) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  if (mc::translation::t1::can_login(protocol)) {
+    if (!mc::translation::t1::write_entity_data_effect_particles(w, particles))
+      return {};
+    mc::translation::t1::write_entity_data_effect_ambience(w, ambience);
+  } else {
+    w.u8(mc::server::kLivingEntityEffectParticlesIndex);
+    w.varint(mc::server::kParticlesSerializerId);
+    w.varint(static_cast<uint32_t>(particles.size()));
+    for (const mc::world::EffectParticle& particle : particles) {
+      const int32_t mapped =
+          mc::translation::target_effect_particle_id(protocol, particle.particle_type);
+      if (mapped < 0)
+        return {};
+      w.varint(static_cast<uint32_t>(mapped));
+      if (particle.has_color)
+        w.u32(particle.color);
+    }
+    mc::server::write_effect_ambience_entry(w, ambience);
+  }
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
 // The villager's synched data in a translated connection's packet id. The
-// payload indexes and serializer ids are the same in 26.1/26.2 as in 26.3.
+// payload indexes and serializer ids are the same in 26.1/26.2 as in 26.3, so
+// T0 sends 26.3's two words (the data at 19 and the finalized bit at 20).
+// 1.21.11 is the odd one: its `Villager` chain appends `AbstractVillager`'s
+// `DATA_UNHAPPY_COUNTER` first, which puts the data at 18, and it has no
+// finalized accessor at all — `t1_mob_metadata.generated.h` is what says so,
+// and `t1::write_entity_data_villager` writes that release's own ids and
+// registry values. A villager type or profession with no 1.21.11 counterpart
+// drops the word instead of naming another villager (the client would draw the
+// wrong profession), which is the fail-closed shape every other T1 id uses.
 std::vector<uint8_t> make_legacy_villager_data(int protocol, int32_t entity_id, uint8_t type,
                                                uint8_t profession, int level) {
   const int id = static_cast<int>(
@@ -22549,6 +22810,11 @@ std::vector<uint8_t> make_legacy_villager_data(int protocol, int32_t entity_id, 
   mc::net::Writer w;
   w.varint(static_cast<uint32_t>(id));
   w.varint(static_cast<uint32_t>(entity_id));
+  if (mc::translation::t1::can_login(protocol)) {
+    if (!mc::translation::t1::write_entity_data_villager(w, type, profession, level))
+      return {};
+    return std::move(w).take();
+  }
   mc::server::write_villager_data_entry(w, type, profession, level);
   mc::server::write_villager_finalized_entry(w, /*finalized=*/true);
   w.u8(0xFF);
@@ -22621,6 +22887,91 @@ std::vector<uint8_t> make_legacy_entity_spawn(int protocol, int32_t entity_id,
   w.u8(angle_to_byte(yaw));
   w.u8(angle_to_byte(yaw)); // head yaw
   w.varint(0);
+  return std::move(w).take();
+}
+
+// animate: ClientboundAnimatePacket's whole body is [varint entity id][u8
+// animation], and the ids are `LivingEntity.swing`'s own (main hand 0, off hand
+// 3). The layout and the animation numbers are the same on 1.20.5, 26.1/26.2
+// and 26.3, so only the packet id comes from the target table.
+std::vector<uint8_t> make_legacy_animate(int protocol, int32_t entity_id, uint8_t animation) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "animate"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  w.u8(animation);
+  return std::move(w).take();
+}
+
+// One arm animation for every translated peer tracking `entity_id`. A
+// translated connection is not in `Player::viewers`, so the canonical fan-out
+// above never reaches it: this is the equivalent relay. Callers hold
+// `g_players_mutex` where the canonical half needed it; the order here stays
+// players -> translated.
+void notify_legacy_animation(int32_t entity_id, uint8_t animation) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (peer.canonical_players.count(entity_id) == 0)
+      continue;
+    const std::vector<uint8_t> packet = make_legacy_animate(peer.protocol, entity_id, animation);
+    if (!packet.empty())
+      write(*peer.io, peer.threshold, packet);
+  }
+}
+
+// set_entity_data carrying one mob's health word (`LivingEntity.DATA_HEALTH`).
+// The *packet* id is translated; the payload is the tier's own. 26.1/26.2 share
+// 26.3's synched-data order (index 9), the same claim `make_legacy_villager_data`
+// below relies on for indexes 19 and 20, but 1.20.5 reordered LivingEntity's
+// accessors and 1.21.11 puts health at 13, so a T1 word goes through
+// `t1::write_entity_data_health`, whose index and serializer come from the
+// release's bytecode (`t1_mob_metadata.generated.h`) rather than from 26.3's
+// table. Sending the canonical index to a 1.21.11 client would name
+// `DATA_EFFECT_PARTICLES` and a float would be read as a particle list.
+std::vector<uint8_t> make_legacy_health_word(int protocol, int32_t entity_id, float health) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  if (mc::translation::t1::can_login(protocol)) {
+    mc::translation::t1::write_entity_data_health(w, health);
+    return std::move(w).take();
+  }
+  w.u8(mc::server::kLivingEntityHealthIndex);
+  w.varint(mc::server::kFloatSerializerId);
+  w.f32(health);
+  w.u8(0xFF); // end of synched data
+  return std::move(w).take();
+}
+
+// set_entity_data carrying `AgeableMob.DATA_BABY_ID`, the only thing that makes
+// a client draw a child: a viewer paired with a baby mob needs the bit, and Add
+// Entity's trailing `data` int is not synched data. The bit sits at 16 on both
+// wires (Mob's own flags take 15, AgeableMob's first accessor follows), but it is
+// still written through the tier's table so a release that renumbers it cannot
+// silently draw an adult.
+std::vector<uint8_t> make_legacy_baby_word(int protocol, int32_t entity_id, bool baby) {
+  const int id = static_cast<int>(
+      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
+  if (id < 0)
+    return {};
+  mc::net::Writer w;
+  w.varint(static_cast<uint32_t>(id));
+  w.varint(static_cast<uint32_t>(entity_id));
+  if (mc::translation::t1::can_login(protocol)) {
+    mc::translation::t1::write_entity_data_baby(w, baby);
+    return std::move(w).take();
+  }
+  w.u8(mc::server::kAgeableMobBabyIndex);
+  w.varint(mc::server::kBooleanSerializerId);
+  w.u8(baby ? 1 : 0);
+  w.u8(0xFF); // end of synched data
   return std::move(w).take();
 }
 
@@ -23174,12 +23525,76 @@ bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
   return write(io, threshold, spawn) && write(io, threshold, data);
 }
 
-void broadcast_legacy_ground_item(const LegacyGroundItem& item) {
+// The range a translated peer sees a drop at, the same 48 blocks the mob pairing
+// uses and the canonical item tracker's own range for an item entity.
+constexpr double kLegacyItemRange = 48.0;
+
+bool legacy_peer_sees_item(const LegacyPeer& peer, double x, double y, double z) {
+  const double dx = peer.x - x;
+  const double dy = peer.y - y;
+  const double dz = peer.z - z;
+  return dx * dx + dy * dy + dz * dz <= kLegacyItemRange * kLegacyItemRange;
+}
+
+// A release whose tables have no item entity or no id for this stack is skipped
+// as a pair: no spawn without the stack data that names the item, which is the
+// same fail-closed rule the mob pairing uses. Nothing is guessed.
+bool make_legacy_item_pair(int protocol, int32_t entity_id, int32_t item_id, int32_t count,
+                           double x, double y, double z, std::vector<uint8_t>* spawn,
+                           std::vector<uint8_t>* data) {
+  const int32_t type = translated_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
+  if (type < 0 || translated_item_id(protocol, item_id) < 0)
+    return false;
+  uint8_t uuid[16];
+  invent_uuid(entity_id, 0x40, uuid);
+  *spawn = make_legacy_entity_spawn(protocol, entity_id, uuid, type, x, y, z);
+  *data = make_legacy_item_entity_data(protocol, entity_id, item_id, count);
+  return !spawn->empty() && !data->empty();
+}
+
+// A canonical drop spawns: the translated peers in range are paired with it.
+void notify_legacy_item_spawned(const ItemTrack& item) {
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (!supports_translated_login(peer.protocol) ||
+        !legacy_peer_sees_item(peer, item.x, item.y, item.z))
+      continue;
+    std::vector<uint8_t> spawn, data;
+    if (!make_legacy_item_pair(peer.protocol, item.entity_id, item.item_id, item.count, item.x,
+                               item.y, item.z, &spawn, &data))
+      continue;
+    write(*peer.io, peer.threshold, spawn);
+    write(*peer.io, peer.threshold, data);
+  }
+}
+
+// A drop's stack changed without moving (a merge, or a partial pickup by a
+// canonical player): the translated peers that were paired with it get the new
+// stack in their own ids, exactly as `setItem` re-sends DATA_ITEM canonically.
+void notify_legacy_item_data(int32_t entity_id, int32_t item_id, int32_t count) {
   std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
   for (const LegacyPeer& peer : g_legacy_peers) {
     if (!supports_translated_login(peer.protocol))
       continue;
-    write_legacy_ground_item(*peer.io, peer.threshold, peer.protocol, item);
+    const std::vector<uint8_t> data =
+        make_legacy_item_entity_data(peer.protocol, entity_id, item_id, count);
+    if (!data.empty())
+      write(*peer.io, peer.threshold, data);
+  }
+}
+
+// Drops that left the world (expiry, a merge's absorbed stack, a full pickup):
+// one Remove Entities per pair, in the tier's own packet id.
+void notify_legacy_item_removed(const std::vector<int32_t>& entity_ids) {
+  if (entity_ids.empty())
+    return;
+  std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+  for (const LegacyPeer& peer : g_legacy_peers) {
+    if (!supports_translated_login(peer.protocol))
+      continue;
+    const std::vector<uint8_t> payload = make_legacy_remove_entities(peer.protocol, entity_ids);
+    if (!payload.empty())
+      write(*peer.io, peer.threshold, payload);
   }
 }
 
@@ -23352,16 +23767,91 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   legacy_state.translated_x = position_x;
   legacy_state.translated_y = position_y;
   legacy_state.translated_z = position_z;
+  // `/gamemode` for this connection. A translated session is not a canonical
+  // `Player`, so `apply_gamemode` cannot serve it: it writes canonical packet
+  // ids and looks the target up in `g_players`, where this connection is
+  // deliberately absent. The same two clientbound packets vanilla sends (the
+  // change-game-mode Game Event and Player Abilities) go out in this release's
+  // own ids, and the state the interaction paths read is the PlayState field.
+  auto apply_legacy_gamemode = [&](uint8_t gm) -> bool {
+    legacy_state.translated_gamemode = gm;
+    {
+      std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+      for (LegacyPeer& peer : g_legacy_peers) {
+        if (peer.io == &io) {
+          peer.gamemode = gm;
+          break;
+        }
+      }
+    }
+    const uint32_t event_id =
+        translated_clientbound_id(client_protocol, mc::protocol::State::Play, "game_event");
+    const uint32_t abilities_id =
+        translated_clientbound_id(client_protocol, mc::protocol::State::Play, "player_abilities");
+    if (event_id == static_cast<uint32_t>(mc::protocol::kUnknownPacketId) ||
+        abilities_id == static_cast<uint32_t>(mc::protocol::kUnknownPacketId)) {
+      log::debug("translated <", name, "> has no clientbound game-mode packet pair");
+      return false;
+    }
+    {
+      mc::net::Writer p;
+      p.varint(event_id);
+      p.u8(static_cast<uint8_t>(kGameEventChangeGameMode));
+      p.f32(static_cast<float>(gm));
+      if (!write(io, threshold, std::move(p).take()))
+        return false;
+    }
+    {
+      // GameType.updatePlayerAbilities: creative is invulnerable and may fly,
+      // a spectator may fly, survival and adventure get neither bit. The speeds
+      // are the vanilla defaults.
+      mc::net::Writer p;
+      p.varint(abilities_id);
+      p.u8(gm == 1 ? 0x05 : (gm == 3 ? 0x04 : 0x00));
+      p.f32(0.05f);
+      p.f32(0.1f);
+      if (!write(io, threshold, std::move(p).take()))
+        return false;
+    }
+    return true;
+  };
+
   // The translated command path is intentionally narrow. `/time`, `/weather`,
-  // `/say`, `/seed` and the direct-message commands need only text feedback and
-  // the shared player registries; the remaining commands depend on translated
-  // inventory, entity or block play layouts this slice does not have. They get
-  // an explicit refusal rather than a silent drop.
+  // `/say`, `/seed`, `/gamemode` and the direct-message commands need only text
+  // feedback, the shared player registries and the packets above; the remaining
+  // commands depend on translated inventory, entity or block play layouts this
+  // slice does not have. They get an explicit refusal rather than a silent drop.
   auto handle_translated_command = [&](const std::string& line) {
     const auto toks = mc::server::cmd::split_ws(line);
     if (toks.empty())
       return;
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
+    if (command == "gamemode" || command == "gm") {
+      if (toks.size() < 2) {
+        send_feedback(legacy_state,
+                      "Usage: /gamemode <survival|creative|adventure|spectator>");
+        return;
+      }
+      const int gm = mc::server::cmd::parse_gamemode_token(toks[1]);
+      if (gm < 0) {
+        send_feedback(legacy_state, "Unknown gamemode '" + toks[1] + "'");
+        return;
+      }
+      if (toks.size() >= 3 && !mc::server::cmd::name_equals_ci(toks[2], name)) {
+        send_feedback(legacy_state,
+                      "Targeted game mode changes are not available on a translated "
+                      "connection yet.");
+        return;
+      }
+      if (!apply_legacy_gamemode(static_cast<uint8_t>(gm))) {
+        send_feedback(legacy_state, "Could not change the game mode on this connection.");
+        return;
+      }
+      static const char* kNames[] = {"Survival", "Creative", "Adventure", "Spectator"};
+      send_feedback(legacy_state, std::string("Set own game mode to ") + kNames[gm]);
+      log::info("translated <", name, "> gamemode -> ", gm);
+      return;
+    }
     if (command == "time" || command == "weather" || command == "say" ||
         command == "seed" || command == "msg" || command == "tell" || command == "w" ||
         command == "reply" || command == "r") {
@@ -23547,6 +24037,22 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   auto send_cursor = [&]() -> bool {
     const std::vector<uint8_t> payload =
         make_legacy_cursor_item(client_protocol, legacy_state.cursor);
+    return payload.empty() || write(io, threshold, payload);
+  };
+
+  // The owner's status bar, on the same `doTick` guard the canonical writer
+  // uses (health or food moved, or saturation crossed zero). A translated
+  // connection is not a canonical `Player`, so nothing else on this server ever
+  // writes its health word — without this the bar has no number behind it.
+  auto send_translated_health = [&]() -> bool {
+    if (client_protocol != mc::translation::t1::kProtocol)
+      return true; // 26.1/26.2 wait for their own capture; see the builder
+    if (!legacy_state.survival.health_packet_due())
+      return true;
+    legacy_state.survival.mark_health_sent();
+    const std::vector<uint8_t> payload = make_legacy_set_health(
+        client_protocol, legacy_state.survival.health, legacy_state.survival.food,
+        legacy_state.survival.saturation);
     return payload.empty() || write(io, threshold, payload);
   };
 
@@ -23744,7 +24250,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     ++inventory_state;
     const std::string title_string(title);
     const std::vector<uint8_t> open_payload = make_legacy_open_screen(
-        client_protocol, legacy_state.open.id, mc::world::kMenuMerchantTypeId, title_string);
+        client_protocol, legacy_state.open.id,
+        translated_menu_id(client_protocol, mc::world::kMenuMerchantTypeId), title_string);
     if (!open_payload.empty() && !write(io, threshold, open_payload))
       return false;
     if (!send_inventory())
@@ -23762,17 +24269,43 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   };
 
   auto handle_legacy_interact = [&](mc::net::Reader& r) {
-    // Trading still uses the canonical MerchantOffers layout; leave it on the
-    // T0 path until the 1.21.11 offer codec is projected as well.
-    if (!t0_play)
-      return;
+    // The two tiers do not share this layout. 26.x (and its T0 siblings) send
+    // `[varint entity][varint hand][vec3 location][bool secondary]`, while
+    // 1.21.11 sends `[varint entity][varint ActionType][payload][bool
+    // secondary]` where the action is that enum's ordinal — INTERACT 0 (payload
+    // `[varint hand]`), ATTACK 1 (no payload) and INTERACT_AT 2 (`[3 floats
+    // location][varint hand]`), read out of 1.21.11's own
+    // `ServerboundInteractPacket` in its server jar. Only an INTERACT with the
+    // main hand can open a window; an ATTACK (`1`) and the off hand are the same
+    // refusals T0's `hand != 0` check makes.
     uint32_t target = 0, hand = 0;
-    double location_x = 0.0, location_y = 0.0, location_z = 0.0;
     uint8_t secondary = 0;
-    if (!r.varint(&target) || !r.varint(&hand) ||
-        !mc::protocol::read_lp_vec3(r, &location_x, &location_y, &location_z) ||
-        !r.u8(&secondary))
+    if (t1_play) {
+      uint32_t action = 0;
+      if (!r.varint(&target) || !r.varint(&action))
+        return;
+      if (action == 1 || action > 2) // ATTACK, or an action this release lacks
+        return;
+      if (action == 2) {
+        // `InteractionAtLocationAction`: three floats, then the hand — not
+        // 26.x's packed `LpVec3` and not the hand first.
+        float at_x = 0.0f, at_y = 0.0f, at_z = 0.0f;
+        if (!r.f32(&at_x) || !r.f32(&at_y) || !r.f32(&at_z) || !r.varint(&hand))
+          return;
+      } else if (!r.varint(&hand)) {
+        return;
+      }
+      if (!r.u8(&secondary))
+        return;
+    } else if (t0_play) {
+      double location_x = 0.0, location_y = 0.0, location_z = 0.0;
+      if (!r.varint(&target) || !r.varint(&hand) ||
+          !mc::protocol::read_lp_vec3(r, &location_x, &location_y, &location_z) ||
+          !r.u8(&secondary))
+        return;
+    } else {
       return;
+    }
     legacy_state.sneaking = secondary != 0;
     if (hand != 0)
       return;
@@ -23855,7 +24388,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     std::vector<int> changed_slots;
     bool full_resync = false;
     apply_window_click(legacy_state, slot, button, static_cast<int>(click_type),
-                       settings.gamemode == 1, &changed_slots, &full_resync);
+                       current_gamemode(legacy_state) == 1, &changed_slots, &full_resync);
     if (menu_has_result(legacy_state)) {
       const int result_slot = menu_result_slot(legacy_state);
       const bool touched =
@@ -23995,56 +24528,72 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (translated_entity_type_id(client_protocol,
                                                    mc::protocol::kItemEntityTypeId) < 0)
       return -1;
-    LegacyGroundItem drop;
-    drop.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
-    drop.item_id = *item;
-    drop.count = count;
-    drop.x = x;
-    drop.y = y;
-    drop.z = z;
-    invent_uuid(drop.entity_id, 0x40, drop.uuid);
-    {
-      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
-      g_legacy_items.push_back(drop);
-    }
-    broadcast_legacy_ground_item(drop);
-    return drop.entity_id;
+    // One world item for both populations: the drop is a canonical ItemEntity,
+    // so it falls, merges, expires and can be taken by a canonical player as
+    // well as by this translated one — and the spawn relay projects it back to
+    // every translated peer, this connection included.
+    //
+    // No pickup delay. A translated session has no player tick: its only
+    // pickup attempt is a movement packet (`pickup_legacy_items`), so a drop
+    // still counting down its ten ticks when the client stops moving could
+    // never be collected — the player breaks a block at their feet, walks off
+    // and the drop stays there forever. Vanilla's tick would retry; without
+    // one, the drop is takeable from the moment it lands, which is what the
+    // pre-slice legacy drop did too. Canonical block drops keep their delay
+    // (`drain_item_pickups` runs on the player tick), so the default path is
+    // unchanged.
+    return spawn_stack_drop(x, y, z, mc::world::ItemStack::of_id(*item, count), 0, 0.0, 0.2,
+                            0.0);
   };
 
+  // The same pickup Player.aiStep performs, for a translated connection: walk
+  // the canonical drop population, try the translated inventory against each
+  // stack inside Player.aiStep's inflated box, and only then shrink the entity
+  // — `ItemEntity.playerTouch`'s order. The take then reaches both audiences:
+  // this tier's `take_item_entity`/Remove Entities to the translated peers, and
+  // the canonical Remove Entities (or the shrunken stack) to the canonical
+  // viewers the tracking gate had paired with that drop.
   auto pickup_legacy_items = [&]() {
-    struct Pickup {
+    struct Taken {
       int32_t entity_id;
       int32_t item_id;
       int32_t remaining;
       int32_t accepted;
     };
-    std::vector<Pickup> pickups;
+    std::vector<Taken> taken;
     {
-      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
-      for (auto it = g_legacy_items.begin(); it != g_legacy_items.end();) {
-        const double dx = position_x - it->x;
-        const double dy = position_y + 0.5 - it->y;
-        const double dz = position_z - it->z;
-        if (dx * dx + dy * dy + dz * dz > 2.25) {
+      std::lock_guard<std::mutex> lock(g_items_mutex);
+      if (g_items.empty())
+        return;
+      const mc::world::ItemBox reach{
+          position_x - mc::world::kPlayerWidth / 2.0 - mc::world::kItemPickupInflateXZ,
+          position_y - mc::world::kItemPickupInflateY,
+          position_z - mc::world::kPlayerWidth / 2.0 - mc::world::kItemPickupInflateXZ,
+          position_x + mc::world::kPlayerWidth / 2.0 + mc::world::kItemPickupInflateXZ,
+          position_y + mc::world::kPlayerHeight + mc::world::kItemPickupInflateY,
+          position_z + mc::world::kPlayerWidth / 2.0 + mc::world::kItemPickupInflateXZ};
+      for (auto it = g_items.begin(); it != g_items.end();) {
+        if (it->removed || it->pickup_delay > 0 || it->stack.empty() ||
+            !mc::world::item_box_overlaps(reach, mc::world::item_box(*it))) {
           ++it;
           continue;
         }
-        const int leftover =
-            legacy_inventory.add(mc::world::ItemStack::of_id(it->item_id, it->count), held_slot);
-        const int accepted = it->count - leftover;
+        const int leftover = legacy_inventory.add(it->stack, held_slot);
+        const int accepted = it->stack.count - leftover;
         if (accepted <= 0) {
           ++it;
           continue;
         }
-        it->count = leftover;
-        pickups.push_back(Pickup{it->entity_id, it->item_id, it->count, accepted});
-        if (it->count <= 0)
-          it = g_legacy_items.erase(it);
+        it->stack.count = leftover;
+        it->data_dirty = true;
+        taken.push_back(Taken{it->entity_id, it->stack.item, leftover, accepted});
+        if (leftover <= 0)
+          it = g_items.erase(it);
         else
           ++it;
       }
     }
-    for (const Pickup& pickup : pickups) {
+    for (const Taken& pickup : taken) {
       const int32_t item_eid = pickup.entity_id;
       broadcast_to_legacy([&](int protocol) {
         return make_legacy_take_item(protocol, item_eid, entity_id, pickup.accepted);
@@ -24058,8 +24607,22 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           return make_legacy_item_entity_data(protocol, item_eid, pickup.item_id, pickup.remaining);
         });
       }
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const Player& viewer : g_players) {
+          if (viewer.io == nullptr || !entity_viewed_locked(item_eid, viewer.io))
+            continue;
+          if (pickup.remaining <= 0)
+            write(*viewer.io, viewer.threshold, make_remove_entity_ids({item_eid}));
+          else
+            write(*viewer.io, viewer.threshold,
+                  make_item_entity_data(item_eid, pickup.item_id, pickup.remaining));
+        }
+        if (pickup.remaining <= 0)
+          g_tracked_viewers.erase(item_eid);
+      }
     }
-    if (!pickups.empty()) {
+    if (!taken.empty()) {
       ++inventory_state;
       send_inventory();
     }
@@ -24078,10 +24641,14 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       double x, y, z;
       float yaw;
       bool on_ground;
+      float health = 0.0f;
+      bool baby = false;
       bool villager = false;
       uint8_t villager_type = 0;
       uint8_t villager_profession = 0;
       int villager_level = 1;
+      std::vector<mc::world::EffectParticle> effect_particles;
+      bool effects_ambient = false;
     };
     std::vector<View> views;
     {
@@ -24095,12 +24662,22 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         if (dx * dx + dy * dy + dz * dz > 48.0 * 48.0)
           continue;
         View view{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z, mob.yaw,
-                  mob.on_ground};
+                  mob.on_ground, mob.health, mob.baby(), /*villager=*/false,
+                  /*villager_type=*/0, /*villager_profession=*/0, /*villager_level=*/1,
+                  /*effect_particles=*/{}, /*effects_ambient=*/false};
         if (mob.is_villager()) {
           view.villager = true;
           view.villager_type = mob.villager.type;
           view.villager_profession = mob.villager.profession;
           view.villager_level = mob.villager.level;
+        }
+        // `LivingEntity.updateSynchronizedMobEffectParticles`' two values as
+        // this mob holds them: the swirl list and the ambience byte. Only read
+        // when there is something to draw — an empty list is the synched
+        // default and vanilla's pairing sends nothing for it.
+        if (!mob.effects.empty()) {
+          view.effect_particles = mc::world::effect_particles(mob.effects);
+          view.effects_ambient = mc::world::effects_all_ambient(mob.effects);
         }
         views.push_back(view);
       }
@@ -24120,12 +24697,46 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                                      view.y, view.z, view.yaw, 0.0f);
         if (!spawn.empty())
           write(io, threshold, spawn);
-        if (view.villager && t0_play) {
+        if (view.villager) {
+          // A villager's `VillagerData` rides the same pairing burst on both
+          // tiers, each in its own numbering: 26.3's index 19 + finalized 20 for
+          // T0, 1.21.11's index 18 alone for T1 (its `Villager` has one value
+          // and no finalized accessor — `t1_mob_metadata.generated.h`). Like the
+          // health and baby words beside it, this is the pairing burst only: a
+          // career rise is a canonical fan-out and a translated peer keeps the
+          // level it was paired with.
           const std::vector<uint8_t> data = make_legacy_villager_data(
               client_protocol, view.entity_id, view.villager_type, view.villager_profession,
               view.villager_level);
           if (!data.empty())
             write(io, threshold, data);
+        }
+        {
+          // Mob metadata beside the spawn, the way the canonical pairing burst
+          // sends it: health always (`LivingEntity` writes the real value at
+          // construction, so the synched default of 1.0 is never the truth) and
+          // the baby bit when the mob has one. Each tier writes its own indexes
+          // — 1.21.11 puts health at 13, not 26.3's 9.
+          const std::vector<uint8_t> health =
+              make_legacy_health_word(client_protocol, view.entity_id, view.health);
+          if (!health.empty())
+            write(io, threshold, health);
+          if (view.baby) {
+            const std::vector<uint8_t> baby =
+                make_legacy_baby_word(client_protocol, view.entity_id, /*baby=*/true);
+            if (!baby.empty())
+              write(io, threshold, baby);
+          }
+          // ...and the effect swirls, in the tier's own index *and* particle
+          // ids. Like the words above, this is the pairing burst only: an
+          // effect that lands (or expires) after the pairing is not resent, so
+          // a translated peer keeps the swirls it was paired with.
+          if (!view.effect_particles.empty()) {
+            const std::vector<uint8_t> effects = make_legacy_effect_data(
+                client_protocol, view.entity_id, view.effect_particles, view.effects_ambient);
+            if (!effects.empty())
+              write(io, threshold, effects);
+          }
         }
       }
       const std::vector<uint8_t> sync = make_legacy_entity_position_sync(
@@ -24255,6 +24866,38 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ack(sequence);
       return;
     }
+    // The plugin event fires before the write, exactly where the canonical path
+    // fires it: a denied placement leaves the cell and the held stack alone.
+    // This client predicted both, so the cell's existing state and the
+    // inventory go back out before the acknowledgement.
+    const mc::world::BlockStateKey previous_here = world_block_at(settings, px, py, pz);
+    const std::optional<int32_t> previous_id =
+        mc::world::full_block_states().lookup(previous_here);
+    {
+      auto tell = [&](const std::string& text) {
+        const std::vector<uint8_t> payload = make_legacy_system_chat(client_protocol, text);
+        if (!payload.empty())
+          write(io, threshold, payload);
+      };
+      mc::plugins::BlockEvent event;
+      event.x = px;
+      event.y = py;
+      event.z = pz;
+      event.block = canonical_block_name(placement.key);
+      event.previous = canonical_block_name(previous_here);
+      event.block_id = placement.id;
+      if (mc::plugins::fire_block_place(name, event, tell)) {
+        if (previous_id)
+          broadcast_block_update(px, py, pz, *previous_id);
+        broadcast_legacy_block_state(px, py, pz, previous_here);
+        ++inventory_state;
+        send_inventory();
+        ack(sequence);
+        log::debug("translated <", name, "> placement at (", px, ",", py, ",", pz,
+                   ") was cancelled by a plugin");
+        return;
+      }
+    }
     const int cx = static_cast<int>(std::floor(px / 16.0));
     const int cz = static_cast<int>(std::floor(pz / 16.0));
     const int lx = px - cx * 16;
@@ -24269,7 +24912,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     redstone_after_world_write(settings.world, px, py, pz);
     notify_block_neighbours(settings.world, px, py, pz, placement.key);
     ack(sequence);
-    if (settings.gamemode != 1) {
+    if (current_gamemode(legacy_state) != 1) {
       mc::world::ItemStack after = held;
       after.shrink(1);
       legacy_inventory.set(held_slot, after);
@@ -24290,6 +24933,34 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ack(sequence);
       return;
     }
+    // The same veto point as the canonical break: the event fires after the
+    // block is read and before every side effect, so a denied break leaves the
+    // world, the drops and any open container untouched. The client predicted
+    // the block away, so its state goes back out.
+    const std::optional<int32_t> broken_id = mc::world::full_block_states().lookup(broken);
+    {
+      auto tell = [&](const std::string& text) {
+        const std::vector<uint8_t> payload = make_legacy_system_chat(client_protocol, text);
+        if (!payload.empty())
+          write(io, threshold, payload);
+      };
+      mc::plugins::BlockEvent event;
+      event.x = bx;
+      event.y = by;
+      event.z = bz;
+      event.block = canonical_block_name(broken);
+      event.previous = event.block;
+      event.block_id = broken_id ? *broken_id : -1;
+      if (mc::plugins::fire_block_break(name, event, tell)) {
+        if (broken_id)
+          broadcast_block_update(bx, by, bz, *broken_id);
+        broadcast_legacy_block_state(bx, by, bz, broken);
+        ack(sequence);
+        log::debug("translated <", name, "> block break at (", bx, ",", by, ",", bz,
+                   ") was cancelled by a plugin");
+        return;
+      }
+    }
     const int cx = static_cast<int>(std::floor(bx / 16.0));
     const int cz = static_cast<int>(std::floor(bz / 16.0));
     const int lx = bx - cx * 16;
@@ -24309,7 +24980,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
          (legacy_state.open.x == bx && legacy_state.open.y == by && legacy_state.open.z == bz)))
       close_legacy_menu(true);
     ack(sequence);
-    if (settings.gamemode != 1) {
+    if (current_gamemode(legacy_state) != 1) {
       const std::string held_name(
           mc::world::ItemRegistry::instance().name_of(legacy_inventory.get(held_slot).item));
       for (const mc::world::BlockDrop& drop : mc::world::resolve_block_drops(broken, held_name))
@@ -24325,7 +24996,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return;
     }
     if (action == 0) { // START_DESTROY_BLOCK
-      if (settings.gamemode == 1)
+      if (current_gamemode(legacy_state) == 1)
         dig_block(pos.x, pos.y, pos.z, sequence);
       else
         ack(sequence);
@@ -24354,7 +25025,74 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       ack(sequence);
       return;
     }
+    if (action == 5) { // RELEASE_USE_ITEM
+      // `LivingEntity.releaseUsing`: the use that a consume had started stops
+      // where it is, and nothing is consumed. A consumable has no
+      // `releaseUsing` behaviour of its own, so dropping the pending use is the
+      // whole of it.
+      legacy_state.use_ticks_left = 0;
+      legacy_state.use_item_id = mc::world::kAirItemId;
+      legacy_state.use_hotbar_slot = -1;
+      ack(sequence);
+      return;
+    }
     ack(sequence);
+  };
+
+  // Serverbound Set Creative Mode Slot ([short slot][ItemStack]): the creative
+  // screen's own item source, and the one serverbound packet that carries a
+  // whole stack. Vanilla wraps the body in `if (player.hasInfiniteMaterials())`
+  // (`ServerGamePacketListenerImpl.handleSetCreativeModeSlot`), so the same
+  // gate applies here through `current_gamemode`: a survival client must not be
+  // able to conjure a stack into its own inventory with one packet. The gate is
+  // checked before the stack is parsed, so a survival client's body is never
+  // decoded at all.
+  auto handle_legacy_creative_slot = [&](mc::net::Reader& r) {
+    if (current_gamemode(legacy_state) != 1)
+      return;
+    uint16_t raw_slot = 0;
+    if (!r.u16(&raw_slot))
+      return;
+    const int menu_slot = static_cast<int>(static_cast<int16_t>(raw_slot));
+    mc::world::ItemStack stack;
+    if (!translated_read_item_stack(client_protocol, r, &stack))
+      return; // truncated, or an item the canonical registry cannot name
+    if (stack.count > stack.max_stack_size())
+      return;
+    if (menu_slot < 0) {
+      // Negative slots are the creative screen's "throw this stack out":
+      // vanilla's `if (flag && !stack.isEmpty()) player.drop(stack, true)`.
+      if (stack.empty())
+        return;
+      const std::string item_name(mc::world::ItemRegistry::instance().name_of(stack.item));
+      spawn_legacy_drop(item_name, stack.count, position_x, position_y + 1.0, position_z);
+      return;
+    }
+    if (menu_slot < 1 || menu_slot > 45)
+      return;
+    // The creative screen is the only sender, so an open container is stale: the
+    // client has already left it, and a clientbound close would close the
+    // creative screen it is actually showing instead.
+    if (legacy_state.block_menu())
+      close_legacy_menu(false);
+    if (menu_slot >= mc::world::kMenuCraftFirstSlot &&
+        menu_slot < mc::world::kMenuCraftFirstSlot + mc::world::kMenuCraftSlots) {
+      legacy_state.craft2x2.set(menu_slot - mc::world::kMenuCraftFirstSlot, stack);
+      recompute_craft_result(legacy_state);
+      ++inventory_state;
+      send_slot_update(menu_slot);
+      send_slot_update(mc::world::kMenuResultSlot);
+      return;
+    }
+    const int inv_slot = mc::world::menu_slot_to_inventory_slot(menu_slot);
+    if (inv_slot < 0)
+      return;
+    legacy_inventory.set(inv_slot, stack);
+    // The accepted slot is echoed back to the player menu: in creative the client
+    // is the source of truth for slot contents, so the echo is what confirms a
+    // write it already applied locally.
+    ++inventory_state;
+    send_slot_update(menu_slot);
   };
 
   // 1.21.11 and 26.1 stop at `enforces secure chat`; 26.2 and 26.3 append the
@@ -24465,19 +25203,44 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       return false;
     if (!send_inventory())
       return false;
-    // Drops made before this client joined are still on the ground. They live
-    // outside the canonical g_items list, so replay them explicitly instead of
-    // relying on a tracker that does not know this connection exists.
+    // Drops made before this client joined are still on the ground. They live in
+    // the canonical population (a translated break's drop goes there too now),
+    // so replay the ones in range explicitly instead of relying on a tracker
+    // that does not know this connection exists.
     std::vector<LegacyGroundItem> existing_items;
     {
-      std::lock_guard<std::mutex> lock(g_legacy_items_mutex);
-      existing_items = g_legacy_items;
+      std::lock_guard<std::mutex> lock(g_items_mutex);
+      existing_items.reserve(g_items.size());
+      for (const mc::world::ItemEntity& item : g_items) {
+        if (item.removed || item.stack.empty())
+          continue;
+        const double dx = item.x - position_x;
+        const double dy = item.y - position_y;
+        const double dz = item.z - position_z;
+        if (dx * dx + dy * dy + dz * dz > kLegacyItemRange * kLegacyItemRange)
+          continue;
+        LegacyGroundItem view;
+        view.entity_id = item.entity_id;
+        view.item_id = item.stack.item;
+        view.count = item.stack.count;
+        view.x = item.x;
+        view.y = item.y;
+        view.z = item.z;
+        invent_uuid(item.entity_id, 0x40, view.uuid);
+        existing_items.push_back(view);
+      }
     }
     for (const LegacyGroundItem& item : existing_items)
       write_legacy_ground_item(io, threshold, client_protocol, item);
     track_mobs();
   }
 
+  // `ServerPlayer.doTick`'s first guard sends one set_health on join because its
+  // sentinels start at -1.0e8, and it lands after the position handoff like a
+  // real tick's would. The translated connection follows the same guard, so
+  // this is the bar's first number rather than an extra packet.
+  if (!send_translated_health())
+    return false;
   // One keep-alive with a known payload; the read loop echoes the client's
   // answer and ignores the other serverbound play packets this slice does not
   // translate yet. A closed socket is a clean end of the entry session.
@@ -24542,7 +25305,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     self.entity_id = entity_id;
     std::memcpy(self.uuid, uuid, 16);
     self.properties = properties;
-    self.gamemode = settings.gamemode;
+    self.gamemode = current_gamemode(legacy_state);
     self.x = position_x;
     self.y = position_y;
     self.z = position_z;
@@ -24709,8 +25472,166 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     write(io, threshold, std::move(p).take());
   };
 
+  // How long an idle translated session waits for a frame before running one
+  // turn of its own per-tick work: vanilla's server tick is 20 Hz, so 50 ms is
+  // one tick. A `wait_readable` that answers immediately (a frame is already
+  // buffered) spends nothing.
+  constexpr int kTranslatedIdleTickMs = 50;
+
+  // `use_item`'s completion. 1.21.11's `ServerboundUseItemPacket` is `[varint
+  // hand][varint sequence][f32 yRot][f32 xRot]` — read out of that release's own
+  // `akf`, whose writer calls `wx.a(Enum)`, `wx.c(int)` and `wx.a(F)` twice — the
+  // same composition the canonical `handle_use_item` decodes. What cannot be
+  // shared is the *end*: `complete_item_use` finishes through the canonical
+  // writers (`set_slot`, the canonical `set_health`, the effect packets), so the
+  // translated wire finishes the consume itself and only serves the items whose
+  // outcome is a number: a lasting effect instance needs `update_mob_effect` and
+  // an item-side world action needs a translated world, neither of which this
+  // slice has. Anything else keeps its stack instead of half-consuming.
+  auto complete_translated_item_use = [&]() -> bool {
+    const int slot = legacy_state.use_hotbar_slot;
+    const int32_t item = legacy_state.use_item_id;
+    legacy_state.use_hotbar_slot = -1;
+    legacy_state.use_item_id = mc::world::kAirItemId;
+    if (slot < 0 || slot >= mc::world::kHotbarSlots || item == mc::world::kAirItemId)
+      return true;
+    mc::world::ItemStack stack = legacy_inventory.get(slot);
+    if (stack.empty() || stack.item != item)
+      return true; // the stack changed under the use: the consume is abandoned
+    const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(item);
+    if (info == nullptr || info->consume_ticks == 0)
+      return true;
+    // `Consumable.onConsume`'s step 2 is the item's own `on_consume_effects`; the
+    // ones this pack carries are world actions (a chorus fruit's hop, effect
+    // removals with their packets), so an item that has one is refused whole.
+    const mc::world::GeneratedConsumeEffect* consume_rows = nullptr;
+    if (mc::world::consume_effects_for_item(item, &consume_rows) != 0) {
+      log::debug("translated <", name, "> ", info->name,
+                 " carries consume effects this wire does not serve yet");
+      return true;
+    }
+    const int count_before = stack.count;
+    // `complete_item_use`'s order: the food first, then the stack's own
+    // `ConsumableListener` (a potion's contents, read off the stack *before* the
+    // shrink), then the shrink and the use remainder.
+    mc::world::eat(legacy_state.survival, info->nutrition, info->saturation);
+    if (stack.potion_contents) {
+      mc::world::EffectOutcome outcome;
+      mc::world::apply_potion_contents(*stack.potion_contents, legacy_state.survival.effects,
+                                       outcome);
+      // An effect that lands as an *instance* is `ServerPlayer.onEffectAdded`,
+      // one `update_mob_effect` per id. 774's layout is measured in the builder;
+      // the T0 tiers have no measured effect layout, so a drink that would grant
+      // one is refused whole there rather than applied halfway.
+      const bool effects_served = client_protocol == mc::translation::t1::kProtocol;
+      if (!effects_served && (!outcome.added.empty() || !outcome.updated.empty() ||
+                              !outcome.removed.empty())) {
+        log::debug("translated <", name, "> ", info->name,
+                   " grants a lasting effect this wire does not serve yet");
+        return true;
+      }
+      const mc::world::SurvivalContext context = survival_context(legacy_state);
+      for (const mc::world::EffectEvent& event : outcome.events) {
+        if (event.kind == mc::world::EffectEventKind::kHeal)
+          mc::world::heal(legacy_state.survival, event.amount, context.max_health);
+        else if (event.kind == mc::world::EffectEventKind::kEat)
+          mc::world::eat(legacy_state.survival, event.food, event.saturation);
+        else if (event.kind == mc::world::EffectEventKind::kExhaustion)
+          mc::world::add_exhaustion(legacy_state.survival, event.amount);
+        else {
+          log::debug("translated <", name, "> ", info->name,
+                     " asks for an effect event this wire does not serve yet");
+          return true;
+        }
+      }
+      // `ServerPlayer.onEffectAdded` / `onEffectUpdated` / `onEffectsRemoved`,
+      // in that order and only to this player — another client learns about an
+      // effect from the entity data's particle list, not from this packet.
+      for (int32_t effect : outcome.added) {
+        const mc::world::MobEffectInstance* instance =
+            legacy_state.survival.effects.get(effect);
+        if (instance == nullptr || !instance->def())
+          continue;
+        const std::vector<uint8_t> payload = make_legacy_update_mob_effect(
+            client_protocol, entity_id, instance->effect, instance->amplifier,
+            instance->duration, instance->ambient, instance->visible, instance->show_icon,
+            /*blend=*/true);
+        if (!payload.empty() && !write(io, threshold, payload))
+          return false;
+      }
+      for (int32_t effect : outcome.updated) {
+        const mc::world::MobEffectInstance* instance =
+            legacy_state.survival.effects.get(effect);
+        if (instance == nullptr || !instance->def())
+          continue;
+        const std::vector<uint8_t> payload = make_legacy_update_mob_effect(
+            client_protocol, entity_id, instance->effect, instance->amplifier,
+            instance->duration, instance->ambient, instance->visible, instance->show_icon,
+            /*blend=*/false);
+        if (!payload.empty() && !write(io, threshold, payload))
+          return false;
+      }
+      for (int32_t effect : outcome.removed) {
+        const std::vector<uint8_t> payload =
+            make_legacy_remove_mob_effect(client_protocol, entity_id, effect);
+        if (!payload.empty() && !write(io, threshold, payload))
+          return false;
+      }
+    }
+    const bool infinite = current_gamemode(legacy_state) == 1;
+    if (!infinite)
+      stack.shrink(1);
+    legacy_inventory.set(slot, stack);
+    if (info->remainder_item != 0) {
+      const mc::world::RemainderResult remainder = mc::world::convert_into_remainder(
+          stack, count_before, infinite, info->remainder_item, info->remainder_count);
+      legacy_inventory.set(slot, remainder.hand);
+      if (!remainder.extra.empty())
+        legacy_inventory.add(remainder.extra, slot);
+    }
+    ++inventory_state;
+    if (!send_inventory())
+      return false;
+    if (!send_translated_health())
+      return false;
+    log::debug("translated <", name, "> used ", info->name, " (food ", legacy_state.survival.food,
+               ", health ", legacy_state.survival.health, ")");
+    return true;
+  };
+
+  // Vanilla's tick advances a use (`LivingEntity.updateUsingItem`) at 20 Hz
+  // whether or not a frame arrives, so the countdown runs on the wall clock the
+  // loop already idles at, the same clock `tick_survival_on_packet` reads.
+  int64_t use_tick_ms = 0;
+  int64_t use_tick_remainder_ms = 0;
+  auto tick_translated_item_use = [&]() -> bool {
+    const int64_t now = monotonic_ms();
+    if (use_tick_ms == 0) {
+      use_tick_ms = now;
+      return true;
+    }
+    use_tick_remainder_ms += now - use_tick_ms;
+    use_tick_ms = now;
+    constexpr int64_t kTickMs = 50;
+    int64_t ticks = use_tick_remainder_ms / kTickMs;
+    if (ticks <= 0)
+      return true;
+    use_tick_remainder_ms -= ticks * kTickMs;
+    if (ticks > 20)
+      ticks = 20; // a stall must not dump a second of use at once
+    for (int64_t i = 0; i < ticks; ++i) {
+      if (legacy_state.use_ticks_left > 0 && --legacy_state.use_ticks_left == 0) {
+        if (!complete_translated_item_use())
+          return false;
+      }
+    }
+    return true;
+  };
+
   for (;;) {
     publish_legacy_player_state(legacy_state);
+    if (!tick_translated_item_use())
+      break;
     if (test_visibility_stage != 0) {
       const int64_t now = monotonic_ms();
       if (now >= test_visibility_at_ms) {
@@ -24749,6 +25670,19 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           test_visibility_stage = 0;
         }
       }
+    }
+    // Vanilla's Player.aiStep runs on the 20 Hz server tick whether or not the
+    // client moved, so a player who stops walking still sweeps up the drop that
+    // landed at their feet. This loop has no tick of its own — a frame is the
+    // only thing that wakes it — so an idle wait is spent on the same sweep.
+    // Without this, a drop whose pickup delay outlives the client's last
+    // movement packet was never taken: t0-config's block break spawned the item
+    // and then everything went quiet, because the delay had not run out when
+    // that one move packet arrived and no later move ever came.
+    if (!io.wait_readable(kTranslatedIdleTickMs)) {
+      if (t0_play || t1_play)
+        pickup_legacy_items();
+      continue;
     }
     auto frame = mc::protocol::read_frame(io, threshold);
     if (!frame)
@@ -24843,6 +25777,37 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         }
       }
       broadcast_system_chat(line);
+    } else if (pkt_name == "swing") {
+      // ServerboundSwingPacket: [hand VarInt] on both translated families.
+      // `LivingEntity.swing` broadcasts the arm animation to the entity's
+      // tracking players; the swinger's own client plays it locally, so the
+      // swinger is left out of every list below.
+      uint32_t hand = 0;
+      if (!r.varint(&hand) || hand > 1)
+        continue;
+      const uint8_t animation = hand == 0 ? mc::protocol::kAnimateSwingMainHand
+                                          : mc::protocol::kAnimateSwingOffHand;
+      const std::vector<uint8_t> canonical_packet = mc::server::make_animate(entity_id, animation);
+      {
+        std::lock_guard<std::mutex> lock(g_players_mutex);
+        for (const Player& viewer : g_players) {
+          if (viewer.translated_peers.count(entity_id) == 0)
+            continue;
+          write(*viewer.io, viewer.threshold, canonical_packet);
+        }
+      }
+      {
+        std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+        for (const LegacyPeer& peer : g_legacy_peers) {
+          if (peer.io == &io || !supports_translated_login(peer.protocol))
+            continue;
+          const std::vector<uint8_t> packet =
+              make_legacy_animate(peer.protocol, entity_id, animation);
+          if (!packet.empty())
+            write(*peer.io, peer.threshold, packet);
+        }
+      }
+      log::debug("translated <", name, "> swung the ", hand == 0 ? "main" : "off", " hand");
     } else if (pkt_name == "move_player_pos" || pkt_name == "move_player_pos_rot") {
       double x = 0, y = 0, z = 0;
       float yaw = 0, pitch = 0;
@@ -24933,6 +25898,49 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (legacy_state.block_menu() &&
           (window_id == static_cast<uint32_t>(legacy_state.open.id) || window_id == 0))
         close_legacy_menu(false);
+    } else if (pkt_name == "use_item") {
+      // The right-click in air. The composition is measured above; what remains
+      // is the gate, which is `ServerPlayerGameMode.useItem`'s: only the main
+      // hand, only a live player, and only an item this wire can finish (see
+      // `complete_translated_item_use`). The shield's block, the bow's draw and
+      // the throwables are refused by name, because each needs a clientbound
+      // layout this slice does not send — the using-item metadata, the draw's
+      // release or a projectile spawn — and a silent state change would claim a
+      // capability the client cannot see.
+      uint32_t hand = 0, sequence = 0;
+      float use_yaw = 0.0f, use_pitch = 0.0f;
+      if (!r.varint(&hand) || !r.varint(&sequence) || !r.f32(&use_yaw) || !r.f32(&use_pitch))
+        continue;
+      if (hand != 0 || legacy_state.death_announced || !legacy_state.survival.is_alive())
+        continue;
+      const mc::world::ItemStack held = legacy_inventory.get(held_slot);
+      if (held.empty())
+        continue;
+      const mc::world::GeneratedItem* info = mc::world::ItemRegistry::instance().by_id(held.item);
+      if (info == nullptr)
+        continue;
+      if (info->name == std::string_view("minecraft:shield") ||
+          info->name == std::string_view("minecraft:bow") ||
+          mc::world::throwable_potion_kind(info->name) ||
+          mc::world::thrown_projectile_kind(info->name)) {
+        log::debug("translated <", name, "> ", info->name,
+                   " is not served on this wire yet");
+        continue;
+      }
+      if (info->consume_ticks == 0)
+        continue; // not a consumable: vanilla's use is a PASS
+      if (legacy_state.cooldowns.is_on_cooldown(mc::world::cooldown_group_of(*info)))
+        continue;
+      if ((info->flags & mc::world::kItemIsFood) != 0 &&
+          !mc::world::can_eat(legacy_state.survival,
+                              (info->flags & mc::world::kItemCanAlwaysEat) != 0,
+                              current_gamemode(legacy_state) == 1 ||
+                              current_gamemode(legacy_state) == 3))
+        continue; // `Player.canEat`: full and not always-edible
+      legacy_state.use_ticks_left = info->consume_ticks;
+      legacy_state.use_item_id = held.item;
+      legacy_state.use_hotbar_slot = held_slot;
+      log::debug("translated <", name, "> started using ", info->name);
     } else if (pkt_name == "use_item_on") {
       uint32_t hand = 0;
       int64_t pos_raw = 0;
@@ -24953,6 +25961,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (!r.varint(&action) || !r.i64(&pos_raw) || !r.u8(&face) || !r.varint(&sequence))
         continue;
       handle_player_action(action, pos_raw, sequence);
+    } else if (pkt_name == "set_creative_mode_slot") {
+      // [short slot][ItemStack], the same shape on every translated release.
+      handle_legacy_creative_slot(r);
     } else if (pkt_name == "move_player_status_only") {
       uint8_t flags = 0;
       if (!r.u8(&flags))
@@ -25629,8 +26640,25 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     }
   });
 
+  // The canonical player clock is packet-driven (`tick_survival_on_packet`), so
+  // a client that stops talking freezes its own tick: a drop it is standing in
+  // is never taken, an effect never expires, regeneration never lands, and the
+  // pickup delay never finishes — all of it until the next frame. Vanilla ticks
+  // the player at 20 Hz whatever the client sends. This idle window is that
+  // tick: the same 50 ms the translated loop spends on its sweep, and
+  // `tick_survival_on_packet` already turns elapsed wall time into whole ticks,
+  // so a quiet second is twenty ticks rather than one. Sessions on
+  // `PLUSMC_SURVIVAL_CLOCK=packet` keep their packet clock untouched: a test
+  // that counts ticks must not be handed extras for keeping quiet.
+  constexpr int kPlayIdleTickMs = 50;
   bool running = true;
   while (running) {
+    if (!st.settings->survival_clock_packet && !st.io->wait_readable(kPlayIdleTickMs)) {
+      tick_survival_on_packet(st);
+      publish_inventory_snapshot(st);
+      publish_player_flags(st);
+      continue;
+    }
     auto frame = mc::protocol::read_frame(*st.io, st.threshold);
     if (!frame) {
       if (address.empty())
@@ -27605,8 +28633,14 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       log::info(auth.name, " rejected: not on the whitelist");
       return;
     }
-    if (!run_login_plugin_exchange(*io, settings))
+    std::string login_kick;
+    if (!run_login_plugin_exchange(*io, settings, &login_kick)) {
+      if (!login_kick.empty()) {
+        send_disconnect_json(*io, -1, login_kick);
+        log::info(auth.name, " rejected: ", login_kick);
+      }
       return;
+    }
     if (!run_login_finish(*io, threshold, auth, static_cast<int>(protocol)))
       return;
     const ClientConfigData* session_config = nullptr;

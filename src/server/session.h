@@ -34,6 +34,10 @@ namespace mc::net {
 struct ComponentNode;
 }
 
+namespace mc::content {
+class ContentPack;
+}
+
 namespace mc::server {
 
 struct SessionSettings {
@@ -101,6 +105,16 @@ struct SessionSettings {
   // range and back, and log each state. The harness asserts the pair booleans
   // while both real clients stay connected.
   bool test_t0_visibility = false;
+  // Phase 12 (docs/PHASE12.md): the verified session content pack. Null when
+  // the server was started without `--content`, which is the channel's kill
+  // switch: nothing is advertised and nothing is served.
+  const mc::content::ContentPack* content = nullptr;
+  // Phase 13B, server half: the session manifest answered on `plusmc:mods/v1`
+  // at login, the archive hashes it advertises, and whether a client without a
+  // launcher is allowed to join anyway. Empty manifest = no probe is sent.
+  std::string mods_manifest;
+  std::vector<std::string> mods_hashes;
+  bool mods_required = false;
   // The single dimension this process serves. The generated Nether and End
   // modes set `minecraft:nether` / `minecraft:the_end`; a disk-backed world
   // remains the overworld.
