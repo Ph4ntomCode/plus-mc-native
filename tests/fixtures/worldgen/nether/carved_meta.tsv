@@ -1,3 +1,5 @@
 # seed	chunkX	chunkZ	minY	height	cells	defaultBlock	seaLevel	stateCodes
 42	0	0	0	128	32768	minecraft:netherrack	32	0=minecraft:bedrock,1=minecraft:netherrack,2=minecraft:lava[level=0],3=minecraft:air,4=minecraft:crimson_nylium,5=minecraft:cave_air
 42	1	0	0	128	32768	minecraft:netherrack	32	0=minecraft:bedrock,1=minecraft:netherrack,2=minecraft:lava[level=0],3=minecraft:air,4=minecraft:cave_air,5=minecraft:crimson_nylium
+42	100	0	0	128	32768	minecraft:netherrack	32	0=minecraft:bedrock,1=minecraft:basalt[axis=y],2=minecraft:netherrack,3=minecraft:blackstone,4=minecraft:lava[level=0],5=minecraft:air,6=minecraft:cave_air
+42	0	100	0	128	32768	minecraft:netherrack	32	0=minecraft:bedrock,1=minecraft:netherrack,2=minecraft:cave_air,3=minecraft:air,4=minecraft:basalt[axis=y],5=minecraft:blackstone,6=minecraft:gravel,7=minecraft:lava[level=0]

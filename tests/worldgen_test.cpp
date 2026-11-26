@@ -13,10 +13,10 @@
 //     in the pack, `NormalNoise.getValue` at five points (315 values).
 //   * the `blended` rows — `overworld/base_3d_noise`, whose random comes from
 //     `fromHashOf("minecraft:terrain")`, at five points.
-//   * `router.tsv` — twelve router entries at 5 x 11 x 4 points, which is the
-//     whole spline/density algebra with no chunk involved.
-//   * `named.tsv` — every `density_function` in the pack, by name, at 3 x 11 x 3
-//     points, each one wired the way `RandomState` wires the router (a bare
+//   * `router.tsv` — twelve router entries, 520 points each (6,240 rows), which
+//     is the whole spline/density algebra with no chunk involved.
+//   * `named.tsv` — 35 `density_function`s in the pack, by name, 234 points each
+//     (8,190 rows), each one wired the way `RandomState` wires the router (a bare
 //     registry function is unwired and answers zeros). The table carries the 19
 //     the overworld router reaches; the rest are outside that closure, and the
 //     test checks their names so a repacked fixture cannot shrink it silently.
