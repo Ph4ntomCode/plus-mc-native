@@ -1378,7 +1378,19 @@ def main():
             send_chat_command(bot, "mobs kill")
             drain(bot, 0.4)
             send_chat_command(bot, "summon zombie 1")
-            batch = drain(bot, 0.3)
+            # The summon is a tick away and a loaded tick thread can take longer
+            # than the third of a second this used to allow (a full run failed
+            # with no spawn at all). Read in slices and stop at the spawn, so a
+            # fast server is read exactly as early as before, then take one more
+            # short slice for the health update that follows it.
+            batch = []
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                batch += drain(bot, 0.3)
+                if any(read_spawn(b)["type"] == ET_ZOMBIE
+                       for b in all_of(batch, CB_SPAWN_ENTITY)):
+                    batch += drain(bot, 0.15)
+                    break
             spawned = [read_spawn(b) for b in all_of(batch, CB_SPAWN_ENTITY)]
             spawned = [s for s in spawned if s["type"] == ET_ZOMBIE]
             assert spawned, "no zombie spawn"

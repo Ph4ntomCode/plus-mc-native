@@ -257,6 +257,19 @@ def block_updates(packets):
     return out
 
 
+def block_update_states(packets, cell):
+    """Every block_update state for `cell` in a drain, in arrival order."""
+    out = []
+    for pid, body in packets:
+        if pid != 0x08 or len(body) < 9:
+            continue
+        raw = struct.unpack(">Q", body[:8])[0]
+        state, _ = rd_varint(body, 8)
+        if wire_client.unpack_block_pos(raw) == cell:
+            out.append(state)
+    return out
+
+
 def chats(packets):
     return [chat_text(body) for pid, body in packets if pid == 0x7C]
 
@@ -1749,17 +1762,22 @@ def main():
                 drain(bot, 0.2)
 
             def invget():
-                bot.send_chat("/invget 0")
-                lines = chats(drain(bot))
-                found = [line for line in lines if line.startswith("(invget) PluginBot slot 0: ")]
-                assert found, f"/invget slot 0 missing: {lines}"
-                return found[0]
+                # One 2 s quiet window is not enough when the suite shares the
+                # box: a starved tick thread can run its `/invget` reply after
+                # the window closes, which is how the full run saw no lines at
+                # all. Re-asking is safe (`/invget` only reads) and the newest
+                # answer is the one this call is about.
+                prefix = "(invget) PluginBot slot 0: "
+                seen = wait_for_chat(bot, lambda line: line.startswith(prefix),
+                                     command="/invget 0", what="/invget slot 0")
+                return next(line for line in reversed(seen) if line.startswith(prefix))
 
             def set_slot(item):
-                bot.send_chat(f"/invset 0 {item} 1")
-                lines = chats(drain(bot))
-                assert any(line == f"(invset) queued slot 0 of PluginBot -> {item} x1"
-                           for line in lines), f"/invset {item}: {lines}"
+                # Same starvation window as `invget`; re-queuing the identical
+                # write to the same slot is idempotent.
+                wait_for_chat(bot,
+                              lambda line: line == f"(invset) queued slot 0 of PluginBot -> {item} x1",
+                              command=f"/invset 0 {item} 1", what=f"/invset {item}")
                 set_carried(0)
                 deadline = time.time() + 2.0
                 while time.time() < deadline:
@@ -1850,15 +1868,24 @@ def main():
 
             itemguard("allow")
             packets = item_use(tnt_cell, "minecraft:flint_and_steel", "minecraft:tnt", 413)
-            assert block_updates(packets).get(tnt_cell) == 0, \
-                f"the allowed priming did not take the block: {block_updates(packets)}"
+            # The prime's air is the cell's first write. A fluid beside the TNT
+            # may spread into the opening a tick later (that is what the prime's
+            # neighbour fan-out is for, pinned by tnt-prime-fluid), so the cell
+            # can carry a second update after this one.
+            states = block_update_states(packets, tnt_cell)
+            assert states and states[0] == 0, \
+                f"the allowed priming did not take the block: {states}"
             wait_for_log(log_path, f"PluginBot primed TNT at ({tnt_cell[0]}, "
                                    f"{tnt_cell[1]}, {tnt_cell[2]})")
-            bot.send_chat("/entities")
-            lines = chats(drain(bot))
-            listing = [line for line in lines if line.startswith("(entities) ")]
-            assert listing and "minecraft:tnt x1" in listing[0], \
-                f"the primed TNT is not in the entity listing: {listing}"
+            # `/entities` is read-only, so re-asking is free; one 2 s quiet
+            # window is not enough when the suite shares the box (the full run
+            # answered nothing at all here). The prime itself lands a tick after
+            # the use, which is the other half of why this needs a deadline.
+            listing = wait_for_chat(bot,
+                                    lambda line: line.startswith("(entities) ")
+                                    and "minecraft:tnt x1" in line,
+                                    command="/entities", what="the primed TNT in /entities")
+            assert any("minecraft:tnt x1" in line for line in listing), listing
             flint = invget()
             assert "minecraft:flint_and_steel x1" in flint and "damage 1" in flint, flint
             print("[L] an allowed TNT priming fired the event and left a primed entity",

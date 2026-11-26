@@ -798,10 +798,13 @@ def pen_cells(center, levels, open_corners=False):
     """The stone ring that walls the cell at `center` off: its neighbours at
     each of `levels` body cells, and nothing inside the ring.
 
-    One cell thick is enough because the ring is not there to stop a collision
-    query -- it is there to stop the *pathfinder*: every neighbour is
-    unwalkable, so a strolling mob has nowhere to walk and the goal falls
-    through to Idle. It is deliberately not a burial: `Entity.move` clips an
+    One cell thick is enough *at two levels* because the ring is not there to
+    stop a collision query -- it is there to stop the *pathfinder*: every
+    neighbour is unwalkable, so a strolling mob has nowhere to walk and the
+    goal falls through to Idle. The second level is what makes them unwalkable:
+    a ring one block high is a one-step climb the pathfinder offers (see
+    `hold_mob`'s `levels`), so only two levels leave the mob no node on the far
+    side. It is deliberately not a burial: `Entity.move` clips an
     axis only against the shape slices beyond the box's leading face, so a
     block the box already overlaps is not a collision at all and a buried mob
     walks out of its own cell (that rule is pinned by
@@ -887,8 +890,17 @@ def hold_mob(bot, mob_ids, positions, levels=2, rounds=3, clear_of=(), open_corn
     A wire test cannot move a mob (there is no `/tp @e`, and the player's own
     `/tp` moves nobody but the player), so mobs are taken out of the scene's
     motion with `setblock` instead. `levels` is the height of the ring in body
-    cells: two for an adult's 1.4-high box, one for a baby's 0.7-high one. The
-    ring leaves the mob's own cell air, so its box overlaps no wall and
+    cells, and it is two for every mob that has to be pinned, adult or baby. A
+    one-level ring is a legal one-block step-up, not a wall: `step_to` tries
+    the cell above a neighbour before the fall distances (vanilla's maxUpStep
+    is 0.6, so that move is a jump), and `JumpControl` jumps whenever the next
+    node is above the mob's feet. A baby in a one-high ring is therefore not
+    walled in at all: its follow goal keeps a path out, it jumps at the wall
+    every tick, and it never settles -- which is exactly the drift this scene
+    used to report as "could not hold the child still". A baby's 0.7-high box
+    needs one cell of *clearance*, not a one-level ring: its own cell and the
+    cell above it stay air at either height, and the ring leaves the mob's own
+    cell air, so its box overlaps no wall and
     `mob_place`'s unstuck loop is never in play; the mob is stopped because
     every neighbouring cell is unwalkable, not because it is embedded. The cell
     comes from the last `position_sync` and may be a fraction stale, so this
@@ -1413,7 +1425,11 @@ def main():
         step("-> pinning the child, so the spot is placed off a fixed point")
         # The child's own ring is closed too, so it must not reach the parent's
         # cell: the wait keeps it two cells out.
-        held_child, child_cells = hold_mob(bot, [child["entity"]], positions, levels=1,
+        # Two levels, like every pinned mob: the ring stops the *pathfinder*,
+        # and a one-high ring is a legal one-block climb the child's follow goal
+        # then jumps at forever (see `hold_mob`). The child's own cell and the
+        # one above it stay air, so its 0.7-high box is not buried.
+        held_child, child_cells = hold_mob(bot, [child["entity"]], positions, levels=2,
                                            clear_of=(held_id,))
         child_now = positions[child["entity"]]
         step(f"  OK the child is held at {held_child[child['entity']]}, "

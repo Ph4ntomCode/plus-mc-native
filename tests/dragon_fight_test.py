@@ -210,8 +210,16 @@ def main():
         # Wait for the actual +9 crossing rather than an early +4 one: the perch
         # is only +2 over the summon, and a first-cross baseline can be below
         # the descent threshold even when the dragon did land.
-        ok, packets = poll(bot, lambda p: any(y > start_y + 9.0 for _x, y, _z
-                                              in positions_of(p, dragon_eid)), timeout=15.0)
+        # The flight advances in 0.5-block steps and settles 8.5 blocks over the
+        # summon (measured 76.5 from 68.0), so the old strict `> start_y + 9.0`
+        # demanded half a block the dragon never reaches: it passed only when a
+        # sync happened to overshoot, and failed forever when the ascent stopped
+        # on its target. The request is a reach test, so it is written as one.
+        # The wait is 60 s rather than 15 s because the climb is counted in
+        # server ticks: a starved tick thread (three suites' worth of tests
+        # sharing the box) takes many wall-clock seconds to run 17 of them.
+        ok, packets = poll(bot, lambda p: any(y >= start_y + 8.5 for _x, y, _z
+                                              in positions_of(p, dragon_eid)), timeout=60.0)
         assert ok, "the dragon must climb into its circling altitude"
         circle_y = max(y for _x, y, _z in positions_of(packets, dragon_eid))
         step(f"dragon: circling above y={circle_y:.1f}")
@@ -264,8 +272,8 @@ def main():
         dragon2_eid = dragon2[0]
         start2_y = dragon2[2]
         ok, packets = poll(
-            bot, lambda p: any(y > start2_y + 9.0 for _x, y, _z
-                               in positions_of(p, dragon2_eid)), timeout=15.0)
+            bot, lambda p: any(y >= start2_y + 8.5 for _x, y, _z
+                               in positions_of(p, dragon2_eid)), timeout=60.0)
         assert ok, "the fresh dragon must climb into its circling altitude"
         circle2_y = max(y for _x, y, _z in positions_of(packets, dragon2_eid))
         step(f"fresh dragon: circling above y={circle2_y:.1f}")

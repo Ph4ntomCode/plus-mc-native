@@ -606,10 +606,15 @@ def main():
         # one-packet-per-tick clock is what resolves it; the reply travels back
         # to bot the same way. Both clients are driven, and each step asserts
         # the target's own packet family, not just the sender's feedback.
+        # A sanitizer build runs the same steps an order of magnitude slower, so
+        # the cross-session windows below are scaled when the run is instrumented
+        # (CTest passes ASAN_OPTIONS through); a release run keeps its timing.
+        slowdown = 4.0 if os.environ.get("ASAN_OPTIONS") else 1.0
+
         def pump(seconds=1.0):
             """Drive both clients' ticks and return (bot pkts, bot2 pkts)."""
             first, second = [], []
-            deadline = time.time() + seconds
+            deadline = time.time() + seconds * slowdown
             while time.time() < deadline:
                 bot.send(0x21, bytes([1]))
                 bot2.send(0x21, bytes([1]))
@@ -787,8 +792,25 @@ def main():
         print("-> /tpa CmdViewer, then CmdViewer /tpaccept CmdTester")
         send_chat("/tp 30 70 30")
         pump(1.0)
+
+        def pump_until(predicate, timeout=20.0):
+            """Ticks until `predicate(all_a, all_b)`, bounded by `timeout`."""
+            all_a: list = []
+            all_b: list = []
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                a_batch, b_batch = pump(0.25)
+                all_a += a_batch
+                all_b += b_batch
+                if predicate(all_a, all_b):
+                    break
+            return all_a, all_b
+
+        # The pending request expires three seconds after it is made, which a
+        # sanitizer run outlives: wait for the notification, then accept at once.
         send_chat("/tpa CmdViewer")
-        a_pkts, b_pkts = pump(1.5)
+        a_pkts, b_pkts = pump_until(
+            lambda a, b: said(b, "CmdTester has requested to teleport to you"))
         assert said(a_pkts, "Teleport request sent to CmdViewer"), \
             f"request feedback missing: {[chat_text(b) for p, b in a_pkts if p == 0x7C]}"
         assert said(b_pkts, "CmdTester has requested to teleport to you"), \
@@ -796,7 +818,10 @@ def main():
         assert said(b_pkts, "within 3 seconds"), \
             f"target notification used the wrong timeout: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         send_chat_as(bot2, "/tpaccept CmdTester")
-        a_pkts, b_pkts = pump(1.5)
+        accept_a, accept_b = pump_until(
+            lambda a, b: said(b, "Accepted CmdTester's teleport request"))
+        a_pkts += accept_a
+        b_pkts += accept_b
         assert said(b_pkts, "Accepted CmdTester's teleport request"), \
             f"accept feedback missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         assert said(a_pkts, "Teleport request accepted by CmdViewer"), \
@@ -826,20 +851,28 @@ def main():
         a_pkts, b_pkts = pump(0.7)
         assert said(b_pkts, "CmdTester has requested to teleport to you")
         send_chat("/tpa CmdViewer")
-        a_pkts, b_pkts = pump(0.7)
+        a_pkts, b_pkts = pump_until(
+            lambda a, b: said(b, "CmdTester has requested to teleport to you"))
         assert said(b_pkts, "CmdTester has requested to teleport to you")
         send_chat_as(bot2, "/tpaccept CmdTester")
-        a_pkts, b_pkts = pump(0.7)
+        extra_a, extra_b = pump_until(
+            lambda a, b: said(b, "Accepted CmdTester's teleport request"))
+        a_pkts += extra_a
+        b_pkts += extra_b
         assert said(b_pkts, "Accepted CmdTester's teleport request")
         assert len(positions(a_pkts)) == 1, f"duplicate request moved the requester twice: {positions(a_pkts)}"
         print("  OK duplicate request replaced by the newer one")
 
         print("-> /tpa CmdViewer, then CmdViewer /tpdeny CmdTester")
         send_chat("/tpa CmdViewer")
-        a_pkts, b_pkts = pump(1.5)
+        a_pkts, b_pkts = pump_until(
+            lambda a, b: said(b, "CmdTester has requested to teleport to you"))
         assert said(b_pkts, "has requested to teleport to you")
         send_chat_as(bot2, "/tpdeny CmdTester")
-        a_pkts, b_pkts = pump(1.5)
+        extra_a, extra_b = pump_until(
+            lambda a, b: said(b, "Denied CmdTester's teleport request"))
+        a_pkts += extra_a
+        b_pkts += extra_b
         assert said(b_pkts, "Denied CmdTester's teleport request"), \
             f"deny feedback missing: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         assert said(a_pkts, "CmdViewer denied your teleport request"), \
