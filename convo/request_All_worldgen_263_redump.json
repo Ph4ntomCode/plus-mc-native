@@ -27,30 +27,31 @@
   },
 
   "regenerating_the_fixtures": {
-    "what_exists": "tests/fixtures/worldgen is 68 entries / 6.3 MB: primitives.tsv, router.tsv, named.tsv, surface_noise.tsv, biome_parameters.tsv, biome_meta.tsv, noise_meta.tsv, surface_meta.tsv, carved_meta.tsv, feature_meta.tsv; 12 x surface_seed42_c*.bin.gz, 12 x noise_seed42_c*.bin.gz, 12 x interpolated_seed42_c*.tsv, 12 x biomes_seed42_c*.tsv; 2 x carved_seed42_c*.bin.gz; 6 x feature_seed42_c*.bin.gz (port goldens, not vanilla); and nether/ + end/ subdirectories with 19 files each (2 chunks of noise/surface/carved, 4 biome fills, router/named/interpolated/metas).",
+    "what_exists": "tests/fixtures/worldgen is 120 files / 7.1 MB: primitives.tsv, router.tsv, named.tsv, surface_noise.tsv, biome_parameters.tsv and the four _meta.tsv files, plus feature_meta.tsv; 12 x surface_seed42_c*.bin.gz, 12 x noise_seed42_c*.bin.gz, 12 x interpolated_seed42_c*.tsv, 12 x biomes_seed42_c*.tsv; 2 x carved_seed42_c*.bin.gz; 6 x feature_seed42_c*.bin.gz (port goldens, not vanilla); and nether/ + end/ subdirectories with 27 files each (4 chunks of noise/surface/interpolated/carved, 4 biome fills, router/named/biome_parameters/metas).",
     "how": "Run the invocations in `commands` (python3 is 3.8.9 here and crashes the tool on a subtyped annotation; python3.11 works). Dump into an empty temp root and diff against the checked-in set. The nether and end passes dump their own dimension; the carved pass is a separate run that writes only carved_* and leaves the siblings alone.",
     "commands": {
       "setup": "JAR=<mapped-26.3-server.jar>   # does not exist in the tree yet, see blocker_mapped_jar\nLIBS=<26.3-libraries-dir>      # the same library set the jar boots with",
       "overworld": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen --seed 42 \\\n    --chunk 0 0 --chunk -1 -1 --chunk -252 -256 --chunk -199 -256 \\\n    --chunk -229 -256 --chunk 216 -66 --chunk 106 -84 --chunk 10 164 \\\n    --chunk 199 432 --chunk 201 442 --chunk 223 445 --chunk -15 -256",
-      "nether": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/nether --seed 42 --dimension nether \\\n    --chunk 0 0 --chunk 1 0",
-      "end": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/end --seed 42 --dimension end \\\n    --chunk 0 0 --chunk 1 0",
-      "carved": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen --seed 42 \\\n    --chunk 0 0 --chunk -1 -1 --stages carved"
+      "nether": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/nether --seed 42 --dimension nether \\\n    --chunk 0 0 --chunk 1 0 --chunk 100 0 --chunk 0 100",
+      "end": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/end --seed 42 --dimension end \\\n    --chunk 0 0 --chunk 1 0 --chunk 100 0 --chunk 0 100",
+      "carved": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen --seed 42 \\\n    --chunk 0 0 --chunk -1 -1 --stages carved",
+      "prune": "find tests/fixtures/worldgen -maxdepth 1 -name 'carved_seed42_c*.bin.gz' \\\n    ! -name 'carved_seed42_c0_0.bin.gz' ! -name 'carved_seed42_c-1_-1.bin.gz' -delete"
     },
     "command_notes": [
       "The twelve overworld coordinates in commands.overworld are the ones the checked-in fixtures name, in the order noise_meta.tsv lists them; they are the same twelve surface/noise/interpolated/biome triples the tests read.",
-      "Nether and end are dumped into their own subdirectories at 0 0 and 1 0. Their biome directories also carry 0_100 and 100_0 from the probe's own spawn check, so 19 files per dimension is the expected shape, not a missing dump.",
+      "Nether and end are dumped into their own subdirectories at four chunks each (0 0, 1 0, 100 0, 0 100): the two the stage tests compare and the two the biome test samples at 0_100 and 100_0. That writes 27 files per dimension, not 19.",
       "Run overworld, nether and end first, then the carved pass: it rewrites only carved_* (and carved_meta.tsv) and leaves every other file in the output directory untouched, so it must be last if the full set is being regenerated into the final directory.",
       "The nether/end carved dumps come from their full pass; the separate carved invocation exists for regenerating the overworld's two carved chunks alone.",
       "The seed and the default chunk are spelled out in the commands rather than left to the tool's defaults, so the invocation cannot silently drift from the fixture set."
     ],
     "reproduction_262": {
       "when": "2026-11-26",
-      "run": "The four invocations in `commands`, with only the output directory redirected to a temp root, against versions/26.2/server-26.2.jar and libraries/ (python3.11, JDK 25).",
-      "result": "All four passes exited 0. All 70 seed-42 chunk dumps are byte-identical: twelve chunks x four families in the overworld, two x five in each of nether/ and end/, plus both carved chunks. primitives.tsv, surface_noise.tsv, biome_parameters.tsv and every per-dimension *_meta.tsv match too.",
+      "run": "The recorded invocations (overworld with twelve chunks, nether and end with four, the carved pass with two, then the prune step), with only the output directory redirected to a temp root, against versions/26.2/server-26.2.jar and libraries/ (python3.11, JDK 25).",
+      "result": "Exact. The pipeline writes 113 files and every one is byte-identical to the committed fixture set; the only files it does not write are the seven feature_* dumps, which come from plusmc-feature-dump. All four dump passes exited 0.",
       "differences": [
-        "named.tsv and router.tsv in the temp tree are strict supersets of the committed files: every committed row appears byte-identically, with 4,725 extra named rows and 3,600 extra router rows. The committed copies were cut before the probe took its current sampling, so these two cannot be reproduced byte-for-byte from the recorded commands.",
-        "The overworld pass also writes carved dumps for all twelve chunks, so the temp tree holds ten carved_* files the fixture set does not keep (it carries only c0_0 and c-1_-1). Regenerating in place would add them unless they are pruned.",
-        "The recorded nether and end passes do not write biomes_seed42_c0_100.tsv or biomes_seed42_c100_0.tsv, yet both committed dimension directories carry them; they are output of an earlier probe, not of these commands."
+        "named.tsv and router.tsv are now the full probe output, not the older trimmed copies: 8,191 named rows and 6,241 router rows, supersets of the previous files (4,725 and 3,600 added rows). The fixtures were regenerated from this output, so they match byte-for-byte.",
+        "The overworld pass carves all twelve chunks, but the fixture set and its tests pin two (196,608 cells, and the wire test's two chunks). The recorded prune step deletes the other ten carved dumps, leaving carved_meta.tsv's two rows consistent with the two files kept.",
+        "Nether and end are dumped at four chunks each, because worldgen-dimension samples biomes at c0_100 and c100_0 as well as c0_0 and c1_0; that is where the previously unreproducible biome files came from. Each dimension directory now holds 27 files."
       ]
     },
     "principle": "Dump into an empty directory first and diff against the checked-in 26.2 set. That diff IS the deliverable's measurement: it says how much terrain actually moved. Only overwrite tests/fixtures/worldgen once the probe is trustworthy (carved != surface, metas sane, feature_* untouched).",
