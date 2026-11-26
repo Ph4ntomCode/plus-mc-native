@@ -356,7 +356,7 @@ player sees.
 
 ```bash
 cmake -S . -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure          # 217 tests
+ctest --test-dir build --output-on-failure          # 222 tests
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan --output-on-failure
 ```
 

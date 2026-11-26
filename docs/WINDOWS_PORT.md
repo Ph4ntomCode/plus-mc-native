@@ -122,7 +122,7 @@ Measured, not assumed:
   the tools and `greeter.so`).
 * **Native suite**: when the port landed the suite was 136 tests and
   `ctest -LE soak` passed 136/136 on macOS. That is the count at that moment,
-  not the current total: the tree now registers 217 tests, 214 of them under
+  not the current total: the tree now registers 222 tests, 219 of them under
   `-LE soak`, and re-measuring it on Windows is the CI job below — this checkout
   has no Windows host. The first run reported `mob-grid-ab` as skipped because
   its `EXCLUDE_FROM_ALL` scan arm had not been built; after
