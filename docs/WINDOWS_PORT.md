@@ -120,10 +120,14 @@ Measured, not assumed:
 
 * **Native macOS Release build**: the full tree links (`plusmc`, the unit tests,
   the tools and `greeter.so`).
-* **Native suite**: `ctest -LE soak` passes 136/136. The first run reported
-  `mob-grid-ab` as skipped because its `EXCLUDE_FROM_ALL` scan arm had not been
-  built; after `cmake --build build --target plusmc-mob-digest-test-scan`, that
-  comparison passes as well. `chunk_cache` exercises the page-mapping path,
+* **Native suite**: when the port landed the suite was 136 tests and
+  `ctest -LE soak` passed 136/136 on macOS. That is the count at that moment,
+  not the current total: the tree now registers 217 tests, 214 of them under
+  `-LE soak`, and re-measuring it on Windows is the CI job below — this checkout
+  has no Windows host. The first run reported `mob-grid-ab` as skipped because
+  its `EXCLUDE_FROM_ALL` scan arm had not been built; after
+  `cmake --build build --target plusmc-mob-digest-test-scan`, that comparison
+  passes as well. `chunk_cache` exercises the page-mapping path,
   `plugin-loader` the no-client loader path, and `plugin-load` the full plugin
   lifecycle.
 * **Cross-compile and link with LLVM-MinGW 20261020**, target
