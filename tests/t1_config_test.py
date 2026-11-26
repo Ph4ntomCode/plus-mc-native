@@ -989,11 +989,50 @@ def main() -> None:
         assert dropped is None, f"a creative break spawned an item entity {dropped}"
         print("creative break: instant, no drop")
 
+        # A negative slot is the screen's "throw this out": vanilla drops the
+        # stack into the world instead of storing it, so this client has to see
+        # an item entity carrying the count that was sent, and nothing may land
+        # in the inventory.
+        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+             creative_slot_body(-1, stone["item"], 2))
+        thrown_eid = None
+        thrown = None
+        deadline = time.time() + 15
+        while (thrown_eid is None or thrown is None) and time.time() < deadline:
+            pid, payload = read_packet(sock, threshold)
+            if pid == PLAY_ADD_ENTITY:
+                eid, entity_type = decode_add_entity(payload)
+                if entity_type == 71 and thrown_eid is None:
+                    thrown_eid = eid
+            elif pid == PLAY_SET_ENTITY_DATA and thrown_eid is not None:
+                eid, i = rd_varint(payload)
+                if i < len(payload) and payload[i] == 8:
+                    i += 1
+                    serializer, i = rd_varint(payload, i)
+                    if serializer == 7 and eid == thrown_eid:
+                        stack, i = decode_item_stack(payload, i)
+                        if stack is not None:
+                            assert i == len(payload) - 1 and payload[i] == 0xFF
+                            thrown = stack
+            elif pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(payload)
+                raise AssertionError(f"T1 creative throw disconnected: {reason}")
+        assert thrown is not None, "the creative throw spawned no item entity"
+        assert thrown["item"] == stone["item"] and thrown["count"] == 2, thrown
+        print(f"creative throw: item entity {thrown_eid}, item {thrown['item']} "
+              f"x{thrown['count']}")
+
         # ...and the gate is real: back in survival, the same packet must be
-        # ignored rather than let a survival client conjure a stack.
+        # ignored rather than let a survival client conjure a stack. The stack
+        # is deliberately one the starter kit cannot hold — a damaged sword in
+        # a count no item spawns with — so a resync that lands in this window
+        # cannot be mistaken for the write: only that exact stack is a leak.
+        gate_damage = 100
+        gate_count = 7
         change_gamemode("survival", 0.0, 0x00, "Set own game mode to Survival")
         send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
-             creative_slot_body(21, stone["item"], 5))
+             creative_slot_body(21, sword_item, gate_count,
+                                {COMPONENT_DAMAGE: varint(gate_damage)}))
         previous_timeout = sock.gettimeout()
         sock.settimeout(0.4)
         leaked = None
@@ -1009,11 +1048,17 @@ def main() -> None:
                     _, i = rd_varint(payload, i)
                     slot, = struct.unpack(">h", payload[i:i + 2])
                     if slot == 21:
-                        leaked = decode_item_stack(payload, i + 2)[0]
+                        candidate = decode_item_stack(payload, i + 2)[0]
+                        if (candidate is not None and candidate["item"] == sword_item and
+                                candidate["count"] == gate_count and
+                                candidate["components"].get(COMPONENT_DAMAGE) == gate_damage):
+                            leaked = candidate
                 elif pid == PLAY_CONTAINER_SET_CONTENT:
-                    content = decode_container(payload)
-                    if content["slots"][21] is not None:
-                        leaked = content["slots"][21]
+                    candidate = decode_container(payload)["slots"][21]
+                    if (candidate is not None and candidate["item"] == sword_item and
+                            candidate["count"] == gate_count and
+                            candidate["components"].get(COMPONENT_DAMAGE) == gate_damage):
+                        leaked = candidate
         finally:
             sock.settimeout(previous_timeout)
         assert leaked is None, f"a survival translated client wrote a creative slot: {leaked}"

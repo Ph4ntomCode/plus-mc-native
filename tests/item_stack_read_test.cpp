@@ -11,6 +11,7 @@
 //   * a body that ends mid-stack refuses, and the T0 reader picks its tables
 //     from the protocol it is given.
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "net/byte_buffer.h"
@@ -107,6 +108,54 @@ int main() {
     CHECK(stack.item == kAirItemId);
   }
 
+  // --- a modelled component whose payload ends early is dropped ------------
+  // The length is honest but the value is empty: there is no damage varint to
+  // read, so the component goes and the stack is still the client's write.
+  {
+    const int32_t damage = target_component(kComponentDamageId);
+    CHECK(damage >= 0);
+    const std::vector<uint8_t> body = stack_body(1, t1_stone, damage, {});
+    mc::net::Reader r(body);
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kStone);
+    CHECK(stack.count == 1);
+    CHECK(stack.damage == 0);
+    CHECK(stack.raw_components.empty());
+  }
+
+  // --- an enchantment the canonical registry cannot name is skipped --------
+  {
+    const int32_t enchantments = target_component(kComponentEnchantmentsId);
+    CHECK(enchantments >= 0);
+    mc::net::Writer value;
+    value.varint(1);    // one entry
+    value.varint(9999); // a target id no canonical enchantment has
+    value.varint(3);    // level
+    const std::vector<uint8_t> body =
+        stack_body(1, t1_stone, enchantments, std::move(value).take());
+    mc::net::Reader r(body);
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kStone);
+    CHECK(stack.enchantments.empty());
+  }
+
+  // --- an enchantment list that ends mid-entry is dropped ------------------
+  {
+    const int32_t enchantments = target_component(kComponentEnchantmentsId);
+    mc::net::Writer value;
+    value.varint(1);
+    value.varint(0); // the entry's enchantment id, with no level after it
+    const std::vector<uint8_t> body =
+        stack_body(1, t1_stone, enchantments, std::move(value).take());
+    mc::net::Reader r(body);
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kStone);
+    CHECK(stack.enchantments.empty());
+  }
+
   // --- a body that ends before the patch refuses ---------------------------
   {
     mc::net::Writer w;
@@ -143,6 +192,7 @@ int main() {
     std::fprintf(stderr, "%d item-stack-read check(s) failed\n", failures);
     return 1;
   }
-  std::printf("item-stack-read: opaque components, count 0 and unknown-item refusal OK\n");
+  std::printf("item-stack-read: opaque components, dropped payloads, count 0 and "
+              "unknown-item refusal OK\n");
   return 0;
 }

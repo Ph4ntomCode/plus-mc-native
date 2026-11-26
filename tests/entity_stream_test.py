@@ -236,12 +236,15 @@ def main() -> int:
         assert report["world"] is True, report
         assert not report["world_error"], report
         assert report["atlas_tiles"] == len(BLOCK_TEXTURES), report
-        print(f"  pig: {report['entity_spawns']} spawned, {report['entity_moves']} syncs, "
+        print(f"  pig: {report['entity_spawns']} spawned, "
+              f"held {report['entity_held']} {report['entity_held_types']}, "
+              f"{report['entity_moves']} syncs, "
               f"nearest type {report['entity_nearest_type']} at "
               f"{report['entity_nearest_distance']:.2f} blocks after "
               f"{report['entity_wait_ms']:.0f} ms; killed after "
               f"{report['entity_removed_wait_ms']:.0f} ms, "
-              f"{report['entity_held_after_removal']} held, second frame "
+              f"{report['entity_held_after_removal']} held "
+              f"{report['entity_held_after_removal_types']}, second frame "
               f"{report['entity_removed_billboards']} billboard(s) / "
               f"{report['entity_removed_pixels']} pixels, {elapsed:.1f} s")
 
@@ -251,6 +254,9 @@ def main() -> int:
         # later — phase B is the other direction).
         assert report["entity_spawns"] == 1, report
         assert report["entity_held"] == 1, report
+        # The list names what was held, not just how many: a second pairing would
+        # show up here as its own type id.
+        assert report["entity_held_types"] == [PIG_TYPE], report
         assert report["entity_nearest_type"] == PIG_TYPE, report
         assert 0.5 < report["entity_nearest_distance"] < 48.0, report
         assert report["entity_moves"] >= 1, report
@@ -262,6 +268,9 @@ def main() -> int:
         assert report["entity_removals"] >= 1, report
         assert report["entity_removed_seen"] is True, report
         assert report["entity_held_after_removal"] == 0, report
+        # Nothing survived the kill, so the post-removal list is empty: a
+        # survivor would name its own type id here.
+        assert report["entity_held_after_removal_types"] == [], report
         assert report["entity_removed_wait_ms"] < WAIT_MS, report
 
         # Frame one has the pig on it.
@@ -313,9 +322,12 @@ def main() -> int:
         # carries the player type, not the pig's, and it is where it stood.
         assert player_report["entity_spawns"] == 1, player_report
         assert player_report["entity_held"] == 1, player_report
+        assert player_report["entity_held_types"] == [PLAYER_TYPE], player_report
         assert player_report["entity_nearest_type"] == PLAYER_TYPE, player_report
         assert 0.5 < player_report["entity_nearest_distance"] < 48.0, player_report
-        print(f"  player: type {player_report['entity_nearest_type']} at "
+        print(f"  player: held {player_report['entity_held']} "
+              f"{player_report['entity_held_types']}, "
+              f"type {player_report['entity_nearest_type']} at "
               f"{player_report['entity_nearest_distance']:.2f} blocks, "
               f"{player_report['entity_billboards']} billboard(s), "
               f"{player_report['entity_pixels']} pixels")
