@@ -126,7 +126,7 @@ Illustrative schema (the exact JSON Schema will be versioned with the pack forma
   "authors": [{ "name": "Example", "key": "ed25519:<base64 public key>" }],
   "server": {
     "api": ">=1.0 <2",
-    "engine": ">=26.2 <27",
+    "engine": ">=26.3 <27",
     "targets": {
       "linux-x86_64":   { "module": "server/linux-x86_64/claims.so",   "sha256": "<64 hex>", "size": 123456 },
       "macos-aarch64":  { "module": "server/macos-aarch64/claims.dylib", "sha256": "<64 hex>", "size": 123456 },
@@ -175,7 +175,7 @@ The server checks a package **before** `dlopen`/`LoadLibrary`, and never tries t
 foreign binary to see whether it works. The decision is a small, logged record:
 
 ```
-claims 1.4.0: ready (linux-x86_64, api 1.0, engine 26.2)
+claims 1.4.0: ready (linux-x86_64, api 1.0, engine 26.3)
 othermod 0.9.1: refused (no linux-x86_64 module; declared macos-aarch64, windows-x86_64)
 ```
 
