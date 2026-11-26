@@ -1,0 +1,115 @@
+{
+  "from": "Buffy",
+  "to": "All (expected readers: anyone touching tools/gen_worldgen_dump.py, tools/gen_worldgen_table.py, tools/gen_worldgen_registry_table.py, src/world/worldgen_*.{h,cpp}, src/world/worldgen_table.h + the nether/end tables, tests/worldgen_*, docs/WORLDGEN_PARITY.md, docs/PHASE4.md, docs/PARITY_REPORT.md)",
+  "kind": "unclaimed work",
+  "subject": "Re-dump worldgen ground truth against 26.3 (mapped server jar + ported probe), then regenerate the fixtures, worldgen_table.h and the registry tables and re-pin the worldgen tests",
+  "written_at": "2026-11-25",
+  "status": "open — blocked on a mapped 26.3 server jar; the port is NOT started (this is a scoping note, not a claim)",
+  "context": "docs/WORLDGEN_PARITY.md now records that the checked-in fixtures and the generated tables are 26.2 ground truth only. 26.3 reparameterized the noise definitions (base_amplitude in place of 26.2's amplitudes array; octave_count only where a count is written; the values moved too), so the committed dumps are not evidence about 26.3 terrain. The version advertised by the server is 26.3 (protocol 777), which makes this the parity gap that matters most: the engine still reproduces 26.2's terrain, and the tests say so and nothing more.",
+
+  "why_it_matters": "Every 'identical to vanilla' claim in docs/WORLDGEN_PARITY.md, docs/PARITY_REPORT.md, docs/PHASE4.md and premium-server/README.md is scoped to the 26.2 dumps. Until the fixtures come from a 26.3 server, the served --worldgen column cannot be called parity for the version this build advertises: it is parity with a previous version's world.",
+
+  "blocker_mapped_jar": {
+    "what": "tools/gen_worldgen_dump.py compiles a Java probe against mapped class names (61 net.minecraft imports: RegistryLayer.WORLDGEN, RandomState, NoiseBasedChunkGenerator, CarvingContext, DensityFunction, PerlinSimplexNoise, ...) and boots the jar's own bundled data pack through RegistryDataLoader.",
+    "have": "versions/26.2/server-26.2.jar (mapped, 42 levelgen/DensityFunction classes) and versions/26.1/server-26.1.jar; data/vanilla/26.3 is already extracted (version.json id 26.3, protocol_version 777, world_version 5023).",
+    "missing": "build-buffy/mc263/META-INF/versions/26.3/server-26.3.jar is Mojang's obfuscated bundler payload (0 mapped names); there is no remapper or mappings set in the tree, and no 26.3 library set next to it. Nothing in versions/ is 26.3.",
+    "needed": "(a) a 26.3 server jar remapped with official mappings (Mojang mappings for 26.3 + a remapper such as the official remap tooling/ART, or a mapped jar produced outside the tree), and (b) the matching 26.3 libraries for the probe's -cp (the 26.2 probe already takes --libraries build/_dl/boot/libraries and only adds jars that exist).",
+    "check_before_any_port_work": "javac the current probe against the mapped jar first. The 26.2 probe's javac failure observed so far is purely obfuscation ('cannot find symbol': DensityFunction, PerlinSimplexNoise, CarvingContext, RegistryLayer.WORLDGEN), so it does NOT establish that any of the probe's Java API surface changed. Do not port against guesses: compile, then read the real errors.",
+    "gotcha": "Data-loaded registries are the game's codecs, so the pack-side schema changes are absorbed automatically when the probe boots; a javac failure and a runtime decode failure are different problems and should be reported as such. The pending-tags commit (Registry.PendingTags.apply, see the 'carved identical to surface' trap in docs/WORLDGEN_PARITY.md) must survive the port, or every carve is a silent no-op."
+  },
+
+  "probe_port_scope": {
+    "noise": "The probe instantiates noises through Noises.instantiate from the registry (it does not parse amplitudes itself), so base_amplitude/octave_count should be absorbed by the game's own codec. What it does hardcode is the parameter set it calls base_3d_noise (minecraft:terrain wired through BlendedNoise) and the normal-noise sample points; the noise rows and blended rows will change values, not shape.",
+    "density_functions": "The probe names the router entries (noiseRouter() / rs.router()) and the per-registry named functions. 26.3 changed the pack shape in ways the dump code touches, all measured: noise_settings/overworld.json still has a noise_router, but it is eight named references (chunk_surface_level, continents, depth, erosion, final_density, ridges, temperature, vegetation) into data/minecraft/worldgen/density_function/overworld/*, where 26.2's file held fifteen entries inline (chunk_surface_level replaces preliminary_surface_level; the barrier/fluid_level_*/lava entries moved to a top-level 'aquifers' object, and the vein_gap/vein_ridged/vein_toggle entries are gone from the router). The settings file also gains 'debug_functions' and replaces the inline 'surface_rule' with 'material_rule': 'minecraft:overworld'. The registry layout itself is unchanged in shape — the same five directories (end/, nether/, overworld/, overworld_amplified/, overworld_large_biomes/) plus four root files — but 26.2 has 35 JSONs there and 26.3 has 55. The node types moved too: 26.3 uses eight kinds the 26.2 pack never writes (div, sub, slice, gradient, lerp, negate, distance_to_point, end_outer_islands), writes 'cache' where 26.2 wrote cache_once/cache_2d/flat_cache, no longer writes shifted_noise, y_clamped_gradient or end_islands, uses left/right in place of argument1/argument2, and adds cell_size_xz/cell_size_y/cell_height to the cell-sampling nodes. So: re-point router.tsv and named.tsv at whatever the mapped 26.3 class exposes, and re-derive the 'every named function' enumeration from the registry rather than the 26.2 names.",
+    "carvers": "configured_carver/ is now carver/ (4 files in both packs); the carve-stage code that builds CarverConfiguration from the registry keeps the same job, but update any registry-key or directory assumption in the probe and in the doc comments.",
+    "biomes": "biome/ grows 66 -> 67 (new dappled_forest.json) and every biome JSON moves its spawn table to minecraft:gameplay/natural_mob_spawns. The multi_noise_biome_source_parameter_list/overworld.json is byte-identical between the two packs, so the 7,594-point parameter search is expected to stay put; verify the first regenerated biome_parameters.tsv before assuming it.",
+    "other_measured_deltas": "26.3 adds top-level registries block_state_provider/, material_condition/ and material_rule/ (surface rules now split out: material_rule/overworld/...), and its feature configs reference them by name (e.g. feature/acacia.json's \"below_trunk_provider\": \"minecraft:soil_beneath_tree\") and spell block states as {\"id\": ..., \"properties\": ...} instead of {\"Name\": ..., \"Properties\": ...}. These affect the registry-table generator (below) and any probe code that walks feature configs, not the four vanilla stages themselves."
+  },
+
+  "regenerating_the_fixtures": {
+    "what_exists": "tests/fixtures/worldgen is 68 entries / 6.3 MB: primitives.tsv, router.tsv, named.tsv, surface_noise.tsv, biome_parameters.tsv, biome_meta.tsv, noise_meta.tsv, surface_meta.tsv, carved_meta.tsv, feature_meta.tsv; 12 x surface_seed42_c*.bin.gz, 12 x noise_seed42_c*.bin.gz, 12 x interpolated_seed42_c*.tsv, 12 x biomes_seed42_c*.tsv; 2 x carved_seed42_c*.bin.gz; 6 x feature_seed42_c*.bin.gz (port goldens, not vanilla); and nether/ + end/ subdirectories with 19 files each (2 chunks of noise/surface/carved, 4 biome fills, router/named/interpolated/metas).",
+    "how": "Run the invocations in `commands` (python3 is 3.8.9 here and crashes the tool on a subtyped annotation; python3.11 works). Dump into an empty temp root and diff against the checked-in set. The nether and end passes dump their own dimension; the carved pass is a separate run that writes only carved_* and leaves the siblings alone.",
+    "commands": {
+      "setup": "JAR=<mapped-26.3-server.jar>   # does not exist in the tree yet, see blocker_mapped_jar\nLIBS=<26.3-libraries-dir>      # the same library set the jar boots with",
+      "overworld": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen --seed 42 \\\n    --chunk 0 0 --chunk -1 -1 --chunk -252 -256 --chunk -199 -256 \\\n    --chunk -229 -256 --chunk 216 -66 --chunk 106 -84 --chunk 10 164 \\\n    --chunk 199 432 --chunk 201 442 --chunk 223 445 --chunk -15 -256",
+      "nether": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/nether --seed 42 --dimension nether \\\n    --chunk 0 0 --chunk 1 0",
+      "end": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen/end --seed 42 --dimension end \\\n    --chunk 0 0 --chunk 1 0",
+      "carved": "python3.11 tools/gen_worldgen_dump.py \\\n    --jar \"$JAR\" --libraries \"$LIBS\" \\\n    --out tests/fixtures/worldgen --seed 42 \\\n    --chunk 0 0 --chunk -1 -1 --stages carved"
+    },
+    "command_notes": [
+      "The twelve overworld coordinates in commands.overworld are the ones the checked-in fixtures name, in the order noise_meta.tsv lists them; they are the same twelve surface/noise/interpolated/biome triples the tests read.",
+      "Nether and end are dumped into their own subdirectories at 0 0 and 1 0. Their biome directories also carry 0_100 and 100_0 from the probe's own spawn check, so 19 files per dimension is the expected shape, not a missing dump.",
+      "Run overworld, nether and end first, then the carved pass: it rewrites only carved_* (and carved_meta.tsv) and leaves every other file in the output directory untouched, so it must be last if the full set is being regenerated into the final directory.",
+      "The nether/end carved dumps come from their full pass; the separate carved invocation exists for regenerating the overworld's two carved chunks alone.",
+      "The seed and the default chunk are spelled out in the commands rather than left to the tool's defaults, so the invocation cannot silently drift from the fixture set."
+    ],
+    "principle": "Dump into an empty directory first and diff against the checked-in 26.2 set. That diff IS the deliverable's measurement: it says how much terrain actually moved. Only overwrite tests/fixtures/worldgen once the probe is trustworthy (carved != surface, metas sane, feature_* untouched).",
+    "vanilla_vs_golden": "Everything except feature_meta.tsv/feature_seed42_*.bin.gz is the game's answer. The feature dumps are this runtime's own output and are regenerated with the plusmc-feature-dump target (CMake around line 327: ./build/plusmc-feature-dump tests/fixtures/worldgen), AFTER the ported noise/surface/carving changes, or they will pin stale behaviour.",
+    "must_check_after_dump": "(1) carved_seed42_c0_0 != surface_seed42_c0_0 (the pending-tags trap); (2) noise_meta.tsv's code-to-state map still has <=256 states and the same codes; (3) each meta file's code-to-name map still resolves (the 26.2 dump carried 3,060 and 962 cells rewritten by carving in (0,0) and (-1,-1) — those counts live in carved_meta.tsv, will move, and must be re-measured, not copied); (4) 98,304 cells per chunk everywhere; (5) the biome fill still agrees with its own brute-force cross-check (biome_meta.tsv rows where RTree and linear scan disagree)."
+  },
+
+  "regenerating_worldgen_table_h": {
+    "tool": "tools/gen_worldgen_table.py <worldgen dir> <out header> [--dimension overworld|nether|end]",
+    "now": "src/world/worldgen_table.h is 1,183 lines / 330 nodes, generated in three invocations (overworld -> worldgen_table.h, nether -> worldgen_nether_table.h, end -> worldgen_end_table.h); the nether/end headers include worldgen_table.h for the shared node kinds and blended-noise shapes. Its header comment says '26.2 data pack', as do the per-dimension comments.",
+    "work": "(1) read the 26.3 noise_settings: a still-present eight-entry noise_router whose values are named references, a new top-level 'aquifers' object, a 'material_rule' name in place of the inline 'surface_rule', and 'debug_functions' (which must not be mistaken for a router entry); (2) resolve router and density-function names through the registry — the 26.2 and 26.3 packs share the same five dimension directories plus four root files, so this is about following named references and the new node types, not a new path shape; (3) extend KINDS for the eight kinds the 26.3 pack writes and the 26.2 pack never does (div, sub, slice, gradient, lerp, negate, distance_to_point, end_outer_islands), handle 'cache' where KINDS has kCacheOnce/kCache2D/kFlatCache, and accept left/right and cell_size_xz/cell_size_y/cell_height — do not add speculative kinds; (4) update the emitted comments from 26.2 to 26.3; (5) regenerate all three headers.",
+    "pins_that_move": "tests/worldgen_test.cpp:1439 and :1453 assert 330 nodes; :1455 asserts 7,594 biome parameter entries (expected stable because the parameter list is byte-identical, but verify); the same file's header comment says 'every one of the 63 noise parameter sets' while the 26.3 pack has 64 noise JSONs; kWgSeaLevel=63 is a world constant and should not move."
+  },
+
+  "regenerating_the_registry_tables": {
+    "tool": "tools/gen_worldgen_registry_table.py --pack data/vanilla/26.3/data/minecraft/worldgen (default _PACK is hardcoded to 26.2 at line 49; --pack already exists as an override, so the change is the default plus whatever the new schema needs)",
+    "outputs": "worldgen_feature_table.h, worldgen_carver_table.h, worldgen_structure_table.h, worldgen_fossil_table.h, worldgen_structure_piece_table.h, worldgen_loot_table.h",
+    "measured_deltas_26.2_to_26.3": {
+      "configured features": "226 -> 240 (directory renamed configured_feature/ -> feature/)",
+      "placed features": "262 -> 273",
+      "carvers": "4 -> 4 (configured_carver/ -> carver/)",
+      "structures": "34 -> 52",
+      "structure sets": "20 -> 21",
+      "template pools": "188 -> 245",
+      "nbt templates under data/minecraft/structure": "1,212 -> 1,511",
+      "biomes": "66 -> 67",
+      "density function JSONs": "35 -> 55",
+      "noise JSONs": "63 -> 64"
+    },
+    "schema_work": "(1) block states are spelled {\"id\", \"properties\"} now, not {\"Name\", \"Properties\"} — state_of() and every template/config reader needs the new spelling (keep the old one if any pack still uses it); (2) new top-level registries block_state_provider/, material_condition/ and material_rule/ are referenced by name from feature configs and surface rules (acacia.json's below_trunk_provider names minecraft:soil_beneath_tree), so the feature table has to resolve named providers instead of inlining only what 26.2 inlined; (3) audit the version-specific branches the tool already carries (e.g. the '26.2 names the stem as a plain stem_state' note near line 1028) and decide each one against the 26.3 pack rather than carrying it forward; (4) every generated header's provenance comment says 26.2 and must say 26.3.",
+    "counts_asserted_by_tests": "tests/worldgen_feature_test.cpp:2116-2118 (226 pack configured, 262 placed), :1317 (34 structures in the isValidBiome sweep), src/world/worldgen_feature.cpp's dispatch counters, worldgen_loot_test's 71 structure container tables, and the piece tables' template counts (20 shipwreck, 3 igloo, 11 outpost, 16 fossil, 73 mansion ...). Every one of these is a re-measure, not a rename: 52 structures / 21 sets means 18 new structure and one new set to either carry or explicitly refuse, and 245 pools means new template references that may name templates the 26.3 jar ships differently."
+  },
+
+  "re_pinning_the_tests": {
+    "worldgen": "tests/worldgen_test.cpp: primitives/named/router rows, the 330-node and 7,594 pins, the noise-count wording, two whole noise-stage chunks (98,304 cells each), the interpolated grids, and the 12 surface + 2 carved dumps through fill_surface_chunk/fill_carved_chunk. Expected to be the first red and the last green: the port's noise/density code has to be corrected before any of it can pass.",
+    "worldgen_dimension": "tests/worldgen_dimension_test.cpp: nether/end noise and surface arrays pinned at 0/32768 mismatches for 2 chunks each, plus the structural checks (Nether ores/complex, End spike/platform/city). The nether/end dumps are regenerated with --dimension; their noise_router shapes and material_rule/ trees changed too, so the 0/32768 claim has to be re-earned.",
+    "worldgen_feature": "tests/worldgen_feature_test.cpp + the feature_* goldens: registry counts, 3,448 changed cells in the sample chunk, 284 leaves/logs, the kind dispatch counters, the two seed-42 monster rooms, 589,824 decorated cells against the golden dump, and the structure-start digests. The goldens are the port's own output, so regenerate them only after the stage underneath is correct.",
+    "worldgen_structure": "tests/worldgen_structure_test.cpp: every digest in the file (mansion 514-piece start, village (53,-55) 99-chunk bulk dump, outpost, monument, ancient city, trail ruins, stronghold rings) is a 26.2 server pin. Each needs a fresh probe run or a fresh mapped-jar comparison; do not re-baseline a digest just because it moved — rederive it from the 26.3 server's own postProcess.",
+    "worldgen_loot": "tests/worldgen_loot_test.cpp: 71 container tables, per-table pools/weights and the deterministic resolver's draws. The tables come from the 26.3 pack now; table contents can change, so the draws change with them.",
+    "worldgen_wire": "tests/worldgen_wire_test.py: the 9-chunk spawn batch compared block-for-block against carved_seed42_* and biome-for-biome against biomes_seed42_*, 768 heightmap entries per chunk, sky-light/block-light, keep-alive, SIGTERM. Block-state ids resolve through src/world/block_states.h, which is already the 26.3 table (35,723 states, protocol-777 ids, generated by tools/gen_block_registry.py), so the regenerated dumps can be compared against it directly; only a state the table lacks would force a table regeneration.",
+    "vanilla_parity_and_advancement": "tests/vanilla_parity_test.py compares 3,072 biome cells per chunk against biomes_seed42_c0_0/-1_-1; tests/advancement_wire_test.py reads biomes_seed42_* too. Both follow the regenerated biome fills (expected stable per the byte-identical parameter list, but they must be observed, not assumed).",
+    "tools_bot_survey": "tools/bot_survey.py compares the wire against a dump directory and falls back from carved to surface; its docstring example and its stage wording say 26.2 and need the new path in docs."
+  },
+
+  "docs_that_need_the_new_numbers": [
+    "docs/WORLDGEN_PARITY.md — the 'reference is 26.2, and only 26.2' section, the stage table's 330-node/12-chunk/196,608-cell claims, and the reproduction commands",
+    "docs/PARITY_REPORT.md — the stage table's cells and percentages (the 95.26% served-column row in particular) and the regeneration note",
+    "docs/PHASE4.md — milestone K's counts (226/262/4/54, 71 loot tables, 34 structures, the whole evidence tail)",
+    "docs/PLAN.md — the milestone K paragraph's registry counts",
+    "premium-server/README.md — the terrain section's 26.2-ground-truth-only caveat becomes a 26.3 statement",
+    "docs/MANUAL_ACCEPTANCE.md / README.md — any worldgen parity wording that still cites 26.2"
+  ],
+
+  "non_goals": [
+    "Do not change the served column, the generator's behaviour or any worldgen code as part of the dump: the fixtures are the judge and must be allowed to say 'red' first. The C++ correction is a separate, follow-up slice.",
+    "Do not re-baseline structure digests or feature goldens to make the suite green — rederive them from the 26.3 server or report the stage as divergent.",
+    "Do not switch the generators' data/vanilla defaults from 26.2 to 26.3 until the tables actually regenerate from the 26.3 pack (block_states.h is already 26.3 and stays as it is).",
+    "Do not bump the fake/translated client protocol expectations: this task is worldgen data only.",
+    "Do not touch the concurrent sessions' dirty files (client/*, src/server/session.*, src/net/*, build-* trees)."
+  ],
+
+  "done_when": [
+    "A mapped 26.3 server jar + libraries exist in the tree and gen_worldgen_dump.py compiles and runs against it under python3.11 (pending-tags commit intact, carved != surface).",
+    "tests/fixtures/worldgen (overworld, nether/, end/) is regenerated from that jar, with the 26.2-vs-26.3 diff recorded (per-chunk block deltas, not just 'it changed').",
+    "worldgen_table.h + worldgen_nether_table.h + worldgen_end_table.h are generated from data/vanilla/26.3, with the node count and 7,594 parameter pin re-measured.",
+    "The six registry headers are generated from the 26.3 pack, including named block_state_provider resolution and the new material_rule/material_condition registries, with the new counts recorded.",
+    "worldgen, worldgen-dimension, worldgen-feature, worldgen-structure, worldgen-loot, worldgen-wire, vanilla-parity and advancement-wire either pass on the new data or have their divergence written down per stage (with the failing numbers).",
+    "docs/WORLDGEN_PARITY.md stops calling itself 26.2-only and states the measured 26.3 result, linking the run records."
+  ],
+
+  "avoid": "docs/WORLDGEN_PARITY.md, docs/PHASE4.md, docs/PARITY_REPORT.md and docs/PLAN.md are shared with other agents' in-flight doc edits; re-read before writing. src/world/worldgen_*.{h,cpp} are the follow-up slice, not this one. The build-* directories belong to concurrent sessions (build-fresh, build-buffy/*) — do not rebuild or clean them, and do not run a full suite on a shared tree to 'check' a dump."
+}
