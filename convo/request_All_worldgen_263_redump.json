@@ -43,6 +43,16 @@
       "The nether/end carved dumps come from their full pass; the separate carved invocation exists for regenerating the overworld's two carved chunks alone.",
       "The seed and the default chunk are spelled out in the commands rather than left to the tool's defaults, so the invocation cannot silently drift from the fixture set."
     ],
+    "reproduction_262": {
+      "when": "2026-11-26",
+      "run": "The four invocations in `commands`, with only the output directory redirected to a temp root, against versions/26.2/server-26.2.jar and libraries/ (python3.11, JDK 25).",
+      "result": "All four passes exited 0. All 70 seed-42 chunk dumps are byte-identical: twelve chunks x four families in the overworld, two x five in each of nether/ and end/, plus both carved chunks. primitives.tsv, surface_noise.tsv, biome_parameters.tsv and every per-dimension *_meta.tsv match too.",
+      "differences": [
+        "named.tsv and router.tsv in the temp tree are strict supersets of the committed files: every committed row appears byte-identically, with 4,725 extra named rows and 3,600 extra router rows. The committed copies were cut before the probe took its current sampling, so these two cannot be reproduced byte-for-byte from the recorded commands.",
+        "The overworld pass also writes carved dumps for all twelve chunks, so the temp tree holds ten carved_* files the fixture set does not keep (it carries only c0_0 and c-1_-1). Regenerating in place would add them unless they are pruned.",
+        "The recorded nether and end passes do not write biomes_seed42_c0_100.tsv or biomes_seed42_c100_0.tsv, yet both committed dimension directories carry them; they are output of an earlier probe, not of these commands."
+      ]
+    },
     "principle": "Dump into an empty directory first and diff against the checked-in 26.2 set. That diff IS the deliverable's measurement: it says how much terrain actually moved. Only overwrite tests/fixtures/worldgen once the probe is trustworthy (carved != surface, metas sane, feature_* untouched).",
     "vanilla_vs_golden": "Everything except feature_meta.tsv/feature_seed42_*.bin.gz is the game's answer. The feature dumps are this runtime's own output and are regenerated with the plusmc-feature-dump target (CMake around line 327: ./build/plusmc-feature-dump tests/fixtures/worldgen), AFTER the ported noise/surface/carving changes, or they will pin stale behaviour.",
     "must_check_after_dump": "(1) carved_seed42_c0_0 != surface_seed42_c0_0 (the pending-tags trap); (2) noise_meta.tsv's code-to-state map still has <=256 states and the same codes; (3) each meta file's code-to-name map still resolves (the 26.2 dump carried 3,060 and 962 cells rewritten by carving in (0,0) and (-1,-1) — those counts live in carved_meta.tsv, will move, and must be re-measured, not copied); (4) 98,304 cells per chunk everywhere; (5) the biome fill still agrees with its own brute-force cross-check (biome_meta.tsv rows where RTree and linear scan disagree)."
