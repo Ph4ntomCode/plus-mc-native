@@ -356,27 +356,51 @@ advancement and loot parity remain where the canonical refresh left them.
 
 ## 6. Commands
 
+The suite runs whatever binaries are already in the build tree, so rebuild
+before reading a failure: a binary older than the source it is testing reports a
+regression that is not in the tree. Both earlier failures in this phase were
+exactly that — `translated-entity-sync-774` was built before the T1 interact
+handler landed, and `client-picking`'s test source was edited a minute after its
+binary was built; both passed unchanged once rebuilt. `cmake --build` also
+re-runs configure, so a test added to `CMakeLists.txt` is registered before
+`ctest` lists it.
+
+```sh
+cmake -S . -B build-phase9 -DCMAKE_BUILD_TYPE=Release   # first time
+cmake --build build-phase9 -j8
+ctest --test-dir build-phase9 -j4 --output-on-failure
+```
+
+The full suite on this tree, rebuilt first as above, is 217 tests: **214 passed,
+0 failed, 3 skipped**, 1418.85 s of wall clock at `-j4`. The three skips are the
+project's own asset/client-gated tests (`scene-texture-parity`, `mob-grid-ab`,
+`real-client-smoke`), so every test that can run here passes. The translated
+seams were green on the same run: `translated-entity-sync-774` 22.17 s
+(including its T1 trading arm) and `plugin-load` 251.33 s.
+
+The focused runs below use the same tree; rebuild it first after a source change.
+
 ```sh
 # Every T1 status protocol, plus the 766–773 refusal path.
-ctest -R status-t1 --output-on-failure
+ctest --test-dir build-phase9 -R status-t1 --output-on-failure
 
 # 1.21.11 login/configuration and play entry.
-ctest -R t1-config --output-on-failure
+ctest --test-dir build-phase9 -R t1-config --output-on-failure
 
 # 26.1/26.2 login/configuration and translated play entry.
-ctest -R t0-config --output-on-failure
+ctest --test-dir build-phase9 -R t0-config --output-on-failure
 
 # The three-dimension preview smoke against each prepared local asset tree.
 # Both tests are registered only when the tree exists, and each pins
 # PLUSMC_ASSETS so it cannot use the other release's assets.
-ctest -R preview-smoke --output-on-failure
+ctest --test-dir build-phase9 -R preview-smoke --output-on-failure
 
 # Opt-in real client: supply a 26.1/26.2 jar; without one the test skips.
 PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
-  ctest -R real-client-smoke --output-on-failure
+  ctest --test-dir build-phase9 -R real-client-smoke --output-on-failure
 
 # The canonical status/ping regression.
-ctest -R status-ping --output-on-failure
+ctest --test-dir build-phase9 -R status-ping --output-on-failure
 ```
 
 ## 7. Exit criterion for T1
