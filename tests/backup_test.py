@@ -85,11 +85,21 @@ def setblock(bot, cell, state):
                f"{sorted(block_updates(packets))}"
 
 
+# The overworld region file holding chunk (0,0), relative to the world root and
+# to a snapshot's root alike.
+OVERWORLD_REGION = os.path.join("dimensions", "minecraft", "overworld", "region", "r.0.0.mca")
+
+
 def region_file(world_dir):
     """The overworld region file holding chunk (0,0)."""
-    path = os.path.join(world_dir, "dimensions", "minecraft", "overworld", "region", "r.0.0.mca")
+    path = os.path.join(world_dir, OVERWORLD_REGION)
     assert os.path.isfile(path), f"the world must have written {path}"
     return path
+
+
+def snapshot_region(world_dir, name):
+    """The overworld region file's path inside one snapshot."""
+    return os.path.join(world_dir, "backups", name, OVERWORLD_REGION)
 
 
 def snapshots(world_dir):
@@ -136,7 +146,15 @@ def is_snapshot(world_dir, name):
 
 
 def wait_for_snapshot(bot, world_dir, timeout=STEP_TIMEOUT):
-    """The first *usable* snapshot, with the bot drained while it waits."""
+    """The first *usable* snapshot, with the bot drained while it waits.
+
+    Usable here means the snapshot holds the overworld region file the drill
+    restores, not merely some `.mca`: the overworld is split into shards
+    (`r.-1.0`, `r.0.-1`, `r.-1.-1` and `r.0.0` in this test's world), and a
+    snapshot that holds the neighbours but not `r.0.0.mca` satisfied the old
+    "any .mca" rule and then failed the drill's own read under load. The region
+    check and the drill's `r.0.0.mca` are now the same path.
+    """
     seen = []
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -144,9 +162,10 @@ def wait_for_snapshot(bot, world_dir, timeout=STEP_TIMEOUT):
         names = snapshots(world_dir)
         seen = sorted(set(seen) | set(names))
         for name in names:
-            if is_snapshot(world_dir, name):
+            if is_snapshot(world_dir, name) and os.path.isfile(snapshot_region(world_dir, name)):
                 return name, seen
-    raise AssertionError(f"no usable snapshot appeared in {timeout:g} s; seen {seen}")
+    raise AssertionError(
+        f"no snapshot holding {OVERWORLD_REGION} appeared in {timeout:g} s; seen {seen}")
 
 
 def read_bytes(path):
@@ -269,11 +288,11 @@ def main():
         # even when it already holds a level.dat, a manifest and a region file)
         # is pinned race-free in tests/restore_cli_test.py, which can write that
         # state on purpose instead of waiting to catch it.
-        snapshot_region = os.path.join(world_dir, "backups", first,
-                                       "dimensions", "minecraft", "overworld", "region",
-                                       "r.0.0.mca")
-        assert os.path.isfile(snapshot_region), "the snapshot must hold the region file"
-        good = read_bytes(snapshot_region)
+        # The poll above only returns a snapshot that already held this file, so
+        # this is a guard rather than a race: the same path is checked and read.
+        snapshot_region_file = snapshot_region(world_dir, first)
+        assert os.path.isfile(snapshot_region_file), "the snapshot must hold the region file"
+        good = read_bytes(snapshot_region_file)
         print(f"[2] snapshot holds {len(good)} bytes of region data", flush=True)
 
         # --- B. the accident, then the drill ----------------------------------
