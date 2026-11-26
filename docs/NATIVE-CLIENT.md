@@ -161,9 +161,108 @@ client has no window, asset cache or JVM.
 **Goal:** the first visible native client.
 
 - SDL3 window, input, resize and frame loop.
+
+  **Status (14B-1):** the window and frame loop are in. SDL 3.4.20 is vendored in
+  `third_party/SDL3` (zlib, unpatched, tests/examples/docs/IDE projects removed) and
+  linked static-only behind `-DPLUSMC_CLIENT_WINDOW=OFF`; `plusmc-client --window`
+  opens a window and presents frames, `--render-smoke frame.ppm` renders one frame
+  offscreen. Rendering goes through a software surface, so the same pixels come out
+  with or without a display and `ctest -R client-window` checks the frame headless.
+  The scene is a placeholder (sky gradient, sun, a ground of the game's own block
+  textures from the prepared cache, HUD bar) until chunk meshing below lands.
+  `--window` opens on the title screen
+  instead — wordmark, `in cpp` subtitle, tilted splash, and the game's button
+  column (`Singleplayer`, `Play Multiplayer`, `Options...`, `Quit Game`) with the
+  multiplayer screen behind it — and `--scene` draws the placeholder world.
+  `docs/PHASE14.md` §2/§2b track the details.
 - Prepared asset cache and texture atlas.
-- Chunk section meshing, block textures, fog, sky and a first-person camera.
-- Render a server-generated world; screenshot comparison against a known view.
+
+  **Status (14B-3):** the cache is in. `plusmc-client --prepare-assets` reads the
+  player's client jar and asset store once and writes `<root>/<version>/assets/**`
+  with a `cache.json` naming every file's size and SHA-1, under the user's own
+  data directory (`$PLUSMC_ASSET_CACHE`, `~/Library/Application Support/plusMC`,
+  `%APPDATA%/plusMC` or `$XDG_DATA_HOME/plusmc`); the build is written to
+  `<version>.new` and renamed into place, so an interrupted preparation cannot
+  look complete. The frame loop reads only that cache and never parses the jar:
+  a missing cache is prepared from the install on first use, an edited entry is
+  detected by its digest and rebuilt (or, with no install left, the menu run
+  fails and names it), and a warm title-screen frame is 0.49 s against 4.7 s for
+  a run that prepares first. `ctest -R asset-cache` proves the layout, the
+  digests, the traversal-skips and the no-assets refusal with a synthetic jar.
+  Details and the measured numbers: `docs/PHASE14.md` §2c.
+
+  **Status (14B-4):** the texture atlas is in. `client/atlas.cpp` packs the
+  cache's `textures/block/*.png` into a 256×256 RGBA atlas, a 16×16 grid of 16×16
+  tiles in sorted path order, with a four-level mip chain built per tile so no
+  filter crosses a tile boundary; every file is hash-checked against the cache
+  manifest before it is decoded, the jar is never opened, animated strips
+  contribute their first frame and non-16×16 images are skipped. The scene's
+  ground is drawn from it (`--render-smoke`, `--scene`), sampling level 0–2 by row
+  height, and `--atlas-smoke [--atlas-mip N]` renders the atlas itself one texel
+  per pixel. The atlas is built only for runs that draw blocks: that guard saves
+  ~0.15 s of startup the title screen cannot use. `ctest -R asset-atlas` checks
+  the atlas texel for texel against the cache's PNGs, mip 1 against an
+  independently computed average, and the scene with the jar and store deleted.
+  Details and numbers: `docs/PHASE14.md` §2d.
+
+  **Status (14B-5):** chunk meshing is in, on the real window path. `--world`
+  joins a server, keeps the spawn chunk batch, decodes each section's paletted
+  containers off the wire (`client/chunk_data.cpp`), resolves the registry ids
+  through the shared block-state table, and turns sections into per-face quads
+  with the cache atlas' texture for that face and light from the cell the face
+  looks into (`client/chunk_mesh.cpp`). The camera is the synchronise-position
+  packet's (eye height 1.62, its yaw and pitch), and `client/raster.cpp` draws the
+  frame with a perspective-correct, z-buffered CPU rasteriser — sky gradient, mip
+  choice by texels per pixel, fog into the horizon colour. The light is the
+  packet's own: `max(sky, block)` through vanilla's lightmap ramp
+  (`0.15 + 0.85 * light / 15`) times the face brightness, so a side under an
+  overhang is dimmer than open ground. Chunks are meshed in column order, so a
+  batch is one quad list and one frame every run (`frame_stable` says so).
+  `--world-smoke <ppm>` renders one such frame offscreen for the tests. The atlas grid grows with the
+  cache (a real 26.3 cache is 1251 block textures, so 512×656 rather than the
+  256×256 a 16×16 grid could hold), which 14B-4's fixed grid had silently made
+  most of the world untextured. `ctest -R world-mesh` checks the batch decode, the
+  quads, the camera, the textures and shades in the frame, determinism (two frames
+  of a batch byte-identical; two sessions agree on the batch), and a run with the
+  install directory gone. Details, bugs and numbers: `docs/PHASE14.md`
+  §2e.
+
+  **Status (14B-6):** input is in. `--world` captures the mouse on click
+  (Escape releases), mouse motion turns the camera (0.15°/pixel, pitch clamped
+  to ±90), and WASD/arrows, Shift and Space move and jump the player; the eye is
+  `feet + 1.62`. `client/player.cpp` is a pure 0.6×1.8×0.6 AABB with
+  axis-separated, bisected contacts over the decoded spawn batch, using the
+  shared registry's `blocksMotion()` predicate; walk 4.317 m/s, sprint 5.612,
+  jump 8.4 m/s under 32 m/s² gravity. The moves are local (the session is still
+  the snapshot), and full-vanilla player physics/reconciliation stays in 14C.
+  `ctest -R client-player` pins the signs, speeds, wall contact and jump;
+  `--world --window --frames 2` against a live server is the path smoke.
+  Details: `docs/PHASE14.md` §2f.
+
+  **Status (14B-5b, step 5):** the world streams. The session stays open; the
+  client sends its position at 20 Hz, the server moves its chunk centre and
+  streams a batch per crossing, and `client/chunk_store.cpp` holds exactly the
+  announced square — the server sends no forget packet, so the client prunes on
+  Set Chunk Cache Center itself, and drops a chunk data packet that arrives
+  outside the centre + radius it announced. `client/chunk_mesh.cpp` keeps one
+  quad list per column and rebuilds only the columns an arrival or an unload
+  can have changed (neighbours included, invalidated internally so a caller
+  cannot forget), and `client/raster.cpp` walks those lists in place, so a
+  streaming frame copies no quads. Measured against a real 26.3 server at view
+  distance 3: a 48-block walk crosses three boundaries, 15 columns arrive and
+  15 are pruned, 49 are held at every point, the incremental mesh equals a
+  from-scratch rebuild, and meshing costs 3.0–3.5 ms per column (79 columns for
+  the whole walk); a frame that streams nothing does no mesh work. `ctest -R
+  world-stream` walks, settles on the full square, and checks the frame is
+  textured; `ctest -R client-stream` pins the store, the seams and the budget
+  without a server. Details, bugs and numbers: `docs/PHASE14.md` §2g.
+- Chunk section meshing, block textures, fog, sky and a first-person camera —
+  meshing, textures, fog, sky, the camera's position/look (14B-5), input that
+  moves it (14B-6) and the streaming world that arrives while it moves (14B-5b)
+  are in.
+- Render a server-generated world; screenshot comparison against a known view —
+  a real generated world is rendered from the server's spawn batch; the
+  screenshot comparison is still open.
 - Startup targets measured on the development machine.
 
 **Gate:** stable 60 fps target at the configured view distance, no JVM, and a screenshot
@@ -178,6 +277,53 @@ that matches the expected terrain layout.
 - Chat, commands and the first HUD.
 - Entity spawn/remove, item entities, player skins and basic mob rendering.
 - Connect to T1 774 as the second protocol target.
+
+**Status (14C-1):** blocks break and place. `client/picking.cpp` casts the
+crosshair's ray with the shared `mc::world::clip_solids` walk against the
+client's own store, so the client and the server agree on the block and on the
+face ordinal the wire carries; the window sends `player_action` on left click
+(creative: one START, the server breaks instantly; survival: START on press and
+STOP on release, since mining time is not modelled yet) and `use_item_on` on
+right click, and applies the server's `block_update` back into the store through
+a palette write that appends states and ignores columns it no longer holds.
+Keys 1–4 pick a hotbar slot, and the crosshair is drawn while a window is open.
+A creative session seeds four slots with the same `set_creative_mode_slot` write
+the inventory screen will send — an empty hand cannot place, and that screen is
+still 14C's inventory work. Picking costs 0.51 µs, a break's round trip 2 ms and
+a placement's 0 ms against a local server, both acked; `ctest -R client-picking`
+and `ctest -R world-interact` are the unit and end-to-end tests. Details,
+numbers: `docs/PHASE14.md` §2h.
+
+**Status (14C-2):** other entities arrive and are drawn. `client/entity_store.h`
+decodes the canonical 777 Add Entity, Entity Position Sync and Remove Entities
+packets (the layouts `src/server/entity_packets.h` writes, with the LpVec3
+velocity and 26.3's `PositionPath` type), keeps them in an id-ordered map — a
+re-pair is not a second spawn, and a sync carries no type so the spawn's stands —
+and `LiveSession` counts spawns, removals and syncs, ignores Set Entity Data's
+body, and never predicts motion. The frame draws a camera-facing quad per entity
+into the terrain's depth buffer, so a mob behind a hill is hidden, with one flat
+colour per type as a model placeholder. 0.016 µs per applied sync;
+`ctest -R client-entities` (wire layouts, store, truncation, cost) and
+`ctest -R entity-stream` are the tests. The end-to-end run follows a summoned pig
+from its Add Entity (6.47 blocks, 20 syncs, 1,818 billboard pixels over 91,130
+terrain pixels) through `/mobs kill` to the Remove Entities that empties the store
+and a second frame with no billboard in it, then pairs a real second client's
+player (type 159, 12.11 blocks, 760 pixels) through the same store. Details:
+`docs/PHASE14.md` §2i.
+
+**Status (14C-3):** the hotbar is the server's player menu. `client/inventory.h`
+keeps the 46 menu slots the server describes with `container_set_content` and
+`container_set_slot`, through a clientbound ItemStack reader that walks every
+component codec the 26.3 registry can write (a clientbound patch value has no
+length prefix, so an unknown codec is refused rather than guessed at);
+`client/hotbar.h` draws the nine slots from that store — the selected slot's
+outline, each stack's block texture from the same prepared-cache atlas the
+terrain uses, and the stack's count — and keys 1..9 select a slot. A content
+packet for another window (a chest, a furnace) is decoded and dropped: those
+screens are the next slice. `ctest -R client-inventory` (stack codecs, the menu,
+the HUD's pixels) and `ctest -R inventory-stream` (a real creative session's four
+seeded slots echoed by the server, then drawn) are the tests. Details:
+`docs/PHASE14.md` §2j.
 
 **Gate:** the native client can place and break a block, pick up an item, see another
 player and reconnect without a protocol or renderer crash.

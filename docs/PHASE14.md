@@ -1,0 +1,1092 @@
+# Phase 14 — Native C++ client
+
+**Status: 14A (headless protocol client) was already in the tree. 14B-1 — the
+window, the frame loop and the first rendered frame — 14B-2, the title screen,
+14B-3, the prepared asset cache, 14B-4, the block texture atlas, 14B-5, chunk
+meshing with a first-person camera on a server's spawn batch, 14B-6, mouse look
+and WASD/jump movement over that batch, and 14B-5b, the streaming world that
+replaces the batch as the player walks, are delivered here. 14B is complete, and
+so are 14C-1, block break/place (§2h), 14C-2, other entities (§2i), and 14C-3,
+the player's inventory and the hotbar (§2j); the rest of 14C, 14D and 14E are
+not.**
+
+The plan and the milestone gates are [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); this
+document records what was built, the two owner decisions behind it, and the
+evidence.
+
+## 1. Owner decisions
+
+- **Window layer: vendored SDL3.** Chosen over macOS-native Cocoa/Metal because
+  one code path then serves macOS, Linux and Windows. `third_party/SDL3` holds
+  `release-3.4.20` (zlib licence, see `LICENSE.txt`); only tests, examples, docs
+  and IDE projects were removed — no source was patched
+  (`third_party/SDL3/PLUSMC-VENDORING.md`).
+- **Assets: the player's own client jar**, at
+  `~/.dawn/cache/minecraft/versions/26.3/26.3.jar` on this machine. Nothing from
+  Mojang is shipped in the repository; the prepared cache is built locally.
+- **No Lua anywhere in the stack** (`docs/PHASE12.md` §6), so nothing in the
+  client's future is script-driven.
+
+## 2. 14B-1 — what this slice delivers
+
+`plusmc-client` gains a window path; the protocol work stays in 14A's headless
+session so the two do not entangle:
+
+```
+plusmc-client --window [--size WxH] [--frames N]     # opens a window, presents frames
+plusmc-client --render-smoke frame.ppm [--size WxH]  # one frame, offscreen, as a PPM
+```
+
+- Rendering always goes through a **software surface** and a software renderer,
+  then (when a window exists) the surface is blitted into the window. One code
+  path, so the same pixels are produced with or without a display, and the CI
+  can check the frame with `SDL_VIDEODRIVER=dummy`.
+- The placeholder scene is deliberate: a zenith-to-horizon **sky gradient**, a
+  **sun** disc, a **ground** plane of block-sized checker cells that darken with
+  depth, and a flat **HUD bar**. It is what 14B draws until the prepared texture
+  atlas and chunk meshes replace it.
+- `--window` opens on the **title screen** (§2b), which is what the client looks
+  like before any world exists; `--scene` draws the placeholder world instead.
+- The frame is **deterministic**: it reads no clock, so two runs are
+  byte-identical. That is a property the future terrain renderer keeps, because
+  it is what makes a screenshot comparison meaningful.
+- `--window` is interactive (Esc or the close button quits; `--frames` renders a
+  fixed count and exits, which is what the test uses).
+
+What is *not* claimed: this is not a playable client. It draws a placeholder
+frame; it does not yet load textures, build chunk meshes from a live server, or
+handle input beyond quit.
+
+## 2b. 14B-2 — the title screen
+
+`plusmc-client --window` now opens the client's real first screen, laid out the
+way the game's menu is:
+
+- a **dirt backdrop** of deterministic 16-pixel tiles, dimmed, so no image asset
+  is needed and two runs are identical;
+- the **wordmark** — `MINECRAFT` in a pixel face, near-white with the game's drop
+  shadow — and the subtitle **in cpp** under it in lime. Both are text, so
+  renaming the client is a one-line change and not a second asset to rebuild;
+- a **tilted splash line** on the right of the wordmark, the colour and angle the
+  game uses for its own splashes;
+- **Singleplayer / Play Multiplayer / Options... / Quit Game**, full width,
+  centred, in the game's button column, with its bevel, its hover tint and the
+  white inner outline for the keyboard selection;
+- a **Play Multiplayer screen** with the heading, one server slot
+  (`localhost:25565`, `+MC local server`) and `Join Server / Add Server... /
+  Cancel`, so the flow has somewhere to grow when the play loop is wired.
+- the footer line, left and right, as the game has one.
+
+Input: mouse hover selects, a click activates, Up/Down move the selection and
+Enter activates it, Escape backs out of a sub-screen and quits from the title
+screen. What the buttons do today is honest and visible in the status line:
+Quit Game exits, both screens cross over, and the world-facing ones say that
+singleplayer and joining arrive with the world renderer, because they do —
+this is the shell of the client, not its play loop.
+
+The font is `client/pixel_font.{h,cpp}`: 5x7 glyphs as seven 5-bit rows, so the
+table reads as the letters. It is this repository's own face on purpose —
+vanilla's `ascii.png` is Mojang artwork and never ships here — and it scales by
+whole pixels without a shaper, which is all a menu needs.
+
+## 2c. 14B-3 — the prepared asset cache
+
+The client no longer parses the vanilla jar when it draws. Preparation reads the
+player's own copy **once** and writes a derived cache under the user's own
+directory; the frame loop reads only that cache (`docs/NATIVE-CLIENT.md` §3,
+`docs/VANILLA_CLIENT_UI.md` §6).
+
+```
+plusmc-client --prepare-assets [--assets <game dir|jar>] [--cache <root>] [--json]
+plusmc-client --menu-smoke frame.ppm [--menu-screen title|select-world|multiplayer]
+               [--cache <root>]
+```
+
+- **Layout.** `<root>/<version>/cache.json` plus `<root>/<version>/assets/**`.
+  The root is `$PLUSMC_ASSET_CACHE` when set, `~/Library/Application Support/
+  plusMC/assets` on macOS, `%APPDATA%/plusMC/assets` on Windows and
+  `$XDG_DATA_HOME/plusmc/assets` (or `~/.local/share/plusmc/assets`) elsewhere.
+  A version gets its own directory, so two installs never collide.
+- **Hash-indexed.** `cache.json` lists every file with its size and its SHA-1 —
+  the same digest the game's own asset index uses. The reader verifies each file
+  it loads, so an edited or half-written cache is detected instead of drawn.
+- **What is extracted.** Everything under the jar's `assets/`: textures, block
+  and item models, blockstates, language files, fonts and shaders (11,604 files
+  and 10.3 MB for 26.3). The six panorama faces are the exception: 26.3 ships
+  1×1 placeholders in the jar, so they come from the game's own asset store,
+  addressed by the version's index.
+- **Atomic.** Preparation builds `<root>/<version>.new` and renames it into
+  place, so an interrupted run never leaves a half-built cache that looks
+  complete; the manifest is written last, inside the build directory.
+- **No fallback.** The window reads a valid cache and reports
+  `assets: vanilla` with the directory it used. If the cache is missing or a file
+  no longer matches its digest, the loader rebuilds it from the install when that
+  is still present; when there is nothing to prepare from, the menu run fails and
+  names the file that disagreed and how. It never draws generated art: the only
+  art it can draw is the player's own. The jar is read by *preparation* only,
+  never by the frame loop.
+- **Cost, measured when 14B-3 landed, on an idle machine.** Preparation is 4.8 s
+  once (jar parse, inflate, 11,604 writes). A warm `--menu-smoke` frame — cache
+  read, twelve PNG decodes, the whole title screen — is **0.49 s** against
+  **4.7 s** for a run that has to prepare first, i.e. the frame loop no longer
+  pays the jar's extraction on every start. These are that pass's numbers, not a
+  figure re-measured since.
+
+`tests/asset_cache_test.py` (ctest `asset-cache`) proves it with a synthetic jar
+and store: the manifest's digests against `hashlib`, a jar entry that climbs out
+of the tree (`assets/../escape.txt`) skipped and never written, the rendered frame
+byte-identical after the install is deleted, one edited byte and a missing
+manifest each making a menu run exit non-zero while naming the file (no generated
+art is drawn), and an explicit `--assets` path that does not exist reported
+rather than silently replaced by some other install.
+
+## 2d. 14B-4 — the block texture atlas
+
+`docs/PHASE14.md` §4 step 2, built on §2c's cache: the world placeholder's flat
+checker ground is now the game's own block textures, packed into a 16×16 grid.
+
+```
+plusmc-client --render-smoke frame.ppm [--cache <root>]   # the scene, ground textured
+plusmc-client --atlas-smoke atlas.ppm [--atlas-mip N]      # the atlas itself, 1 texel per pixel
+```
+
+- **Source.** `client/atlas.cpp` reads `assets/minecraft/textures/block/*.png`
+  from the prepared cache, hash-checking every file against its manifest entry
+  first. The client jar is not opened: in the test the jar and the asset store are
+  deleted before anything is rendered, and the atlas and the scene still come out.
+- **Layout.** One 256×256 RGBA atlas, 16×16 tiles of 16×16 texels, tiles placed in
+  sorted path order so two runs — and two machines with the same client version —
+  produce the same grid. 26.3 fills all 256 slots; a synthetic jar with five
+  usable block textures fills five and leaves the rest transparent.
+- **Vanilla pixels.** A tile is the texture's pixels, unscaled and unfiltered, so
+  nearest sampling at 1:1 reproduces the file exactly. Animated strips
+  (`water_still.png` and friends, 16×N) contribute their **first frame**, as a
+  static view of the block would; anything that is not 16-wide and a multiple of
+  16 tall is skipped rather than guessed at.
+- **Mip chain.** Four levels beyond the base (128, 64, 32, 16 texels square), each
+  built **tile by tile** with an alpha-weighted 2×2 average. Filtering inside a
+  tile is what keeps an atlas from bleeding one block's colour into its
+  neighbour. The ground plane samples level 0–2 by row height; the deeper levels
+  are there for the chunk mesher.
+- **Where it is drawn.** `--scene` draws a ground of block rows that grow toward
+  the viewer, each row sampling the mip that matches its size, with the game's
+  depth shading; a cache-less run still draws the old flat checker, and the JSON
+  report says which happened (`atlas_tiles`, `atlas_mips`, `atlas`).
+- **Cost, and the guard.** Building the atlas decodes 256 PNGs and uploads five
+  textures: about **0.15 s** on an idle machine when 14B-4 landed (`--atlas-smoke`
+  0.64 s against `--menu-smoke` 0.49 s before the guard existed). The title screen
+  draws no block, so the atlas is built only for runs that draw one — `--scene` and
+  `--atlas-smoke`. Under load the difference is inside the noise (`0.99 s` vs
+  `1.01 s`, minima `0.77` vs `0.87`), which is why the justification is the idle
+  measurement and the fact that a title screen cannot use the atlas at all.
+
+`tests/asset_atlas_test.py` (ctest `asset-atlas`) proves it with a synthetic jar:
+the atlas compared texel for texel against the cache's PNGs (`hashlib`-checked,
+first frame only, the 32×32 image skipped), mip 1 compared against the
+alpha-weighted average computed independently in the test, the scene rendered
+with the jar **and** store deleted, the ground carrying the textures' colours, two
+runs byte-identical, and a cache-less run still drawing the checker.
+
+## 2e. Chunk meshing (14B-5)
+
+`docs/PHASE14.md` §4 step 3: "section palette decode → per-face quads with the
+block's texture and light, drawn with a first-person camera whose position comes
+from the server's synchronise-position packet." It runs on the real window path:
+`--world` joins a server, keeps the spawn chunk batch and draws it until the
+window closes; `--world-smoke <ppm>` draws one frame and exits. Neither opens the
+client jar — the atlas comes from the prepared cache and the chunks from the
+socket.
+
+- **The wire decode** (`client/chunk_data.cpp`). One chunk-data body becomes its
+  sections: `u16` block/fluid counts, then two paletted containers per section
+  (blocks and biomes). A local container carries its palette — the encoder writes
+  **registry state ids**, not names — and its cells at `64/bits` per big-endian
+  long, low cell first, no straddling; a *direct* container (more than 256 states
+  for blocks, more than 8 biomes) writes no palette and stores the ids themselves,
+  which the decoder turns back into a palette so the mesher has one shape to read.
+  Section indices are `-4..19` for the 24-section overworld, matching
+  `Section::y` in `src/world/chunk.h`; the light masks at the end of the body say
+  which sections carry a 2048-byte nibble array, and those arrays are attached to
+  their sections. Heightmaps and block entities are walked and dropped — they are
+  the server's business, not the mesher's.
+- **Palette → block** (`client/chunk_mesh.cpp`). Each registry id is resolved to
+  its name and properties through `mc::world::block_state_by_id`, the same 26.3
+  table the server encoded with. That is the "registry view" `docs/PHASE12.md`
+  said would land with the renderer: a content pack's own ids are still open
+  (they need the manifest half), but every vanilla state now resolves in the
+  client without a byte of data from the jar.
+- **Quads.** A cell emits a face only when the neighbour it looks into is not
+  opaque — air, fluids, plants, leaves and the rest of a listed transparent set —
+  and the neighbour is read from the section's own cells when it shares the
+  section, from the chunk map only on the six boundary planes. Each quad carries
+  the atlas tile of that face and a **shade** baked from the light of the cell the
+  face looks *into* (`max(sky, block)`, straight out of the packet's arrays) times
+  vanilla's face brightness: 1.0 top, 0.5 bottom, 0.8 north/south, 0.6 east/west.
+  The light goes through vanilla's lightmap ramp, `0.15 + 0.85 * light / 15`, so a
+  side under an overhang really is dimmer than open ground instead of every face
+  reading at full brightness; the test's allowed colours are that same formula, so
+  a wrong light level or a wrong face brightness fails it.
+- **Texture selection** follows the game's model conventions rather than a
+  hand-written table: `block/<name>`, with `_top`/`_side`/`_bottom` where the
+  cache has them; `grass_block` is the grass top over `dirt`; logs and stems are
+  bark sides with ring ends; water and lava are the animated strips' first frame;
+  fences, gates and walls draw their wood's planks; `magma_block` draws
+  `block/magma`. Anything the cache does not have is reported by name
+  (`untextured` in the JSON) and its faces are not drawn, so a missing texture is
+  visible as a hole and a list, never as a wrong colour.
+- **The camera** is the synchronise-position packet's: feet at `y`, eye at
+  `y + 1.62` (vanilla's eye height), yaw and pitch as sent. The test asserts the
+  camera equals the spawn the packet carried.
+- **The frame** is drawn by a CPU rasteriser (`client/raster.cpp`): sky gradient,
+  quads clipped against the near plane, projected with a 70° vertical field of
+  view, rasterised as perspective-correct triangles into a z-buffer, sampled from
+  the atlas mip whose texels are closest to a pixel, multiplied by the baked
+  shade, and fogged into the horizon colour past 64 blocks. Not
+  `SDL_RenderGeometry`: that path is affine per triangle (an angled face shears)
+  and has no depth buffer. On the 14B-5 build, 208,952 quads drew in ~51 ms at
+  640×360 and 110,524 in ~38 ms. The renderer reads no clock, so a batch draws the
+  same pixels every frame: `frame_stable` in the report says so, and the test
+  asserts it. Two *sessions* are not compared pixel for pixel — the server keeps
+  ticking its world between them — so the test compares the batch (quad and
+  triangle counts, camera) and the in-process frames instead.
+
+### The atlas grid had to grow (a 14B-4 assumption that did not survive)
+
+14B-4 packed the cache's block textures into a fixed 16×16 grid — 256 tiles. A
+real 26.3 cache holds **1251** usable block textures, and they are placed in
+sorted path order, so `block/stone` sits at index 1042 and never made it in. Every
+face of stone, dirt, deepslate or gravel then took the missing-texture path: the
+first generated-world frame was mostly holes. The grid is now 16 columns while the
+cache fits 256 textures (so a small cache still produces the same 256×256 atlas
+14B-4's test pins) and **32 columns with as many rows as it takes** once it does
+not: the real cache builds 512×656, 1251 tiles, 4 mips. `BlockAtlas::columns` and
+`rows` replaced the constants (`kColumns`/`kRows` remain the small-cache grid), and
+the atlas smoke, the scene's ground and the rasteriser all read the built grid.
+
+A second, quieter bug from the same slice: `AtlasTile::name` was stored as
+`stone`, not the documented `block/stone`. Every `index_of("block/…")` in the
+scene's ground therefore missed too, and the ground silently fell back to the
+grid's first five tiles — the 14B-4 test could not see it because it checked tile
+*counts* and *pixels*, not names. The mesher's texture check found it; both the
+name and the test are fixed.
+
+### Two more bugs the first real frame exposed
+
+- **Light in the wrong coordinate space.** The light accessors took a *local* cell
+  and the mesher handed them `ny & 15`, which the decoder read as a *block* y: the
+  index came out 64..79 for every column, so every cross-section face fell out of
+  range and was given full sky light. Caves and overhangs lit themselves, and the
+  boundary planes of every section were shaded as if open to the sky. The
+  accessors now take world coordinates and do the `y >> 4` themselves — one space
+  for the mesher, the decoder and `Section::y` — and a section that carried no
+  light mask reads as open sky rather than black.
+
+- **Section index versus block y.** The decoder first treated a section's index as
+  its block y (`-64` rather than `-4`), so every column was meshed 960 blocks
+  above where it belonged and every neighbour lookup missed: nothing was culled
+  (3,351,511 quads for 49 chunks), the world floated in the sky and most of it was
+  outside the frame. Both the decoder, the column lookup and the light lookups now
+  agree that a section index is the block y divided by 16, and the same batch
+  meshes 110,524 quads.
+- **Inverted mip choice.** The rasteriser picked the *smallest* atlas level for
+  the *largest* faces, so a block a metre from the camera was sampled from the
+  1-texel level and every surface read as a smear of flat colour. The level is now
+  chosen from texels-per-pixel in the right direction (a magnified face is level
+  0, a face four pixels wide samples the 4×4 mip), which is what makes the textures
+  legible in the frame.
+
+### Cost, measured when 14B-5 landed
+
+Meshing the same spawn batch three times on the 14B-5 build, best of three, on an
+idle machine:
+
+```
+before (per-face string transparency, chunk-map lookup per neighbour)  734.8 ms
+with the block-name and per-id transparency caches, same-section reads 113.4 ms
+```
+
+The image is byte-identical before and after (`cmp` on the two PPMs). The rest of
+the cost that pass was the section index/block-y confusion (below), which culled
+nothing: 3,351,511 quads for 49 chunks against 110,524 after, a 30× drop that
+also took the frame from 751,803 written pixels to 348,453.
+
+## 2f. 14B-6 — input
+
+The world view moves. `--world` opens with the mouse released; clicking the
+window captures it with relative motion (`SDL_SetWindowRelativeMouseMode`) and
+Escape releases it. Yaw and pitch come from the relative motion at 0.15 degrees
+per pixel, with pitch clamped to ±90; W/S/up/down use the yaw's forward vector,
+A/D/left/right its right vector, diagonals are normalized, Shift selects the
+sprint speed, and Space jumps while grounded.
+
+`client/player.cpp` owns the pure part. The player is a 0.6 × 1.8 × 0.6 box at
+its feet; axes move separately in substeps of at most 0.2 blocks, and a contact
+is resolved by bisecting the safe fraction so the camera stops flush on a wall
+or floor. Walk is 4.317 m/s, sprint 5.612, a jump starts at 8.4 m/s under
+32 m/s² gravity, and the fall is capped at 78.4 m/s. `block_solid_at` finds the
+decoded section for a world cell and asks the shared block-state table for
+`blocksMotion()`, so collision uses the same registry ids and block names the
+mesher uses.
+
+The window only binds events and SDL's key state to the player, then sets the
+camera's eye to `feet + 1.62` (vanilla's eye height) before the frame is
+rasterised. The session is still the spawn batch snapshot, and these moves are
+local: `docs/PHASE14.md` §4 leaves server-authoritative player physics and
+reconciliation to 14C. Collision treats every `blocksMotion` block as a full
+cube, so slabs, stairs, fences and the rest of the per-shape boxes wait for
+14C; there is no auto-step, sneak, fly or swim yet.
+
+Evidence (`ctest -R client-player`):
+
+```
+$ ./plusmc-client-player-test
+player: all checks passed
+  standing on a block top is grounded and does not collide with it
+  one second forward at yaw 0 moves +Z by 4.317; right is -X; yaw 90 is -X
+  a wall stops the 0.6-wide box at the face (centre 1.7) and zeroes that axis
+  a jump leaves the floor, peaks, and lands grounded
+  a decoded stone cell is solid, air is not, and outside the batch/section is air
+```
+
+The window path is smoke-run against a live server with `--world --window
+--frames 2` under SDL's dummy driver: 49 chunks, 1,176 sections, 110,524 quads,
+two frames, exit 0. Relative mouse and key events cannot be injected into that
+headless driver, so the click-capture/look binding is compiled and reviewed but
+not driven by a test; the movement math is the part the unit test pins.
+
+## 2g. Streaming world (14B-5b, step 5)
+
+The world is no longer the spawn batch. A server streams a square of columns
+around the player's chunk (`stream_chunks`, `src/server/session.cpp`) and keeps
+that square centred with Set Chunk Cache Center whenever the player crosses a
+boundary; the client now keeps the connection open, sends its position at
+vanilla's 20 Hz cadence, and holds exactly the square the server is streaming.
+The contract has one edge that is easy to get wrong and is the reason the
+client owns the pruning: **the server never sends Forget Level Chunk for the
+columns it dropped**. It only moves the centre, and a vanilla client's cache
+drops everything outside centre + radius on arrival. `client/chunk_store.cpp`
+does the same on the centre packet, and `LiveSession` also drops a chunk data
+packet that arrives outside the announced radius, so the held set can never
+grow past `(2r+1)^2` — measured at 49 for a view distance of 3, peak 49.
+
+The pieces:
+
+  * `client/chunk_store.{h,cpp}` — columns by (cx, cz): `insert` (replacing one
+    the server resends), `erase`, `prune(centre, radius)` returning the dropped
+    keys in column order, sorted `keys()` rebuilt lazily, and `id_at`, which is
+    the mesher's own cell lookup, so a drawn face and a collision test can
+    never disagree about what the client holds.
+  * `client/headless_client.{h,cpp}` — `LiveSession`, built on the same TU's
+    packet ids and decoders (`run_headless` is untouched, so 14A's tests keep
+    their exact behaviour). `open` does login/configuration/spawn and stops
+    after the spawn batch; `poll` applies chunk data (marking the column **and
+    its four neighbours** dirty, because a border face culled against air
+    changes when the neighbour lands), the centre (prune), radius, forget,
+    keep-alive ack, teleport (reported to the caller, which owns the player),
+    batch ack and disconnect. It never blocks: the frame loop calls it with a
+    2 ms budget, and a caller that is *waiting* for the stream uses
+    `wait_readable` instead.
+  * `client/chunk_mesh.{h,cpp}` — `MeshCache` resolves a block name to a tile
+    and to `blocksMotion`-style transparency once per session rather than once
+    per column, and `StreamingMesh` keeps one quad list per column, rebuilds
+    only the dirty columns (4 per frame with a window, all of them offscreen),
+    and invalidates the four neighbours of every dropped column itself, so no
+    caller can forget to. `matches_rebuild()` meshes the same columns from
+    scratch into a throwaway mesh and compares — the test's seam check.
+  * `client/raster.{h,cpp}` — `render_world_batches` walks those per-column
+    lists in place in column order; `render_world` is the one-batch wrapper, so
+    a streaming frame copies no quads and draws in the same order a from-scratch
+    mesh would.
+
+Movement is still local (`client/player.cpp`); the server sees the position
+packets and moves its centre, which is all step 5 needs. Server-authoritative
+physics and reconciliation stay in 14C, as §4 already says.
+
+`--world-stream <ppm> --walk N` is the streaming smoke path (`ctest -R
+world-stream`). It walks on a fixed 1/60 s step, sends the position every third
+step, polls and remeshes as the columns arrive, then settles until the final
+centre's whole square is held before meshing what is left and comparing it with
+a rebuild. Two behaviours there are the difference between a smoke test that
+tests something and one that reports zeroes: the walk's polls count their
+results (an earlier version dropped them, so a walk that crossed three
+boundaries reported no chunks at all), and the settle pass waits on the socket
+instead of spinning on a non-blocking poll. The heading is picked by probing
+eight directions through the client's own collision query and re-picked when a
+wall stops the walk; a fixed quarter turn circled the spawn's hollow four times
+and crossed one boundary by luck. A column the client has not received counts
+as blocked, so the walk cannot stride into unloaded air.
+
+Measured on the release build against a real 26.3 server (view distance 3,
+`--worldgen 42`):
+
+```
+  walked 48.0 blocks in 10.6 s: 15 chunks loaded, 15 pruned, 3 centre moves,
+    5 batches, 79 columns meshed, 585 ms waiting, 49 held, 249 position packets
+  cost:   277.0 ms to mesh 79 columns (3.51 ms per column),
+          130.7 ms per frame (261.3 ms for 2 frames)
+
+  640x360: 90.8 ms/frame (272.5 ms for 3 frames), 60126 quads, 336720 pixels,
+           mesh 159.7 ms / 78 columns, 901 ms settling
+  960x540: 67.1 ms/frame (201.2 ms for 3), 60126 quads, 757802 pixels,
+           mesh 161.4 ms / 82 columns, 11 ms settling
+  320x180: 15.9 ms/frame (47.8 ms for 3), 60126 quads, 84196 pixels
+```
+
+79 columns meshed is the 49 of the spawn square plus 30 rebuilt by arrivals and
+unloads — the whole incremental cost of walking three chunks, 3.0–3.5 ms per
+column (11 ms per column under ASan), and **zero** on a frame that streams
+nothing: `poll`'s dirty list is empty, and the frame loop only calls
+`StreamingMesh::update` when it is not, so a quiet frame does no mesh work at
+all and draws the batches the last update left in place. That is the number
+this step adds.
+
+The frame cost is the rasteriser's, not the stream's: `render_world_batches` is
+the loop `render_world` already had with one more level of iteration and no
+copy, and the same 60,126 quads are in front of the camera at every size. The
+figures above are quoted as measured, not as a scaling law — the walk ends
+standing in a hollow with the ground 1–2 blocks from the eye, the server's
+generation pool is working alongside, and the three-frame averages at 640×360
+(90.8 ms) and 960×540 (67.1 ms) are closer to each other than either is to
+320×180 (15.9 ms), so how much of that is fill, overdraw and mip sampling would
+need a profile, which belongs to 14D's frame budget rather than here.
+
+## 2h. Block interaction: break and place (14C-1)
+
+A click is no longer inert. The window sends the two packets vanilla sends —
+`player_action` with START_DESTROY_BLOCK, and `use_item_on` — and applies the
+block updates the server broadcasts back, so the world the camera stands in is
+the world the server holds.
+
+The pieces:
+
+  * `client/picking.{h,cpp}` — `pick_block(store, eye, yaw, pitch, reach=5.5)`.
+    The geometry is `mc::world::clip_solids`, the Amanatides & Woo walk the
+    server's own arrows and thrown potions use, so client and server agree about
+    which block a look vector reaches and about the face ordinal the wire
+    carries (0 down, 1 up, 2 north, 3 south, 4 west, 5 east). The solidity
+    predicate is the store's own `block_solid_at` — the query the player's
+    collision uses — so a block the camera cannot walk through is a block it can
+    break. What the file adds is the client's half: the look vector from the
+    packet's yaw/pitch, the block-local cursor a placement needs
+    (`use_item_on` carries the hit point, and the server refuses a cursor that
+    is not on the block it names), the face normal, and the placement cell
+    (clicked block plus normal, refused outside the dimension's build range).
+  * `client/chunk_store.cpp` — `set_state(wx, wy, wz, state_id)` writes a cell
+    through the section's palette, appending a state the palette does not carry
+    yet, and returns false for a no-op or for a cell the client does not hold. A
+    block update for a column a centre move just dropped is not an error, which
+    is why the write reports rather than asserts.
+  * `client/headless_client.{h,cpp}` — `dig`, `place_block`,
+    `set_creative_slot` and `set_held_slot` on `LiveSession`, one sequence
+    counter for the actions, `block_update` applied through `set_state` with the
+    cell's column and its four neighbours marked dirty (a hole changes the
+    border faces of the columns around it), and `block_changed_ack` counted.
+    `Spawn` carries `gamemode` from the login packet, which is what decides
+    between a creative break and survival's press-and-release dig.
+  * `client/window.cpp` — left click digs (creative: one START and the server
+    breaks instantly; survival: START on press, STOP on release, because mining
+    time is not modelled yet), right click places, keys 1–4 select a hotbar
+    slot, and the crosshair is an inverted nine-pixel cross drawn only while a
+    window is open, so the smoke PPMs stay pure terrain.
+  * `--world-interact <ppm>` is the click path end to end with no SDL event
+    loop in the way: look straight down, break the block under the player's
+    feet, wait for the server's own update **and** its ack, re-pick through the
+    hole, place the held block back into it, wait again, then remesh the touched
+    columns and compare with a from-scratch mesh. `ctest -R world-interact`.
+
+The creative inventory screen does not exist yet, so a creative session seeds
+four hotbar slots (stone, dirt, oak planks, glass) with the same
+`set_creative_mode_slot` write that screen will send: an empty hand cannot place
+anything, and without the seed the click path could not be exercised at all. The
+server ignores the write outside creative mode, which is vanilla's own gate.
+Keys 1–4 choose among the seed; the screen itself is 14C's inventory slice.
+
+The ack bookkeeping is the part worth pinning down. The server acks the sequence
+of *every* action, including the ones it refuses (out of reach, a cursor off the
+named block, a plugin veto), and a refused action answers with a block update
+rather than silence, so a client's prediction is never left hanging. The smoke
+test therefore waits for both halves of each click — the update and the ack. Its
+first version stopped at the update alone, which lands one packet early, and
+reported one ack short of the two actions it had sent.
+
+Measured on the release build:
+
+```
+$ ./build-fresh/plusmc-client-picking-test
+picks: 0.51 us per cast over 20000 casts (944 hit)
+client picking: all checks passed
+
+$ python3 tests/world_interact_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 58434
+  2 picks, broke minecraft:grass_block at (-12,63,-16) in 2 ms, placed
+     minecraft:stone in 0 ms, 2 updates / 2 acks in 2.7 s
+  frame: 115200 terrain pixels, 114 colours at (-12.00,-16.00)
+world interact: all checks passed
+```
+
+A pick is half a microsecond because it is a 5.5-block walk against a store
+lookup, and it runs on the click rather than per frame, so it does not show up in
+a frame's cost at all. The two round trips are the 2 ms and 0 ms above (the dig
+waits for its ack, the placement's update is already in the socket by the next
+poll), and `interact_mesh_matches_rebuild` is the guarantee that the work was
+incremental: the columns the two edits touched, meshed from scratch, produce the
+same quad list the frame drew, over the same 110,524-quad spawn square.
+
+The face ordinal is the one thing a client can get wrong invisibly. A ray that
+enters a block from the north must name the north face, or the placement lands on
+the wrong side of the hole; `tests/client_picking_test.cpp` pins all six orbits
+of the placement cell, the cursor's face, the reach limit, a pick that crosses a
+chunk seam, and a ray into the sky, on a hand-built store with the registry's own
+state ids — no window, no socket, no jar.
+
+## 2i. Other entities: the relay, the store, the frame (14C-2)
+
+The server's tracked-entity relay is the only source of another entity's
+position. A client on 777 receives three shapes for each mob or item it is paired
+with, in the canonical layouts `src/server/entity_packets.h` writes:
+
+  * **Add Entity** — id, uuid, type, three `f64`, an LpVec3 velocity, three
+    rotation bytes, the synched-data varint. The pairing burst, sent again after a
+    visibility gap.
+  * **Entity Position Sync** — id, a `PositionPath` type varint, the end position,
+    `yRot`/`xRot`, on-ground. Every tracking update the relay sends, and its only
+    position source: 26.3 rewrote this packet from a fixed
+    position/delta/rotation struct into a path dispatch, and the velocity is gone.
+  * **Remove Entities** — a count and the ids; the relationship ended.
+
+The client keeps them in `client/entity_store.{h,cpp}`: an id-keyed, id-ordered
+map of type and position, with the spawn/re-pair distinction (a second Add Entity
+for a held id replaces, and is not a second spawn), the sync's merge (it carries
+no type, so the spawn's type stands), and `nearest`/`count_of_type` for the smoke
+and the summary. `LiveSession::poll` applies them and counts four things: spawns,
+removals, syncs applied, and Set Entity Data packets seen.
+
+Two packets are deliberately not decoded. **Set Entity Data** is counted only:
+its body is metadata entries whose lengths depend on serializer types, and a
+packet is framed, so skipping a body cannot misalign the stream — and this slice
+reads no synched value. The **relative-move** packets (`move_entity_pos*`,
+`move_entity_rot`, `rotate_head`) are not emitted by this server at all: its
+relay sends `entity_position_sync`. A decoder for them would be untested code
+against a packet nothing produces, so there is none.
+
+On screen an entity is a camera-facing quad (`Billboard` in `raster.h`) drawn
+after the terrain into the terrain's own depth buffer, so a mob behind a hill
+writes nothing; it is one flat colour per entity type (a placeholder for a
+model, like the hotbar's placeholders) and it turns about the world's up axis
+only, so a player looking down does not flatten it. The window rebuilds the list
+from the store every frame, in id order, so the same packets always draw the same
+frame.
+
+Three bugs, all found by this slice:
+
+  * **The wrong sync layout.** The first version decoded
+    `make_legacy_entity_position_sync`, the *translated* builder, which carries
+    three `f64` of velocity where 26.3's canonical packet carries a path type and
+    none. It looked right and failed on the first real packet: *Entity Position
+    Sync is truncated*, 58 bytes expected against 36 on the wire. The decoder now
+    reads the `PositionPath` type and refuses any kind but LINEAR, because the
+    other kinds' payloads are a different length and guessing would read a
+    velocity as a position. `tests/client_entity_store_test.cpp` builds both
+    layouts' bodies with the protocol's own `write_lp_vec3`, so a layout change
+    fails there rather than against a server.
+  * **A spawn 160 blocks above the world.** The test fixture's spawn point is at
+    y≈100 while its surface is at y=−60, so the pairing arrived but the billboard
+    was beyond the fog and outside `nearest`'s limit, and the frame was all sky. The
+    smoke now falls to the ground first with the frame loop's own `step_player`
+    and the store's solidity query — the same physics an interactive run has, just
+    without waiting for real time.
+  * **A test that named the wrong entity.** `nearest` was asserted to pick id 8;
+    the store picked 7, which is the closer one (0.5 against 0.71 blocks). The
+    store was right and the expectation was wrong; the check now pins both the id
+    and the distance it compared with.
+  * **A client the server could not place.** The player relay pairs on distance
+    (48 blocks), and this smoke's client stood 160 blocks above the surface as far
+    as the server knew: it never reported the position its own fall ended at. The
+    pig still paired (mob tracking uses the entity's own range), but another
+    player never did. The smoke now sends the position once, as a frame loop does
+    every 50 ms, and the peer at twelve blocks pairs on the next relay tick.
+
+The end-to-end test drives the relay in both directions. One run follows a pig's
+whole life: the summoner spawns it, the client draws the frame that holds it,
+and the summoner kills it (`/mobs kill`) as soon as that image is whole on disk
+— the client writes the frame before it starts waiting for the removal, and the
+test polls the file, so the kill is ordered against the frame itself rather than
+against a sleep of guessed length. The client's second frame is drawn only after
+the Remove Entities has landed, so the two images differ by exactly the billboard
+the pig owned. A second run is the other ordering: a real second client stands twelve
+blocks away, this client joins afterwards, and the server's player relay pairs it
+with that peer's player entity (Add Entity, type 159) through the same store and
+the same billboard path.
+
+Both runs write their frames with one writer (`write_ppm`), which takes pixels
+and a row pitch: the ARGB8888 surface and the buffers a smoke run keeps are the
+same pixels, so there is no second P6 path to drift from the first. The first
+run's server sets `PLUSMC_PLAYER_TRACKING_RANGE=1` with
+`PLUSMC_PLAYER_TRACKING_HYSTERESIS=0`, because the summoner must stand beside
+the pig: at the default 48 the store holds the summoner's player entity next to
+the pig, which a slow client join produced once — two entities held, `/mobs
+kill` removing only the pig, the removal wait then timing out.
+
+`0` is *not* how to say "off". `main.cpp` reads that variable with
+`parse_clamped_int(tr, 1, 32768)`, so `0` is out of range and the 48-block
+default stays in place: the value looked like a disable and did nothing (the
+runs that followed were passing by timing, not by the setting). One block is the
+parser's floor, the client settles about 6.5 blocks from the summon, and
+`within_tracking_range` neither starts nor keeps a pair at that distance. The
+test also sends the summoner a real `move_player_pos` — the relay's own trigger,
+which a `/tp` is not, because a command writes the position without running the
+mover's relay — so the gate is exercised on every run rather than only when a
+join happens to be slow.
+
+Measured on the release build:
+
+```
+$ ./build-fresh/plusmc-client-entity-test
+apply: 0.016 us per position sync over 200000 applies
+client entities: all checks passed
+
+$ python3 tests/entity_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server A listening on 54625 (player tracking 1 block(s))
+  summoned at (8.5, -57.0, 14.5): 'Summoned 1 minecraft:pig'
+  first frame written after 2.40 s; killing now
+  killed: 'Removed 1 entities'
+  pig: 1 spawned, 24 syncs, nearest type 101 at 6.47 blocks after 918 ms; killed
+     after 1140 ms, 0 held, second frame 0 billboard(s) / 0 pixels, 3.6 s
+  frame 1: 1818 entity pixels of (169, 127, 196) over 91130 terrain pixels
+  frame 2: 0 entity pixels, 90901 terrain pixels
+  server B listening on 54629
+  player: type 159 at 12.11 blocks, 1 billboard(s), 760 pixels
+  frame 3: 760 player pixels of (176, 176, 176) over 109426 terrain pixels
+entity stream: all checks passed
+```
+
+16 ns per applied sync is a map lookup and five assignments, and a scene holds a
+dozen tracked entities rather than a population, so the per-tick cost is that
+times the dozen: it does not reach a frame's budget even when every one moves.
+The 988 ms is the summoner's own join and command, not the client's read: the
+client was already waiting when the Add Entity arrived, which is what makes that
+number a measurement of the wait rather than of a sleep. The syncs in that second
+are the falling pig's own tick: the relay is the only thing that moves it, and
+the store took every one.
+
+## 2j. The player's inventory and the hotbar (14C-3)
+
+The hotbar is no longer a local sample. The client keeps the player menu the
+server describes — `container_set_content` (0x12) for the whole 46-slot menu at
+join, `container_set_slot` (0x14) for every mutation — and the world frame draws
+its nine hotbar slots from that store.
+
+- **The stack reader** (`client/inventory.cpp`). A clientbound ItemStack is
+  `count, item, added components, removed components, ...`, and **a component's
+  value carries no length prefix**: it is the component's own stream codec, so a
+  reader that does not know a codec cannot find the next stack. The file
+  therefore walks every id the 26.3 `data_component_type` registry can put on a
+  stack — max stack size, max damage, damage, custom name (network NBT, walked by
+  the file's own small tag skipper), enchantments, custom model data, glint
+  override, food, tool, equippable, potion contents (including each effect's
+  details and optional hidden layers) and trim. An id it does not know is
+  refused with an error naming it rather than guessed at, because guessing would
+  shift every following slot. These are the codecs `tools/player_session.py`
+  decodes, plus the glint override; the unit test puts all twelve on one stack
+  and decodes a plain stack after it, which is what proves the walk consumed
+  exactly its bytes.
+- **The menu** (`PlayerInventory`). 46 menu slots in the wire's own numbering
+  (`src/world/inventory.h`): 36..44 are the hotbar, 45 the offhand, 0..8 the
+  result and the 2x2 grid. A content packet for any other window is decoded and
+  dropped, and the window id is kept so a slot update for it is dropped too —
+  container screens are 14C's next slice, not this one. A slot outside the player
+  menu is refused instead of written.
+- **`LiveSession`** applies both packets in `poll`, so the store is whatever the
+  socket has delivered; `inventory()`, `inventory_packets()` and `held()` are the
+  read side. The held slot itself is the client's own (`set_held_slot` writes it
+  after the server call): no packet carries the selection back.
+- **The HUD** (`client/hotbar.cpp`). Nine 20-pixel slot frames centred four
+  pixels above the bottom of the frame, the selected slot outlined in white, each
+  stack's block texture as its icon (the same prepared-cache atlas the terrain
+  uses, by the model's own name conventions: `block/<name>`, then `_top`, then
+  `_side`), and the count drawn in the pixel face the menus already ship. The
+  drawing is a pure function of the buffer, the size, the inventory and the
+  atlas — no SDL, no clock — so the unit test compares its pixels directly. An
+  item the cache has no block texture for keeps the slot frame and its count and
+  draws no invented icon. Keys 1..9 now select any hotbar slot.
+- **Where it is drawn.** A window always draws the hotbar next to the crosshair;
+  `--world-inventory <ppm>` draws it into an offscreen frame as well, which is
+  how a test reads it. The other smoke PPMs stay pure terrain, which is what they
+  compare against.
+
+A creative session still seeds four hotbar slots at join (§2h) — an empty hand
+cannot place a block — and those seeds are now also the inventory smoke's
+subject: the frame is drawn only after the server's content packet and the slot
+echo for the seeds have arrived, so what the HUD shows came off the wire.
+
+```
+$ ./build-fresh/plusmc-client-inventory-test
+client inventory: all checks passed
+  stack: empty, plain, all twelve components, a stack after them, truncation
+  menu: content (46 slots), a slot update, another window dropped, a bad slot
+  hud: nine frames, the selected edge, the icon's texels, the count, too short
+
+$ python3 tests/inventory_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 59178
+  46 menu slots, 4 slot updates, 4 hotbar stacks, 2 icons, 4420 HUD pixels,
+     held minecraft:stone x64 after 0 ms (run 2.5 s)
+  hotbar: 9 cells, 187 selected-edge pixels, 221 stone-icon pixels
+inventory stream: all checks passed
+```
+
+The 0 ms is the wait: the seed's echo was already in the socket when the smoke
+asked. `ctest -R inventory-stream` and `ctest -R client-inventory` are the two
+tests; the focused run of the client and world suites around this slice is in
+§3.
+
+## 3. Evidence
+
+```
+$ python3 tests/client_window_test.py build-buffy/plusmc-client
+  OK one deterministic frame: sky gradient, ground and HUD actually drawn
+  OK two runs produce byte-identical images
+  OK --window opens, presents two frames and exits
+  OK an unusable video driver fails with a message, not a crash
+  OK a malformed --size is rejected before rendering
+client window: all checks passed
+```
+
+`ctest -R client-window` runs that against the release build. The full-suite
+totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
+passed and 3 gated skips; the tree after 14C-2 is 219); the ASan numbers are in `docs/PLAN.md`'s progress note
+and the `convo/status_Buffy.json` snapshot.
+
+14B-3's own evidence, on the same build:
+
+```
+$ ctest -R 'asset-cache|client-window|vanilla-assets'
+1/3 Test #79: vanilla-assets ... Passed  1.12 sec
+2/3 Test #80: asset-cache ...... Passed  1.12 sec
+3/3 Test #111: client-window ... Passed  2.28 sec
+
+$ python3 tests/asset_cache_test.py build-asan/plusmc-client   # ASan+UBSan
+  OK prepared 22 files ... / every entry matches its digest ...
+asset cache: all checks passed          (0 sanitizer reports)
+
+$ build-asan/plusmc-client --prepare-assets --cache /tmp/asan-cache
+{"ok":true,...,"files":11604,"bytes":10305065,"warnings":[]}   (0 sanitizer reports)
+```
+
+The real 26.3 install prepares 11,604 files / 10.3 MB with no warning; the
+synthetic jar's cache is 22 files. `client-window` is unchanged and still passes
+against the cache the first run prepares.
+
+14B-4's evidence, on a fresh Release configure+build:
+
+```
+$ ctest --test-dir build-verify -R 'asset-atlas|asset-cache|client-window|vanilla-assets'
+1/4 vanilla-assets   Passed  1.66 sec
+2/4 asset-cache      Passed  1.12 sec
+3/4 asset-atlas      Passed  1.11 sec
+4/4 client-window    Passed  7.06 sec
+
+$ ctest --test-dir build-verify -j 3 --timeout 900     # 211 tests
+100% tests passed, 0 tests failed out of 211
+   (208 passed, 3 expected skips: scene-texture-parity, mob-grid-ab, real-client-smoke)
+   Total Test time 1543.63 sec
+
+$ python3 tests/asset_atlas_test.py build-asan/plusmc-client   # ASan+UBSan
+  OK 5 tiles, 4 mips: the atlas is the cache's textures, texel for texel
+  OK mip 1 is the alpha-weighted 2x2 average, with no cross-tile bleed
+  OK the scene's ground is textured from the cache: 1507 colours, 5 tiles
+  OK the atlas drives the frame; a cache-less run still draws the checker
+asset atlas: all checks passed                     (0 sanitizer reports)
+```
+
+14B-5's evidence, on a fresh out-of-tree Release build (`build-fresh`):
+
+```
+$ python3 tests/world_mesh_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  prepared 26 files into /tmp/plusmc-worldmesh-…/cache
+  server listening on 51964
+  49 chunks, 1176 sections, 110524 quads, 138574 triangles, 442140 pixels
+      at (-12.00,65.62,-16.00)
+  frame: 103680 terrain pixels, every one a cache texture x light x face shade;
+      112 colours
+world mesh: all checks passed
+
+$ ctest --test-dir build-fresh -j 3 --timeout 900     # 213 tests
+100% tests passed, 0 tests failed out of 213
+   (210 passed; 3 expected skips: scene-texture-parity, mob-grid-ab, real-client-smoke)
+   world-mesh Passed 14.41 s · asset-atlas 1.15 s · asset-cache 1.31 s · client-window 15.51 s
+   Total Test time (real) = 1651.78 sec                              ctest rc=0
+
+$ python3 tests/world_mesh_test.py build-asan/plusmc-client build-asan/src/plusmc
+                                     # ASan+UBSan, abort_on_error / halt_on_error
+  prepared 29 files into /var/folders/…/plusmc-worldmesh-…/cache
+  server listening on 59599
+  49 chunks, 1176 sections, 110524 quads, 138574 triangles, 442140 pixels
+  frame: 103680 terrain pixels, every one a cache texture x light x face shade;
+      112 colours
+world mesh: all checks passed                    (0 sanitizer reports)
+
+$ python3 tests/asset_atlas_test.py build-asan/plusmc-client
+asset atlas: all checks passed                   (0 sanitizer reports)
+```
+
+The suite is 213 tests because 14B-6's registers landed in the same tree; 14B-4
+recorded 211 (208 passed). The same counts above hold for that baseline: nothing
+regressed, the three skips are the same gated ones. TSan was not run: this slice
+adds no concurrency (the batch is meshed on the frame thread before the loop and
+the renderer is single-threaded), so there is no new interleaving to check.
+
+The test deletes the prepared install before the client runs, so the frame can
+only come from the cache and the socket. It joins twice: `frame_stable` (two
+frames of one batch, byte for byte) and the batch (quads, triangles, camera) must
+match, which is the client's determinism and not the server's.
+
+Against the real 26.3 cache (1251 tiles) the same spawn batch meshes in 113–131 ms
+and draws at ~51 ms a frame at 640×360:
+
+```
+$ SDL_VIDEODRIVER=dummy plusmc-client --world --frames 3 --size 320x180 --json
+  "world_chunks":25,"world_sections":600,"world_quads":118494,
+  "world_triangles":140156,"world_pixels":86932,"world_ms":207.382,
+  "camera":[-12,65.62,-16,0,0],"untextured":[],"world_error":""
+```
+
+A view distance of 3 against the real cache is 208,952 quads / 348,453 pixels.
+`--world --frames 3` under SDL's dummy driver builds and draws the batch inside the
+real frame loop, which is the same path a window takes.
+
+Against the real 26.3 cache the atlas is 1251 tiles / 512×656 / 4 mips,
+`--render-smoke` reports them in its JSON with the jar path pointing nowhere, and
+`--window --scene --frames 3` under SDL's dummy driver builds and draws it in the
+real window loop.
+
+14B-5b's evidence, on the same out-of-tree Release build (`build-fresh`):
+
+```
+$ ctest -R 'client-stream|world-mesh|world-stream'
+1/3 client-stream    Passed   0.05 sec
+2/3 world-mesh       Passed  47.02 sec
+3/3 world-stream     Passed   9.80 sec
+100% tests passed, 0 tests failed out of 3
+
+$ python3 tests/world_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  prepared 29 files into …/cache
+  server listening on 53933
+  walked 48.0 blocks in 10.6 s: 15 chunks loaded, 15 pruned, 3 centre moves,
+    5 batches, 79 columns meshed, 585 ms waiting, 49 held, 249 position packets
+  cost:   277.0 ms to mesh 79 columns (3.51 ms per column), 130.7 ms per frame
+          (261.3 ms for 2 frames, 60126 quads / 336720 pixels)
+  frame: 115200 terrain pixels, 93 colours at (-23.70,-9.61)
+world stream: all checks passed
+
+$ ./build-asan/plusmc-client-stream-test
+client stream: all checks passed
+  store: insert/replace, column order, cell lookup, prune
+  mesh: per-column rebuild, seam culling on arrival and unload, budget
+  light: sky/void faces bake to the vanilla shade, block/stone tile
+
+$ python3 tests/world_stream_test.py build-asan/plusmc-client build-fresh/src/plusmc
+  walked 48.0 blocks in 4.8 s: 19 chunks loaded, 19 pruned, 3 centre moves,
+    4 batches, 82 columns meshed, 332 ms waiting, 49 held, 249 position packets
+  cost:   905.4 ms to mesh 82 columns (11.04 ms per column), 137.8 ms per frame
+          (275.5 ms for 2 frames, 60126 quads / 336720 pixels)
+world stream: all checks passed        (0 AddressSanitizer / UBSan reports)
+```
+
+The ASan run uses the instrumented client against the release server (this
+slice's code is the client's), which is why its per-column cost is 3× the
+release figure.
+
+The full suite on that tree was **215 tests** (14B-5b added `client-stream` and
+`world-stream`): 210 passed, 3 expected skips, 2 failed — and both failures were
+outside the slice and both passed on re-run. `translated-entity-sync-774` ("the
+villager right-click never opened a screen") had failed against a `plusmc` built
+before a concurrent session's server edits landed mid-run; rebuilt, it was green
+in **22.05 s**. `plugin-load` (a `/plugins` line) is the known load-flake class
+this tree has hit before; alone it was green in **259.11 s**. That run's
+`CTEST_RC` was 8, from those two failures and not from the slice. **Both are green
+in the current record** (below), on a tree rebuilt from scratch before the run
+rather than mid-run.
+
+14C-1's evidence, on the same out-of-tree Release build (`build-fresh`), from a
+full build of that tree (`BUILD_RC=0`) followed by the whole suite:
+
+```
+$ ctest --test-dir build-fresh -j 4 --timeout 900      # 217 tests
+100% tests passed, 0 tests failed out of 217
+   (214 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke)
+   client-picking 0.06 s · client-stream 0.08 s · client-player 0.06 s
+   world-mesh 12.52 s · world-stream 9.19 s · world-interact 4.70 s
+   client-window 9.95 s · plugin-load 237.94 s
+   translated-entity-sync-774 18.35 s · tier-b-gate 21.79 s
+   Total Test time (real) = 1219.44 sec                      ctest rc=0
+$ ctest --test-dir build-fresh -R \
+    'client-picking|world-interact|client-stream|world-mesh|world-stream'
+3/5 world-mesh      Passed  14.44 sec
+4/5 world-stream    Passed   5.79 sec
+5/5 world-interact  Passed   5.57 sec
+100% tests passed, 0 tests failed out of 5
+Total Test time (real) = 26.32 sec                     ctest rc=0
+
+$ ./build-fresh/plusmc-client-picking-test
+picks: 0.51 us per cast over 20000 casts (944 hit)
+client picking: all checks passed
+  pick: faces, cursor, reach, a chunk seam, the sky
+  store: a cell write, a no-op, an appended palette entry, refused cells
+  placement: clicked block plus the face normal
+
+$ python3 tests/world_interact_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  prepared 29 files into …/plusmc-interact-…/cache
+  server listening on 58434
+  2 picks, broke minecraft:grass_block at (-12,63,-16) in 2 ms, placed
+     minecraft:stone in 0 ms, 2 updates / 2 acks in 2.7 s
+  frame: 115200 terrain pixels, 114 colours at (-12.00,-16.00)
+world interact: all checks passed
+```
+
+Under ASan+UBSan (clang++, RelWithDebInfo, `-O1 -fsanitize=address,undefined`,
+`ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:detect_use_after_return=1`,
+`UBSAN_OPTIONS=halt_on_error=1`) the same two, the instrumented client against
+the release server:
+
+```
+$ ./build-asan/plusmc-client-picking-test
+picks: 2.78 us per cast over 20000 casts (944 hit)
+client picking: all checks passed
+
+$ python3 tests/world_interact_test.py build-asan/plusmc-client build-fresh/src/plusmc
+  server listening on 61336
+  2 picks, broke minecraft:grass_block at (-12,63,-16) in 2 ms, placed
+     minecraft:stone in 0 ms, 2 updates / 2 acks in 4.0 s
+  frame: 115200 terrain pixels, 114 colours at (-12.00,-16.00)
+world interact: all checks passed          (0 AddressSanitizer / UBSan reports)
+```
+
+The pick is 5.5× the release cost under instrumentation, which is the per-block
+lookup's guards rather than anything the slice does per frame — it is one cast
+per click. TSan was not run: this slice adds no concurrency (the pick and the
+store writes run on the frame thread, and `LiveSession` was already the only
+socket reader).
+
+14C-2's evidence, the same build:
+
+```
+$ ctest --test-dir build-fresh -R 'client-entities|entity-stream'
+1/2 Test #72: client-entities .......   Passed    0.01 sec
+2/2 Test #90: entity-stream .........   Passed   10.08 sec
+100% tests passed, 0 tests failed out of 2
+Total Test time (real) =  11.50 sec
+
+$ ./build-fresh/plusmc-client-entity-test
+apply: 0.016 us per position sync over 200000 applies
+client entities: all checks passed
+  add: id, type, doubles, angle bytes, the uuid skipped by length
+  store: spawn, re-pair, sync, remove, nearest, order
+  remove: the multi-id form, and a count that outruns its body
+  truncation: a cut Add Entity and sync are refused with an error
+
+$ python3 tests/entity_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server A listening on 54625 (player tracking 1 block(s))
+  summoned at (8.5, -57.0, 14.5): 'Summoned 1 minecraft:pig'
+  first frame written after 2.40 s; killing now
+  killed: 'Removed 1 entities'
+  pig: 1 spawned, 24 syncs, nearest type 101 at 6.47 blocks after 918 ms; killed
+     after 1140 ms, 0 held, second frame 0 billboard(s) / 0 pixels, 3.6 s
+  frame 1: 1818 entity pixels of (169, 127, 196) over 91130 terrain pixels
+  frame 2: 0 entity pixels, 90901 terrain pixels
+  server B listening on 54629
+  player: type 159 at 12.11 blocks, 1 billboard(s), 760 pixels
+  frame 3: 760 player pixels of (176, 176, 176) over 109426 terrain pixels
+entity stream: all checks passed
+```
+
+Under ASan+UBSan (the 14C-1 flags), on the same tree:
+
+```
+$ ./build-asan/plusmc-client-entity-test                 # 0.016 us per sync
+client entities: all checks passed
+$ python3 tests/entity_stream_test.py build-asan/plusmc-client build-fresh/src/plusmc
+  first frame written after 2.40 s; killing now
+  pig: 1 spawned, 21 syncs, nearest type 101 at 6.47 blocks after 709 ms; killed
+     after 962 ms, 0 held, second frame 0 billboard(s) / 0 pixels, 3.4 s
+  frame 1: 1818 entity pixels of (169, 127, 196) over 91130 terrain pixels
+  frame 2: 0 entity pixels, 90901 terrain pixels
+  player: type 159 at 12.11 blocks, 1 billboard(s), 760 pixels
+  frame 3: 760 player pixels of (176, 176, 176) over 109426 terrain pixels
+entity stream: all checks passed          (0 AddressSanitizer / UBSan reports)
+```
+
+The pairing gate has its own A/B, from the same test and binary, changing only
+the server's range (the summoner sends one `move_player_pos` in both runs):
+
+```
+$ PLUSMC_ENTITY_TEST_RANGE=48 python3 tests/entity_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server A listening on 54548 (player tracking 48 block(s))
+  pig: 2 spawned, 25 syncs, nearest type 101 at 6.47 blocks after 899 ms; killed
+     after 30004 ms, 1 held, second frame 1 billboard(s) / 2635 pixels, 31.5 s
+AssertionError: (... 'entity_spawns': 2, 'entity_held': 1, 'entity_removed_seen': False ...)
+
+$ PLUSMC_ENTITY_TEST_RANGE=1 ...                       # the default the test runs
+  server A listening on 54583 (player tracking 1 block(s))
+  pig: 1 spawned, 24 syncs, nearest type 101 at 6.47 blocks after 993 ms; killed
+     after 1202 ms, 0 held, second frame 0 billboard(s) / 0 pixels, 3.7 s
+entity stream: all checks passed
+```
+
+At 48 the summoner's movement pairs it and the store holds two entities, so the
+kill leaves one behind and the removal wait runs to its ceiling — the failure the
+slow join produced by accident. At 1 the store is the pig alone. **The suite on
+this tree is 219 tests**: 14C-1 added `client-picking` and
+`world-interact` (the 217-test record above), and 14C-2 added `client-entities`
+and `entity-stream`. The recorded run on the final tree
+(`build-buffy/ctest-14c-entities-final.log`) ended **216 passed, 3 expected skips,
+2 failed in 1358.93 s, `CTEST_RC=8`** — and both failures are the concurrent
+session's in-flight work on the translated path, not 14C: `t1-config` (that test
+file is under a 349-line edit in the same working tree) and
+`translated-entity-sync-774` (*the translated join carried no set_health*). Both
+reproduce in that session's own `build-verify-buffy` tree
+(`neighbour-useslice.log`: `t1-config`, `t0-config` and
+`translated-entity-sync-774` fail there, on their build), which is what
+separates a shared-tree failure from a regression here. `wither-fight`, which hit
+ctest's 900 s ceiling while two suites shared the box, passed in the next run.
+
+Every client test passed, in that run and again in a focused re-run on the same
+binaries after this slice's final trim (`ctest -R 'client-|world-mesh|world-stream|world-interact|entity-stream'`
+-> 9 passed, 1 gated skip, `client-window` 8.96 s, 32.13 s total). The record
+before 14C-1 was 215 (210 passed, 2 failed outside the slice, both green here),
+and no check was relaxed in any of these runs.
+
+## 4. What 14B still needs, in order
+
+1. ~~**Prepared asset cache** from the client jar~~ — **done (14B-3, §2c)**:
+   textures, block/item models and language files in a versioned, hash-indexed
+   cache under the user's own directory, read by the frame loop instead of the
+   jar.
+2. ~~**Texture atlas** built from that cache, and the first textured quad replaced
+   by real block textures (a 16×16 grid with mipmaps)~~ — **done (14B-4, §2d)**:
+   `client/atlas.cpp` builds the grid (and, since 14B-5, grows it to hold a real
+   cache's 1251 textures) with a per-tile mip chain, and the scene's ground is
+   drawn from it.
+3. ~~**Chunk meshing** from the 14A session's chunk batch: section palette decode
+   → per-face quads with the block's texture and light, drawn with a first-person
+   camera whose position comes from the server's synchronise-position packet~~ —
+   **done (14B-5, §2e)**: `client/chunk_data.cpp` decodes the batch,
+   `client/chunk_mesh.cpp` turns sections into face quads, `client/raster.cpp`
+   draws them from the packet's camera, and `--world`/`--world-smoke` put all of
+   it on the real window path. Steps 4 and 5 are done as well (§2f, §2g).
+4. ~~**Input** (mouse look, WASD, jump) once there is something to look at~~ —
+   **done (14B-6, §2f)**. The camera moves locally over the spawn batch.
+5. ~~**Streaming world** — the batch is still a snapshot; the session ends when
+   the spawn chunks do, so walking past their edge falls into unloaded air~~ —
+   **done (14B-5b, §2g)**: the session stays open, the position packets move the
+   server's chunk centre, and the client holds exactly the announced square,
+   pruning the columns a centre move took away.
+6. Then 14C (interaction, entities, inventory), 14D (presentation), 14E (mods,
+   launcher packaging). 14C-1, block break/place, is done (§2h), 14C-2, the
+   entity relay and its billboards, is done (§2i), and 14C-3, the player's
+   inventory and the hotbar, is done (§2j). Next are the container screens on
+   top of that store (a chest's or furnace's window, which this slice decodes
+   and drops), then server-authoritative physics.
+
+The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
+is something that draws it.
