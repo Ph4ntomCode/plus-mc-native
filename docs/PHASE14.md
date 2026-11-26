@@ -753,10 +753,9 @@ client window: all checks passed
 
 `ctest -R client-window` runs that against the release build. The full-suite
 totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
-passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 221, and
-14C-3's record is the 221-test run on this tree; a concurrent session registered
-`item-stack-read` while that run was in flight, so the tree now registers 222 and
-that test passes on the rebuilt build); the ASan numbers are in
+passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 222, whose
+latest record is a clean `-j 4` run — 219 passed, the same 3 gated skips,
+1264.35 s); the ASan numbers are in
 `docs/PLAN.md`'s progress note and the `convo/status_Buffy.json` snapshot.
 
 14B-3's own evidence, on the same build:
@@ -1072,44 +1071,64 @@ before 14C-1 was 215 (210 passed, 2 failed outside the slice, both green here),
 and no check was relaxed in any of these runs.
 
 14C-3's evidence, the same build (`BUILD_RC=0` on a full `ninja`, then the whole
-suite):
+suite on the 222-test tree):
 
 ```
-$ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 221 tests
-99% tests passed, 1 tests failed out of 221
-   (217 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
-    real-client-smoke; 1 failure: backup)
-   client-inventory 0.30 s · inventory-stream 7.60 s · entity-stream 10.88 s
-   client-window 28.25 s · world-mesh 21.18 s · plugin-load 242.33 s
-   wither-fight 34.15 s · translated-entity-sync-774 25.19 s
-   Total Test time (real) = 1566.91 sec                      ctest rc=8
+$ ctest --test-dir build-fresh -j 3 --timeout 1800 --output-on-failure   # 222 tests
+100% tests passed, 0 tests failed out of 222
+   (219 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke)
+   client-inventory 0.06 s · inventory-stream 8.26 s · entity-stream 9.68 s
+   client-window 8.37 s · world-mesh 21.23 s · plugin-load 253.87 s
+   wither-fight 28.66 s · translated-entity-sync-774 26.17 s · backup 4.89 s
+   item-stack-read 0.10 s · t1-config 155.82 s
+   Total Test time (real) = 1440.61 sec                      ctest rc=0
 
 $ ctest --test-dir build-fresh -R '^backup$'   # alone: 4.43, 4.96, 5.78 s
 $ ctest --test-dir build-fresh -R '^backup$'   # four at once: 5.02, 5.02, 5.13, 5.01 s
 ```
 
-`entity-stream` is green in that run (10.88 s). Its earlier red was a stale
+The same tree at `-j 4`, after the two load-starved waits were given load-sized
+bounds:
+
+```
+$ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 222 tests
+100% tests passed, 0 tests failed out of 222
+   (219 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke)
+   plugin-load 249.42 s · t1-config 138.27 s · wither-fight 29.49 s
+   weather-wire 27.36 s · translated-item-visibility-774 24.48 s
+   client-window 6.26 s · backup 5.39 s · item-stack-read 0.20 s
+   Total Test time (real) = 1264.35 sec                      ctest rc=0
+```
+
+`entity-stream` is green in that run (9.68 s). Its earlier red was a stale
 binary: the end-of-run summary overwrote the smoke's `entity_held` with the
 post-kill count, and the entity slice's `if (!options.world_entities)` guard in
-`window.cpp` now keeps the smoke's value. `backup` was the run's one failure and
-it was a load flake in the test's own snapshot poll, not the server: the helper
-accepted any snapshot holding an `.mca` anywhere, while the drill then opens the
-overworld's `r.0.0.mca`. The overworld is sharded (`r.-1.0`, `r.0.-1`,
+`window.cpp` now keeps the smoke's value. `backup` was the 221-test run's one
+failure, and it was a load flake in the test's own snapshot poll, not the server:
+the helper accepted any snapshot holding an `.mca` anywhere, while the drill then
+opens the overworld's `r.0.0.mca`. The overworld is sharded (`r.-1.0`, `r.0.-1`,
 `r.-1.-1` and `r.0.0` in that world), so a snapshot holding the neighbours but
 not `r.0.0.mca` passed the poll and failed the read. The writer's order is
 copy → manifest → rename, so a published snapshot is complete; the poll now
 requires the same `r.0.0.mca` the drill reads. With that change the test passed
 seven runs (three alone, four at once) and then **18 more under load** (three
 waves of six concurrent copies alongside `world-mesh`, `entity-stream`,
-`inventory-stream`, `client-window` and `player-session-smoke`, all green).
+`inventory-stream`, `client-window` and `player-session-smoke`, all green); it
+took 4.89 s in the run above.
 
-`item-stack-read` was registered by a concurrent session's `CMakeLists.txt` edit
-while that run was in flight; the rebuilt tree registers **222 tests**, and that
-test passes in 0.01 s. The full 222-test suite on a clean Release build of
-`49b6f68` is **218 passed, 3 skipped, 1 failed** (1404.72 s at `-j4`):
-`translated-item-visibility-774` misses its 90 s take deadline under load and
-passes alone in 24.62 s. The run above is the full suite on the 221-test tree,
-and no check was relaxed in it.
+`item-stack-read`, registered by a concurrent session while the 221-test run was
+in flight, is test #10 in this run and passes in 0.10 s. Two `-j 4` attempts on
+the 222-test tree each lost one test to a load-starved wait rather than a check:
+`translated-item-visibility-774` on `49b6f68` (218 passed, 3 skipped, 1 failed,
+1404.72 s; alone 24.62 s) and, on this tree, `t1-config`'s 60 s wait for the
+batch after the creative move (482.28 s; alone 122.63 s). Both pass in the
+`-j 3` run above, and no check was relaxed in any of them. A later `-j 4` run
+also lost `weather-wire`'s control spread to its own 8 s window while
+`plugin-load` ran; that wait now ends on the spread or a 300 s bound, and
+step 5 watches for at least what the control actually took. With those bounds
+the `-j 4` run is green (219 passed, 3 skipped, 1264.35 s).
 
 ## 4. What 14B still needs, in order
 
