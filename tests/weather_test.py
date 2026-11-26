@@ -158,6 +158,13 @@ TICK_SCALE = 20
 # the same time.
 SPREAD_SECONDS = 8.0
 CAULDRON_SECONDS = 20.0
+# A bound, not a measurement. The spread itself takes well under a second of
+# wall clock in a release build, but a full `ctest -j4` suite can starve the
+# tick thread for tens of seconds (it hit the 8 s window with the platform still
+# unspread while `plugin-load` ran), so the control wait ends on the spread or on
+# this bound, and step 5 watches for as long as the control actually took.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+WATCH_BOUND_SECONDS = 300.0 * SLOWDOWN
 TICK_MS = 0.055
 
 
@@ -677,11 +684,15 @@ def main():
         session.move_to(SOLO_CENTER)
         step(f"  OK lit all 9 cells of platform A; watching {len(ring_a)} ring cells")
 
-        seen = watch_for(session, SPREAD_SECONDS, lambda: bool(session.fire_cells & ring_a))
+        control_started = time.time()
+        seen = watch_for(session, WATCH_BOUND_SECONDS,
+                         lambda: bool(session.fire_cells & ring_a))
         spread = session.fire_cells & ring_a
         assert spread, (
-            f"the control platform never spread in {SPREAD_SECONDS}s: "
+            f"the control platform never spread in {WATCH_BOUND_SECONDS:g}s: "
             f"fire only at {sorted(session.fire_cells)}")
+        # At least the nominal window, or as long as a starved control took.
+        spread_seconds = max(SPREAD_SECONDS, time.time() - control_started)
         step(f"  OK (clear) the fire spread into {sorted(spread)} — the block-tick loop runs")
 
         # --- 3. the player standing in it catches fire ------------------------
@@ -810,7 +821,7 @@ def main():
         rained_spread = set()
         still_burning = set(lit_b)
         for _ in range(3):
-            watch_for(session, SPREAD_SECONDS, lambda: False)
+            watch_for(session, spread_seconds, lambda: False)
             rained_spread |= session.fire_cells & ring_b
             still_burning = {at for at in lit_b
                              if is_fire(session.last_state.get(at, STATE_AIR))}
@@ -820,7 +831,7 @@ def main():
             f"rain must keep the spread from starting: fire reached {sorted(rained_spread)}")
         assert not still_burning, (
             f"every lit cell of the rained-on platform is put out: {sorted(still_burning)}")
-        step(f"  OK (rain) no spread in {SPREAD_SECONDS}s and all 9 lit cells are out")
+        step(f"  OK (rain) no spread in {spread_seconds:.1f}s and all 9 lit cells are out")
 
         # --- 6. /weather clear ------------------------------------------------
         # The ramp down is broadcast by the weather's own clock, so the drain has
