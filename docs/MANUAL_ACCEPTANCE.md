@@ -3,10 +3,11 @@
 Everything machine-verifiable in Phase 1 is covered by the automated suite
 (`ctest`: `vanilla-data-smoke`, `status-ping`, `login-plugin`, `join`,
 `join-online`, `join-online-tls`) plus live wire captures against a vanilla
-26.2 server. These manual checks cover what only a **real client** and, for the
-premium flow, **Mojang's live session server** can confirm. Run them once per
-supported release before declaring Phase 1 complete, and again after any
-protocol- or login-affecting change.
+server — the committed captures are 26.2-era, while the served version is 26.3.
+These manual checks cover what only a **real client** and, for the premium flow,
+**Mojang's live session server** can confirm. Run them once per supported
+release before declaring Phase 1 complete, and again after any protocol- or
+login-affecting change.
 
 What the two online tests do and do not pin, so this runbook is only asked for
 what it is for: `join-online` drives the whole premium flow (RSA handshake,
@@ -24,12 +25,15 @@ The join/configuration path is also checked by an opt-in CTest that drives a
 real client, not a synthetic socket:
 
 ```bash
+# The T0 arm is a *translated* client, so its jar is a 26.1/26.2 (775/776) one;
+# a 26.3 jar is the canonical arm below, not this one.
 PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
   ctest -R real-client-smoke --output-on-failure
 ```
 
-The jar must be 26.1-26.2 (protocol 775/776); the test reads its own
-`version.json`. Mojang libraries are looked up under
+This jar must be 26.1-26.2 (protocol 775/776); the test reads its own
+`version.json` and turns a 26.3 jar away with "only 26.1.x/26.2 (775/776) are
+supported". Mojang libraries are looked up under
 `data/vanilla/_cache/real-client/<version>/libraries` (override with the
 script's `--libraries`/`--natives`). Without `PLUSMC_CLIENT_JAR` (or the
 script's `--client-jar`) the test reports **Skipped**; with a supplied jar it
@@ -40,6 +44,7 @@ checks below.
 Supplying a 26.3 jar as well switches to the two-client arm:
 
 ```bash
+# The 26.1/26.2 T0 client beside the canonical 26.3 (777) one.
 PLUSMC_CLIENT_JAR=/path/to/client-26.2.jar \
 PLUSMC_CANONICAL_CLIENT_JAR=/path/to/client-26.3.jar \
   ctest -R real-client-smoke --output-on-failure
@@ -63,9 +68,11 @@ rather than exercises a client.
 
 ## Prerequisites
 
-- A real Minecraft client matching the served protocol. Phase 1 targets 26.2
-  (protocol 776). The server reports `--version-name` / `--protocol`; the
-  launcher must allow the version (a modded/vanilla 26.2 install).
+- A real Minecraft client matching the served protocol. Phase 1 targets 26.3
+  (protocol 777). The server reports `--version-name` / `--protocol`; the
+  launcher must allow the version (a modded/vanilla 26.3 install). A 26.1/26.2
+  client still joins as a translated T0 session, which is what the smoke above
+  uses.
 - For the premium flow: a **paid** Minecraft account (cracked/offline
   accounts cannot complete Yggdrasil auth) and network access to
   `sessionserver.mojang.com:443`.
@@ -80,7 +87,7 @@ rather than exercises a client.
    Wait for `listening on 127.0.0.1:25565`.
 
 2. **Multiplayer join**: add `127.0.0.1:25565` as a server. Expect:
-   - Server list ping shows the MOTD, correct version name (26.2),
+   - Server list ping shows the MOTD, correct version name (26.3),
      and 0/20 players.
    - Join lands you **in-game** (empty void world) with no errors.
    - You can open chat and send a message (chat relay is exercised by the
@@ -117,9 +124,9 @@ rather than exercises a client.
 ## B. Premium flow (paid account, online mode)
 
 Online mode is the default, so no flag is needed; the server rejects any client
-with a different protocol version, which is why this section needs a 26.2
-(protocol 776) client specifically — a 1.21.x/26.1 client is turned away at the
-handshake with `unsupported protocol version <n>` in the log.
+with a different protocol version, which is why this section needs a 26.3
+(protocol 777) client specifically — a 1.21.x, 26.1 or 26.2 client is turned away
+at the handshake with `unsupported protocol version <n>` in the log.
 
 1. **Start** (premium is now the default — just omit `--offline-mode`):
    ```bash
@@ -349,7 +356,7 @@ player sees.
 
 ```bash
 cmake -S . -B build && cmake --build build -j
-ctest --test-dir build --output-on-failure          # 100 tests
+ctest --test-dir build --output-on-failure          # 217 tests
 ASAN_OPTIONS=detect_leaks=0 ctest --test-dir build-asan --output-on-failure
 ```
 
