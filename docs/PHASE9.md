@@ -284,7 +284,11 @@ entity id and the count, the removal, and an inventory resync in which the two
 sit in a slot of their own beside its full stone stack — while the thrower is
 told the same take under the peer's id and is sent no inventory at all. Reach and
 attribution are therefore both on the wire, and the drop is proven usable rather
-than merely spawned. The arm restores the floor block the break removed before
+than merely spawned. The arm is also one of the suite's slowest wire tests, so it
+has been run under contention: on the 223-test tree `ctest -j32` passed it twice
+(341 s with 31 other tests live, 210 s with 7), which is the check that its bounds
+are waits for the server's own records rather than sleeps that a loaded box can
+outrun. The arm restores the floor block the break removed before
 throwing: the placement had been mid-air with the terrain 137 blocks below, so a
 drop there fell past every player and the reach check would have passed for the
 wrong reason; `/gamemode survival` restores the
