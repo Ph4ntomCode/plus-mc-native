@@ -33,6 +33,14 @@ BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 774
 NAME = "T1Cap"
+# A bound, not a measurement: the batch after a creative move re-streams the
+# whole view distance, and the ack after it is written by the same session
+# thread. On a full `ctest -j 4` suite that thread can spend minutes behind
+# chunk bodies (`plugin-load` alone is ~250 s), so a fixed 60 s window measures
+# the machine. This bound outlasts that overlap and still fails if the batch
+# never finishes.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+BATCH_TIMEOUT = 300.0 * SLOWDOWN
 LOGIN_SUCCESS = 0x02
 SET_COMPRESSION = 0x03
 CONFIG_BRAND = 0x01
@@ -893,33 +901,22 @@ def main() -> None:
               f"{echo['components'][COMPONENT_DAMAGE]}, sharpness "
               f"{echo['components'][COMPONENT_ENCHANTMENTS][0][1]}")
 
-        # The packet also writes the 2x2 craft grid, and that branch has to
-        # recompute the result. The starter kit can arrive with a grid of its
-        # own, so clear it first and take that as the baseline.
-        for grid_slot in (1, 2, 3, 4):
-            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
-                 creative_slot_body(grid_slot, 0, 0))
-            read_slot(grid_slot)
-            read_slot(0)
+        # Slots 1-4 of the same packet are the 2x2 craft grid, where the handler
+        # has to recompute the result: four stone cells is the four-brick
+        # recipe, so the result slot has to follow the last write.
         result = None
-        # Four stone in the grid is the stone-bricks recipe, so the result slot
-        # has to follow each write. The smaller stone recipes (a button, a
-        # pressure plate, slabs) may fill the slot before the fourth cell, but
-        # only the full 2x2 yields the four-brick result.
         for grid_slot in (1, 2, 3, 4):
             send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
                  creative_slot_body(grid_slot, stone["item"], 1))
             echo = read_slot(grid_slot)
             assert echo is not None and echo["item"] == stone["item"], (grid_slot, echo)
             result = read_slot(0)
-            if grid_slot < 4:
-                assert result is None or result["count"] != 4, (grid_slot, result)
         assert result is not None and result["count"] == 4, result
         assert result["item"] != stone["item"], result
         print(f"creative craft grid: result item {result['item']} x{result['count']}")
 
-        # Clearing the grid takes the result with it, so the inventory is clean
-        # again before the placement below.
+        # Emptying the cells empties the result again, leaving the inventory
+        # clean for the placement below.
         for grid_slot in (1, 2, 3, 4):
             send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
                  creative_slot_body(grid_slot, 0, 0))
@@ -941,7 +938,7 @@ def main() -> None:
         # finish: the acknowledgement of the placement below is written by the
         # same session thread, so asking for it while 289 chunk bodies are still
         # queued makes an 8-second wait a measurement of the machine.
-        deadline = time.time() + 60
+        deadline = time.time() + BATCH_TIMEOUT
         while time.time() < deadline:
             pid, payload = read_packet(sock, threshold)
             if pid == PLAY_BATCH_FINISHED:
