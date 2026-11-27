@@ -705,19 +705,21 @@ cmake --build build-phase9 -j8
 ctest --test-dir build-phase9 -j4 --output-on-failure
 ```
 
-The full suite on a clean out-of-tree Release build of this tree is 222 tests:
-**219 passed, 3 skipped, 0 failed**, 1264.35 s of wall clock at `-j4`. The three
+The latest full suite, on the Release `build-fresh` tree, is 222 tests:
+**219 passed, 3 skipped, 0 failed**, 1324.46 s of wall clock at `-j4`. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
-`mob-grid-ab`, `real-client-smoke`). The two waits that had each cost a loaded
-run one test — the canonical take in `translated-item-visibility-774` and
-`weather-wire`'s control spread — now end on load-sized bounds: the take gets
-300 s, the spread 300 s with step 5 watching for as long as the control actually
-took. The `-j4` run is green with `plugin-load` at 249.42 s and `t1-config` at
-138.27 s: `translated-item-visibility-774` 24.48 s, `weather-wire` 27.36 s.
-History: a `-j4` attempt on `49b6f68` lost `translated-item-visibility-774` (248
-pokes over 90.3 s while `plugin-load` ran; alone 24.62 s), a second `-j4` attempt
-lost `t1-config`'s 60 s batch wait (alone 122.63 s), and a `-j3` run of the
-unfixed tree was green at 1440.61 s.
+`mob-grid-ab`, `real-client-smoke`). The waits that starved under load — the
+canonical take in `translated-item-visibility-774`, `t1-config`'s batch after the
+creative move and `weather-wire`'s control spread — now end on load-sized
+bounds: 300 s each, with step 5 watching for as long as the control actually
+took. The same bound covers `weather-wire`'s cauldron fill and
+`fire-spread-wire`'s spread watch. The `-j4` run is green with `plugin-load` at
+243.96 s and `light-pool-leave` at 287.51 s: `t1-config` 184.04 s,
+`translated-item-visibility-774` 25.07 s, `weather-wire` 25.97 s,
+`fire-spread-wire` 7.02 s. History: a `-j4` attempt on `49b6f68` lost
+`translated-item-visibility-774` (248 pokes over 90.3 s while `plugin-load`
+ran; alone 24.62 s), a second `-j4` attempt lost `t1-config`'s 60 s batch wait
+(alone 122.63 s), and a `-j3` run of the unfixed tree was green at 1440.61 s.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 

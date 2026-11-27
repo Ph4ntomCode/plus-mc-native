@@ -754,8 +754,8 @@ client window: all checks passed
 `ctest -R client-window` runs that against the release build. The full-suite
 totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
 passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 222, whose
-latest record is a clean `-j 4` run — 219 passed, the same 3 gated skips,
-1264.35 s); the ASan numbers are in
+latest record is a `-j 4` run on the Release `build-fresh` tree — 219 passed,
+the same 3 gated skips, 1324.46 s); the ASan numbers are in
 `docs/PLAN.md`'s progress note and the `convo/status_Buffy.json` snapshot.
 
 14B-3's own evidence, on the same build:
@@ -1088,7 +1088,7 @@ $ ctest --test-dir build-fresh -R '^backup$'   # alone: 4.43, 4.96, 5.78 s
 $ ctest --test-dir build-fresh -R '^backup$'   # four at once: 5.02, 5.02, 5.13, 5.01 s
 ```
 
-The same tree at `-j 4`, after the two load-starved waits were given load-sized
+The same tree at `-j 4`, after the tick-driven waits were given load-sized
 bounds:
 
 ```
@@ -1096,10 +1096,10 @@ $ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 222 t
 100% tests passed, 0 tests failed out of 222
    (219 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
     real-client-smoke)
-   plugin-load 249.42 s · t1-config 138.27 s · wither-fight 29.49 s
-   weather-wire 27.36 s · translated-item-visibility-774 24.48 s
-   client-window 6.26 s · backup 5.39 s · item-stack-read 0.20 s
-   Total Test time (real) = 1264.35 sec                      ctest rc=0
+   light-pool-leave 287.51 s · plugin-load 243.96 s · t1-config 184.04 s
+   wither-fight 30.26 s · weather-wire 25.97 s · translated-item-visibility-774 25.07 s
+   client-window 8.81 s · fire-spread-wire 7.02 s · backup 4.72 s
+   Total Test time (real) = 1324.46 sec                      ctest rc=0
 ```
 
 `entity-stream` is green in that run (9.68 s). Its earlier red was a stale
@@ -1127,8 +1127,10 @@ batch after the creative move (482.28 s; alone 122.63 s). Both pass in the
 `-j 3` run above, and no check was relaxed in any of them. A later `-j 4` run
 also lost `weather-wire`'s control spread to its own 8 s window while
 `plugin-load` ran; that wait now ends on the spread or a 300 s bound, and
-step 5 watches for at least what the control actually took. With those bounds
-the `-j 4` run is green (219 passed, 3 skipped, 1264.35 s).
+step 5 watches for at least what the control actually took. With those bounds,
+plus the same load-sized limit on `weather-wire`'s cauldron fill and
+`fire-spread-wire`'s spread watch, the latest `-j 4` run is green (219 passed,
+3 skipped, 1324.46 s).
 
 ## 4. What 14B still needs, in order
 
