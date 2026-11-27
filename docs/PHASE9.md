@@ -285,10 +285,10 @@ sit in a slot of their own beside its full stone stack — while the thrower is
 told the same take under the peer's id and is sent no inventory at all. Reach and
 attribution are therefore both on the wire, and the drop is proven usable rather
 than merely spawned. The arm is also one of the suite's slowest wire tests, so it
-has been run under contention: on the 223-test tree `ctest -j32` passed it twice
-(341 s with 31 other tests live, 210 s with 7), which is the check that its bounds
-are waits for the server's own records rather than sleeps that a loaded box can
-outrun. The arm restores the floor block the break removed before
+has been run under contention: on the 223-test tree `ctest -j32` passed it on
+every run (341.13 s and 209.67 s before the server binary was rebuilt, 439.69 s
+and 442.04 s after), which is the check that its bounds are waits for the server's
+own records rather than sleeps that a loaded box can outrun. The arm restores the floor block the break removed before
 throwing: the placement had been mid-air with the terrain 137 blocks below, so a
 drop there fell past every player and the reach check would have passed for the
 wrong reason; `/gamemode survival` restores the
@@ -711,7 +711,11 @@ exactly that — `translated-entity-sync-774` was built before the T1 interact
 handler landed, and `client-picking`'s test source was edited a minute after its
 binary was built; both passed unchanged once rebuilt. `cmake --build` also
 re-runs configure, so a test added to `CMakeLists.txt` is registered before
-`ctest` lists it.
+`ctest` lists it. Building the server and `plusmc-client` alone is not a full
+build: `client-stream`, `client-picking`, `client-entities` and `client-inventory`
+are four separate executables (`plusmc-client-*-test`), and `ctest` reports them
+as `Not Run` until `cmake --build` has created them — a 32-way run before that
+recorded all four as failures with no test output at all.
 
 ```sh
 cmake -S . -B build-phase9 -DCMAKE_BUILD_TYPE=Release   # first time
@@ -719,8 +723,14 @@ cmake --build build-phase9 -j8
 ctest --test-dir build-phase9 -j4 --output-on-failure
 ```
 
-The latest full suite, on the Release `build-fresh` tree, is 222 tests:
-**219 passed, 3 skipped, 0 failed**, 1324.46 s of wall clock at `-j4`. The three
+The latest full suite is 223 tests, on `build-buffy` rebuilt from the same
+source: **217 passed, 3 skipped, 3 failed**, 1081.96 s of wall clock at `-j32`.
+The three failures were starvation rather than checks — `protocol-robustness`
+lost its SIGTERM grace (57.22 s), `metrics-file` its sampling window (9.21 s) and
+`advancement-wire` its join flush (95.58 s) while the box carried a load average
+near 70 from a concurrent suite; each passes alone (101.92 s, 3.76 s and 93.25 s
+at `-j1`). An earlier `-j32` run on the Release `build-fresh` tree was green —
+**220 passed, 3 skipped, 0 failed**, 1485.43 s. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
 `mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
 rather than elapsed time: the canonical take in
