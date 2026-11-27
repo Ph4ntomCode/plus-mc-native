@@ -302,14 +302,6 @@ def decode_add_entity(b: bytes):
     return entity_id, entity_type
 
 
-def decode_add_entity_position(b: bytes):
-    """The Add Entity tail this arm needs: x, y, z after the id, UUID and type."""
-    _, i = rd_varint(b)
-    i += 16
-    _, i = rd_varint(b, i)
-    return struct.unpack(">ddd", b[i:i + 24])
-
-
 def decode_block_position(raw: int):
     x = (raw >> 38) & 0x3FFFFFF
     z = (raw >> 12) & 0x3FFFFFF
@@ -1153,27 +1145,15 @@ def main() -> None:
 
         # A negative slot is the screen's "throw this out": vanilla drops the
         # stack into the world instead of storing it. That drop spawns at the
-        # thrower, so reach only becomes observable with a second player. This
-        # client stands on the drop with a full inventory — `add` has nowhere to
-        # put it, so its own sweep cannot take it — a peer enters play out of
-        # range and must not take it either, and only when the peer walks in
-        # does the stack move, to the peer, with this client told the peer's
-        # entity id and handed no inventory of its own.
+        # thrower, so reach only becomes observable with a second player. The
+        # thrower steps out of its own reach in the same socket write as the
+        # throw (below) and a peer enters play four blocks away: the peer must
+        # take nothing until it walks in, and when it does the stack moves to it
+        # — with the thrower told the peer's entity id and handed no inventory
+        # of its own.
         peer_sock, peer_threshold, peer_entity = join_translated("T1Drop", port)
-        print(f"reach: peer entity {peer_entity} in play", flush=True)
         move_and_wait_batch(peer_sock, peer_threshold, (40.5, 200.0, 11.5), BATCH_STALL)
         print(f"reach: peer entity {peer_entity} entered play beyond the drop's reach")
-
-        # The thrower must never be able to take its own drop, and the drop
-        # spawns at its feet: a full inventory is what makes that true rather
-        # than a race with the sweep. All 36 inventory slots hold a full stack,
-        # so `add` has nowhere to put the two and the drop stays in the world
-        # until someone with room walks up to it.
-        for filled_slot in range(9, 45):
-            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
-                 creative_slot_body(filled_slot, stone["item"], 64))
-            filled = read_slot(filled_slot)
-            assert filled is not None and filled["count"] == 64, (filled_slot, filled)
 
         # The break above emptied the only block in this column: it was placed
         # in mid-air, and the terrain under it is at y 62 (the drop's own entity
@@ -1203,26 +1183,18 @@ def main() -> None:
         assert floor_placed and floor_ack, (floor_placed, floor_ack)
         print("reach: replaced the floor block under the throw")
 
-        # Stand in the hole the broken block left before throwing. The drop
-        # spawns at the thrower's height and only falls when the item tick runs,
-        # so thrown from 200 it can spend the peer's whole approach two blocks
-        # above any player standing on the ground — out of reach at every
-        # position a move will accept. From 199 the spawn, and wherever it later
-        # lands, is inside the peer's reach box either way.
-        send(sock, threshold, PLAY_MOVE_POS,
-             struct.pack(">ddd", 40.5, 199.0, 7.5) + b"\x01")
-
         # The throw and the sidestep leave in a single write. The server
         # dispatches every buffered frame before it looks for more input, so no
-        # idle sweep can land between them.
+        # idle sweep can land between them: the drop is spawned where the
+        # thrower stood, and the thrower is already four blocks from it by the
+        # time any pickup runs.
         sock.sendall(
             frame(varint(SB_SET_CREATIVE_MODE_SLOT) +
                   creative_slot_body(-1, stone["item"], 2), threshold) +
             frame(varint(PLAY_MOVE_POS) +
-                  struct.pack(">ddd", 44.5, 199.0, 7.5) + b"\x01", threshold))
+                  struct.pack(">ddd", 44.5, 200.0, 7.5) + b"\x01", threshold))
 
         thrown_eid = None
-        thrown_at = None
         thrown = None
         early_takes = {}
         early_removed = set()
@@ -1239,7 +1211,6 @@ def main() -> None:
                     eid, entity_type = decode_add_entity(payload)
                     if entity_type == 71 and thrown_eid is None:
                         thrown_eid = eid
-                        thrown_at = decode_add_entity_position(payload)
                 elif pid == PLAY_SET_ENTITY_DATA and thrown_eid is not None:
                     eid, i = rd_varint(payload)
                     if i < len(payload) and payload[i] == 8:
@@ -1267,13 +1238,13 @@ def main() -> None:
         assert not early_takes and thrown_eid not in early_removed, (
             f"the thrower took its own drop: {early_takes} {sorted(early_removed)}")
         print(f"creative throw: item entity {thrown_eid}, item {thrown['item']} "
-              f"x{thrown['count']} spawned at {thrown_at}")
+              f"x{thrown['count']}")
 
         def collect(sock_, threshold_, timeout, seconds, until=None):
             """Takes, removals and inventory content a client saw.
 
             Reads for `seconds`, or until `until(takes, removed, content)` is
-            satisfied, and treats a quiet stream as "nothing more happened` —
+            satisfied, and treats a quiet stream as "nothing more happened" —
             which is the point when the assertion is that nothing arrived.
             """
             takes, removed, content = {}, set(), None
@@ -1316,10 +1287,10 @@ def main() -> None:
         print(f"reach: peer {peer_entity} took nothing while out of range")
 
         # Walking in is what moves it, and the take names the peer's entity.
-        # The drop landed on the replaced floor block, whose top is y 200, so
-        # the peer stands on that block: the pickup area runs from half a block
-        # below its feet to 2.3 above, which covers the item's box (y 200.0 to
-        # 200.25) and never the thrower four blocks away.
+        # The drop lands on the replaced floor block, whose top is y 200, so the
+        # peer stands on that block: its pickup box runs from half a block below
+        # its feet to 2.3 above, which covers the item whether it has landed yet
+        # or is still on its way down.
         send(peer_sock, peer_threshold, PLAY_MOVE_POS,
              struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
         b_takes, b_removed, b_content = collect(

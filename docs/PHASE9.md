@@ -276,10 +276,9 @@ is instant and spawns no item entity; a negative slot drops the submitted stack
 as an item entity carrying that item and count, which is the screen's
 throw-it-out action rather than a slot write. That drop spawns at the thrower, so
 reach is only observable with a second player, and the arm runs one: a second
-translated 774 connection joins, the thrower's inventory is filled so its own
-sweep cannot reclaim the stack, and the thrower sidesteps four blocks in the same
-socket write as the throw (the server drains buffered frames before it reads
-again, so no idle sweep can land between them). The peer, four blocks away, must
+translated 774 connection joins, and the thrower sidesteps four blocks in the
+same socket write as the throw (the server drains buffered frames before it
+reads again, so no idle sweep can land between them). The peer, four blocks away, must
 take nothing; walking onto the drop it must receive `take_item` under its own
 entity id and the count, the removal, and an inventory resync in which the two
 sit in a slot of their own beside its full stone stack — while the thrower is
@@ -288,8 +287,7 @@ attribution are therefore both on the wire, and the drop is proven usable rather
 than merely spawned. The arm restores the floor block the break removed before
 throwing: the placement had been mid-air with the terrain 137 blocks below, so a
 drop there fell past every player and the reach check would have passed for the
-wrong reason. The thrower also stands in that hole when it throws, because the
-drop spawns at its height and only falls when the item tick runs; `/gamemode survival` restores the
+wrong reason; `/gamemode survival` restores the
 abilities and a creative slot write is then ignored, so the gate is the
 connection's mode and not the packet. That last check only counts the exact
 stack it sent — a damaged sword in a count the starter kit never holds — so a
