@@ -72,6 +72,8 @@ import threading
 import time
 import zlib
 
+import vanilla_data_guard
+
 
 # --- the frame codec --------------------------------------------------------
 #
@@ -1544,6 +1546,12 @@ def _cli(argv):
         except BrokenPipeError:
             pass
     return 0
+
+
+# Mojang's data is borrowed read-only (tests/vanilla_data_guard.py): a test that
+# caches into data/vanilla would depend on a gitignored download. Installing the
+# guard here means every wire test gets it, including ones written later.
+vanilla_data_guard.watch_repo()
 
 
 if __name__ == "__main__":

@@ -1570,6 +1570,16 @@ if(BUILD_TESTING)
     add_test(NAME transcript
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/transcript_test.py)
+    # data/vanilla is Mojang's and is borrowed read-only: a test that writes into
+    # it (an extraction cache, a copied texture) makes a gitignored download an
+    # undeclared fixture, and every wire test stays green while it happens. The
+    # guard hangs an audit hook on the interpreter (tests/vanilla_data_guard.py),
+    # which `wire_client` installs for all wire tests; this checks the guard
+    # itself still bites, and needs no binary or fixtures.
+    add_test(NAME vanilla-data-guard
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_data_guard_test.py)
+    set_tests_properties(vanilla-data-guard PROPERTIES LABELS "static")
     # Phase 14A: start the real 777 server, join it with the native headless
     # client, require terrain + movement + a chat echo, and put a fake `java`
     # on PATH so a launcher invocation would leave a marker. The client itself
