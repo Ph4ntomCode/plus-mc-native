@@ -72,7 +72,12 @@ SLOT_MENU_HOTBAR_FIRST = 36
 
 # 20 game ticks per real tick, so a 30..40-tick fire delay lands in about 100 ms.
 TICK_SCALE = 20
-OBSERVE_SECONDS = 8.0
+# A bound, not a measurement: the spread is a block tick away (~100 ms here),
+# but a full `ctest -j 4` suite can starve the tick thread for the whole 8 s
+# window while `plugin-load` runs. The watch ends on the spread or on this
+# bound.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+OBSERVE_BOUND_SECONDS = 300.0 * SLOWDOWN
 
 
 # --- framing ----------------------------------------------------------------
@@ -386,13 +391,13 @@ def main():
         # so it is searched first.
         seen = list(updates)
         found = fire_tick_progress(updates, lit, hay, hay_state)
-        deadline = time.time() + OBSERVE_SECONDS
+        deadline = time.time() + OBSERVE_BOUND_SECONDS
         while time.time() < deadline and found is None:
             updates = block_updates(drain(bot, 0.35))
             seen += updates
             found = fire_tick_progress(updates, lit, hay, hay_state)
         assert found is not None, (
-            f"the fire never spread or burned anything in {OBSERVE_SECONDS}s: {seen}")
+            f"the fire never spread or burned anything in {OBSERVE_BOUND_SECONDS:g}s: {seen}")
         what, at, state = found
         step(f"  OK {what} at {at} (state {state})")
 

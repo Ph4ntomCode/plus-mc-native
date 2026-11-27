@@ -157,7 +157,6 @@ TICK_SCALE = 20
 # How long to watch the control platform spread, and then the rained-on one for
 # the same time.
 SPREAD_SECONDS = 8.0
-CAULDRON_SECONDS = 20.0
 # A bound, not a measurement. The spread itself takes well under a second of
 # wall clock in a release build, but a full `ctest -j4` suite can starve the
 # tick thread for tens of seconds (it hit the 8 s window with the platform still
@@ -881,10 +880,14 @@ def main():
                     if at in {(x, HAY_Y, z) for x, z in CAULDRONS}
                     and state == STATE_WATER_CAULDRON_L1]
 
-        watch_for(session, CAULDRON_SECONDS, lambda: bool(filled()))
+        # The fill is one-in-48 precipitation sample, a world-clock draw; a
+        # loaded suite can spend tens of seconds without the tick thread getting
+        # that far, so this ends on the fill or on the same load-sized bound as
+        # the spread watch above.
+        watch_for(session, WATCH_BOUND_SECONDS, lambda: bool(filled()))
         got = filled()
         assert got, ("the rain never filled a cauldron in "
-                     f"{CAULDRON_SECONDS}s: {sorted(session.last_state.items())[:4]}")
+                     f"{WATCH_BOUND_SECONDS:g}s: {sorted(session.last_state.items())[:4]}")
         step(f"  OK rain filled {len(got)} cauldron(s): {sorted(got)[:3]} -> water_cauldron[level=1]")
 
         # --- 8. a client that joins into the storm is told -------------------
