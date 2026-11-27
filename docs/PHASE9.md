@@ -274,10 +274,22 @@ to empty it again; a stone stack
 written into hotbar 0 places a block, is not consumed, and a break of that block
 is instant and spawns no item entity; a negative slot drops the submitted stack
 as an item entity carrying that item and count, which is the screen's
-throw-it-out action rather than a slot write, and walking onto that entity takes
-it back — `take_item` for its id and count, its removal, and an inventory resync
-whose hotbar 0 holds the placement's stone plus the two that were thrown — so
-the drop is proven usable and not merely spawned; `/gamemode survival` restores the
+throw-it-out action rather than a slot write. That drop spawns at the thrower, so
+reach is only observable with a second player, and the arm runs one: a second
+translated 774 connection joins, the thrower's inventory is filled so its own
+sweep cannot reclaim the stack, and the thrower sidesteps four blocks in the same
+socket write as the throw (the server drains buffered frames before it reads
+again, so no idle sweep can land between them). The peer, four blocks away, must
+take nothing; walking onto the drop it must receive `take_item` under its own
+entity id and the count, the removal, and an inventory resync in which the two
+sit in a slot of their own beside its full stone stack — while the thrower is
+told the same take under the peer's id and is sent no inventory at all. Reach and
+attribution are therefore both on the wire, and the drop is proven usable rather
+than merely spawned. The arm restores the floor block the break removed before
+throwing: the placement had been mid-air with the terrain 137 blocks below, so a
+drop there fell past every player and the reach check would have passed for the
+wrong reason. The thrower also stands in that hole when it throws, because the
+drop spawns at its height and only falls when the item tick runs; `/gamemode survival` restores the
 abilities and a creative slot write is then ignored, so the gate is the
 connection's mode and not the packet. That last check only counts the exact
 stack it sent — a damaged sword in a count the starter kit never holds — so a
@@ -708,12 +720,14 @@ ctest --test-dir build-phase9 -j4 --output-on-failure
 The latest full suite, on the Release `build-fresh` tree, is 222 tests:
 **219 passed, 3 skipped, 0 failed**, 1324.46 s of wall clock at `-j4`. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
-`mob-grid-ab`, `real-client-smoke`). The waits that starved under load — the
-canonical take in `translated-item-visibility-774`, `t1-config`'s batch after the
-creative move and `weather-wire`'s control spread — now end on load-sized
-bounds: 300 s each, with step 5 watching for as long as the control actually
-took. The same bound covers `weather-wire`'s cauldron fill and
-`fire-spread-wire`'s spread watch. The `-j4` run is green with `plugin-load` at
+`mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
+rather than elapsed time: the canonical take in
+`translated-item-visibility-774` and `t1-config`'s batch after the creative move
+read the server's own world-tick count from its `--metrics-file` export, so a
+busy box extends the wait instead of failing it and only a stall (that count not
+moving) ends it. `weather-wire`'s control spread, its cauldron fill and
+`fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
+watching for as long as the control actually took. The `-j4` run is green with `plugin-load` at
 243.96 s and `light-pool-leave` at 287.51 s: `t1-config` 184.04 s,
 `translated-item-visibility-774` 25.07 s, `weather-wire` 25.97 s,
 `fire-spread-wire` 7.02 s. History: a `-j4` attempt on `49b6f68` lost

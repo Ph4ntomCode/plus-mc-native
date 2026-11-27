@@ -12,14 +12,18 @@ translated item-entity stack, pickup, movement and chat/commands.
 
 Usage: t1_config_test.py /path/to/plusmc
 """
+import collections
 import json
 import os
 import pathlib
 import re
+import select
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import zlib
 
@@ -33,14 +37,17 @@ BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 774
 NAME = "T1Cap"
-# A bound, not a measurement: the batch after a creative move re-streams the
-# whole view distance, and the ack after it is written by the same session
-# thread. On a full `ctest -j 4` suite that thread can spend minutes behind
-# chunk bodies (`plugin-load` alone is ~250 s), so a fixed 60 s window measures
-# the machine. This bound outlasts that overlap and still fails if the batch
-# never finishes.
+# The batch after a creative move re-streams the whole view distance from the
+# session thread that also answers the placement after it. On a full parallel
+# suite that thread spends minutes behind chunk bodies (`plugin-load` alone is
+# ~250 s), so a window measured from the move times the machine rather than the
+# batch. The wait is therefore over progress: every packet restarts the clock,
+# and so does a fresh reading of the server's own tick count (`--metrics-file`),
+# which keeps moving while this session is not being scheduled. It fails only
+# when neither has moved for BATCH_STALL seconds — a stall, not a slow box.
 SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
-BATCH_TIMEOUT = 300.0 * SLOWDOWN
+BATCH_POLL = 5.0
+BATCH_STALL = 60.0 * SLOWDOWN
 LOGIN_SUCCESS = 0x02
 SET_COMPRESSION = 0x03
 CONFIG_BRAND = 0x01
@@ -295,6 +302,14 @@ def decode_add_entity(b: bytes):
     return entity_id, entity_type
 
 
+def decode_add_entity_position(b: bytes):
+    """The Add Entity tail this arm needs: x, y, z after the id, UUID and type."""
+    _, i = rd_varint(b)
+    i += 16
+    _, i = rd_varint(b, i)
+    return struct.unpack(">ddd", b[i:i + 24])
+
+
 def decode_block_position(raw: int):
     x = (raw >> 38) & 0x3FFFFFF
     z = (raw >> 12) & 0x3FFFFFF
@@ -323,6 +338,82 @@ def wait_listening(proc: subprocess.Popen, timeout: float = 15) -> int:
     raise AssertionError("plusmc did not report a listening port in time")
 
 
+def join_translated(name: str, port: int):
+    """Enter play as a second 1.21.11 client and return `(sock, threshold, eid)`.
+
+    The first client's join above asserts the shape of every configuration
+    packet; a peer that exists to stand somewhere only has to get into play, so
+    this answers the two packets the server waits on and ignores the rest. That
+    keeps a second connection from doubling assertions the first one already
+    makes, and keeps the slice's own checks the reason for its runtime.
+    """
+    sock = wire_client.transport(HOST, port, timeout=10)
+    sock.settimeout(10)
+    threshold = -1
+    handshake = (varint(0) + varint(PROTO) + varint(len(HOST)) + HOST.encode() +
+                 struct.pack(">H", port) + varint(2))
+    sock.sendall(frame(handshake, -1))
+    send(sock, -1, 0x00, varint(len(name)) + name.encode() + b"\x00" * 16)
+    logged_in = False
+    while not logged_in:
+        pid, body = read_packet(sock, threshold)
+        if pid == SET_COMPRESSION:
+            threshold, _ = rd_varint(body)
+        elif pid == LOGIN_SUCCESS:
+            logged_in = True
+    send(sock, threshold, 0x03)
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == CONFIG_KNOWN_PACKS:
+            count, i = rd_varint(body)
+            packs = []
+            for _ in range(count):
+                ns, i = rd_string(body, i)
+                pack, i = rd_string(body, i)
+                version, i = rd_string(body, i)
+                packs.append((ns, pack, version))
+            out = varint(len(packs))
+            for ns, pack, version in packs:
+                for field in (ns, pack, version):
+                    out += varint(len(field)) + field.encode()
+            send(sock, threshold, 0x07, out)
+        elif pid == CONFIG_FINISH:
+            send(sock, threshold, 0x03)
+            break
+    entity_id = None
+    while True:
+        pid, body = read_packet(sock, threshold)
+        if pid == PLAY_JOIN:
+            entity_id = struct.unpack(">i", body[:4])[0]
+        elif pid == PLAY_BATCH_FINISHED:
+            break
+    assert entity_id is not None, "the peer's join sent no Join Game"
+    return sock, threshold, entity_id
+
+
+def move_and_wait_batch(sock, threshold, position, stall):
+    """Move a peer, then wait out the chunk batch the move re-streams."""
+    send(sock, threshold, PLAY_MOVE_POS, struct.pack(">ddd", *position) + b"\x01")
+    previous_timeout = sock.gettimeout()
+    sock.settimeout(stall)
+    streamed = 0
+    try:
+        while True:
+            try:
+                pid, payload = read_packet(sock, threshold)
+            except (socket.timeout, TimeoutError):
+                raise AssertionError(
+                    f"the peer's batch went quiet after {streamed} packets") from None
+            if pid == PLAY_BATCH_FINISHED:
+                return
+            if pid == PLAY_DISCONNECT:
+                reason, _ = rd_nbt_component(payload)
+                raise AssertionError(f"the peer disconnected: {reason}")
+            streamed += 1
+    finally:
+        sock.settimeout(previous_timeout)
+
+
 def main() -> None:
     if BIN is None:
         print(f"Usage: {sys.argv[0]} /path/to/plusmc", file=sys.stderr)
@@ -330,15 +421,32 @@ def main() -> None:
     data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
     assert (data_root / "1.21.11" / "clientconfig" / "tags.bin").is_file(), \
         "the 1.21.11 client-config capture is missing"
+    root = tempfile.mkdtemp(prefix="plusmc-t1-config-")
+    metrics_path = os.path.join(root, "metrics.jsonl")
 
     proc = None
     sock = None
+    peer_sock = None
+    server_log = None
     try:
         proc, port = wire_client.start_server(
             [str(BIN), "--host", HOST, "--port", "0", "--protocol", "777",
              "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
-             "--data", str(data_root)],
+             "--data", str(data_root), "--metrics-file", metrics_path],
             wait_listening)
+
+        # The server logs to a pipe that nothing here reads: once 64 KB of it
+        # is unread, the next log write blocks whichever thread made it — a
+        # session that blocks there stops answering movement, and the client
+        # sees silence rather than a failed check. Drain it in the background,
+        # and keep the tail so a failure can print the server's own account.
+        server_log = collections.deque(maxlen=400)
+
+        def drain_server_log():
+            for line in proc.stdout:
+                server_log.append(line.decode("utf-8", "replace").rstrip())
+
+        threading.Thread(target=drain_server_log, daemon=True).start()
 
         sock = wire_client.transport(HOST, port, timeout=10)
         sock.settimeout(10)
@@ -937,17 +1045,39 @@ def main() -> None:
         # Moving back re-streams a whole view-distance batch. Wait for it to
         # finish: the acknowledgement of the placement below is written by the
         # same session thread, so asking for it while 289 chunk bodies are still
-        # queued makes an 8-second wait a measurement of the machine.
-        deadline = time.time() + BATCH_TIMEOUT
-        while time.time() < deadline:
+        # queued makes an 8-second wait a measurement of the machine. This waits
+        # on progress instead: a delivered packet is progress, and while the
+        # stream is quiet the server's world-tick count is (`--metrics-file`),
+        # which keeps moving while this session waits for a core. Only when
+        # neither has moved for BATCH_STALL does the batch count as stalled.
+        # `select` rather than a short socket timeout: a frame that timed out
+        # mid-body would lose the bytes `read_packet` had already taken.
+        streamed = 0
+        last_ticks = wire_client.server_ticks(metrics_path)
+        quiet_since = time.monotonic()
+        while True:
+            readable, _, _ = select.select([sock], [], [], BATCH_POLL)
+            if not readable:
+                ticks = wire_client.server_ticks(metrics_path)
+                if ticks is not None and (last_ticks is None or ticks > last_ticks):
+                    last_ticks = ticks
+                    quiet_since = time.monotonic()
+                    continue
+                if time.monotonic() - quiet_since >= BATCH_STALL:
+                    raise AssertionError(
+                        "the batch after the creative move stalled after "
+                        f"{streamed} packets: no packet for {BATCH_STALL:g} s and "
+                        f"the server's tick count did not advance (last "
+                        f"{last_ticks})")
+                continue
             pid, payload = read_packet(sock, threshold)
+            quiet_since = time.monotonic()
             if pid == PLAY_BATCH_FINISHED:
                 break
             if pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(payload)
                 raise AssertionError(f"T1 creative move disconnected: {reason}")
-        else:
-            raise AssertionError("the batch after the creative move never finished")
+            streamed += 1
         send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 0))
         creative_seq = 10
         send_use_item_on(sock, threshold, 40, 199, 7, 1, creative_seq)
@@ -1022,69 +1152,205 @@ def main() -> None:
         print("creative break: instant, no drop")
 
         # A negative slot is the screen's "throw this out": vanilla drops the
-        # stack into the world instead of storing it, so this client has to see
-        # an item entity carrying the count that was sent, and nothing may land
-        # in the inventory. Walking onto the drop then has to put it back in the
-        # hotbar: a drop that only spawns is not a usable creative throw.
-        send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
-             creative_slot_body(-1, stone["item"], 2))
-        # The throw is spawned at the player, so the sweep can take it on the
-        # next idle tick as well as on this move; both paths send the same
-        # take/remove/inventory trio, which is what the loop collects.
-        send(sock, threshold, PLAY_MOVE_POS,
-             struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
-        thrown_eid = None
-        thrown = None
-        pickup_amounts = {}
-        removed_ids = set()
-        picked_content = None
+        # stack into the world instead of storing it. That drop spawns at the
+        # thrower, so reach only becomes observable with a second player. This
+        # client stands on the drop with a full inventory — `add` has nowhere to
+        # put it, so its own sweep cannot take it — a peer enters play out of
+        # range and must not take it either, and only when the peer walks in
+        # does the stack move, to the peer, with this client told the peer's
+        # entity id and handed no inventory of its own.
+        peer_sock, peer_threshold, peer_entity = join_translated("T1Drop", port)
+        print(f"reach: peer entity {peer_entity} in play", flush=True)
+        move_and_wait_batch(peer_sock, peer_threshold, (40.5, 200.0, 11.5), BATCH_STALL)
+        print(f"reach: peer entity {peer_entity} entered play beyond the drop's reach")
+
+        # The thrower must never be able to take its own drop, and the drop
+        # spawns at its feet: a full inventory is what makes that true rather
+        # than a race with the sweep. All 36 inventory slots hold a full stack,
+        # so `add` has nowhere to put the two and the drop stays in the world
+        # until someone with room walks up to it.
+        for filled_slot in range(9, 45):
+            send(sock, threshold, SB_SET_CREATIVE_MODE_SLOT,
+                 creative_slot_body(filled_slot, stone["item"], 64))
+            filled = read_slot(filled_slot)
+            assert filled is not None and filled["count"] == 64, (filled_slot, filled)
+
+        # The break above emptied the only block in this column: it was placed
+        # in mid-air, and the terrain under it is at y 62 (the drop's own entity
+        # read `40.5, 62, 7.5`), so a throw here falls 137 blocks past any
+        # player. Put the floor back first, so the throw lands on a block top a
+        # player can stand on.
+        send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 0))
+        floor_seq = 12
+        send_use_item_on(sock, threshold, 40, 199, 7, 1, floor_seq)
+        floor_placed = False
+        floor_ack = False
         deadline = time.time() + 20
-        while ((thrown is None or not pickup_amounts or thrown_eid not in removed_ids or
-                picked_content is None) and time.time() < deadline):
+        while (not floor_placed or not floor_ack) and time.time() < deadline:
             pid, payload = read_packet(sock, threshold)
-            if pid == PLAY_ADD_ENTITY:
-                eid, entity_type = decode_add_entity(payload)
-                if entity_type == 71 and thrown_eid is None:
-                    thrown_eid = eid
-            elif pid == PLAY_SET_ENTITY_DATA and thrown_eid is not None:
-                eid, i = rd_varint(payload)
-                if i < len(payload) and payload[i] == 8:
-                    i += 1
-                    serializer, i = rd_varint(payload, i)
-                    if serializer == 7 and eid == thrown_eid:
-                        stack, i = decode_item_stack(payload, i)
-                        if stack is not None:
-                            assert i == len(payload) - 1 and payload[i] == 0xFF
-                            thrown = stack
-            elif pid == PLAY_TAKE_ITEM:
-                eid, i = rd_varint(payload)
-                player_eid, i = rd_varint(payload, i)
-                amount, i = rd_varint(payload, i)
-                assert player_eid > 0, (eid, player_eid)
-                pickup_amounts[eid] = amount
-            elif pid == PLAY_REMOVE_ENTITIES:
-                count, i = rd_varint(payload)
-                for _ in range(count):
-                    eid, i = rd_varint(payload, i)
-                    removed_ids.add(eid)
-            elif pid == PLAY_CONTAINER_SET_CONTENT:
-                picked_content = decode_container(payload)
+            if pid == PLAY_BLOCK_UPDATE:
+                raw = struct.unpack(">q", payload[:8])[0]
+                state, _ = rd_varint(payload, 8)
+                if decode_block_position(raw) == (40, 199, 7) and state != 0:
+                    floor_placed = True
+            elif pid == PLAY_BLOCK_ACK:
+                sequence, _ = rd_varint(payload)
+                if sequence == floor_seq:
+                    floor_ack = True
             elif pid == PLAY_DISCONNECT:
                 reason, _ = rd_nbt_component(payload)
-                raise AssertionError(f"T1 creative throw disconnected: {reason}")
-        assert thrown is not None, "the creative throw spawned no item entity"
+                raise AssertionError(f"T1 floor placement disconnected: {reason}")
+        assert floor_placed and floor_ack, (floor_placed, floor_ack)
+        print("reach: replaced the floor block under the throw")
+
+        # Stand in the hole the broken block left before throwing. The drop
+        # spawns at the thrower's height and only falls when the item tick runs,
+        # so thrown from 200 it can spend the peer's whole approach two blocks
+        # above any player standing on the ground — out of reach at every
+        # position a move will accept. From 199 the spawn, and wherever it later
+        # lands, is inside the peer's reach box either way.
+        send(sock, threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 40.5, 199.0, 7.5) + b"\x01")
+
+        # The throw and the sidestep leave in a single write. The server
+        # dispatches every buffered frame before it looks for more input, so no
+        # idle sweep can land between them.
+        sock.sendall(
+            frame(varint(SB_SET_CREATIVE_MODE_SLOT) +
+                  creative_slot_body(-1, stone["item"], 2), threshold) +
+            frame(varint(PLAY_MOVE_POS) +
+                  struct.pack(">ddd", 44.5, 199.0, 7.5) + b"\x01", threshold))
+
+        thrown_eid = None
+        thrown_at = None
+        thrown = None
+        early_takes = {}
+        early_removed = set()
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(0.4)
+        try:
+            deadline = time.time() + 8
+            while thrown is None and time.time() < deadline:
+                try:
+                    pid, payload = read_packet(sock, threshold)
+                except (socket.timeout, TimeoutError):
+                    continue
+                if pid == PLAY_ADD_ENTITY:
+                    eid, entity_type = decode_add_entity(payload)
+                    if entity_type == 71 and thrown_eid is None:
+                        thrown_eid = eid
+                        thrown_at = decode_add_entity_position(payload)
+                elif pid == PLAY_SET_ENTITY_DATA and thrown_eid is not None:
+                    eid, i = rd_varint(payload)
+                    if i < len(payload) and payload[i] == 8:
+                        i += 1
+                        serializer, i = rd_varint(payload, i)
+                        if serializer == 7 and eid == thrown_eid:
+                            stack, i = decode_item_stack(payload, i)
+                            if stack is not None:
+                                assert i == len(payload) - 1 and payload[i] == 0xFF
+                                thrown = stack
+                elif pid == PLAY_TAKE_ITEM:
+                    eid, i = rd_varint(payload)
+                    player_eid, i = rd_varint(payload, i)
+                    amount, i = rd_varint(payload, i)
+                    early_takes[eid] = (player_eid, amount)
+                elif pid == PLAY_REMOVE_ENTITIES:
+                    count, i = rd_varint(payload)
+                    for _ in range(count):
+                        eid, i = rd_varint(payload, i)
+                        early_removed.add(eid)
+        finally:
+            sock.settimeout(previous_timeout)
+        assert thrown_eid is not None and thrown is not None, (thrown_eid, thrown)
         assert thrown["item"] == stone["item"] and thrown["count"] == 2, thrown
+        assert not early_takes and thrown_eid not in early_removed, (
+            f"the thrower took its own drop: {early_takes} {sorted(early_removed)}")
         print(f"creative throw: item entity {thrown_eid}, item {thrown['item']} "
-              f"x{thrown['count']}")
-        assert pickup_amounts.get(thrown_eid) == 2, (thrown_eid, pickup_amounts)
-        assert thrown_eid in removed_ids, (thrown_eid, sorted(removed_ids))
-        assert picked_content is not None, "the throw's pickup sent no inventory"
-        hotbar = picked_content["slots"][36]
-        assert hotbar is not None and hotbar["item"] == stone["item"], hotbar
-        # The placement above left one stone in hotbar 0, so the throw's two
-        # come back as a single stack of three.
-        assert hotbar["count"] == 3, hotbar
-        print(f"creative throw pickup: hotbar stone {hotbar['count']}")
+              f"x{thrown['count']} spawned at {thrown_at}")
+
+        def collect(sock_, threshold_, timeout, seconds, until=None):
+            """Takes, removals and inventory content a client saw.
+
+            Reads for `seconds`, or until `until(takes, removed, content)` is
+            satisfied, and treats a quiet stream as "nothing more happened` —
+            which is the point when the assertion is that nothing arrived.
+            """
+            takes, removed, content = {}, set(), None
+            was = sock_.gettimeout()
+            sock_.settimeout(timeout)
+            try:
+                deadline = time.time() + seconds
+                while time.time() < deadline:
+                    if until is not None and until(takes, removed, content):
+                        break
+                    try:
+                        pid, payload = read_packet(sock_, threshold_)
+                    except (socket.timeout, TimeoutError):
+                        continue
+                    if pid == PLAY_TAKE_ITEM:
+                        eid, i = rd_varint(payload)
+                        player_eid, i = rd_varint(payload, i)
+                        amount, i = rd_varint(payload, i)
+                        takes[eid] = (player_eid, amount)
+                    elif pid == PLAY_REMOVE_ENTITIES:
+                        count, i = rd_varint(payload)
+                        for _ in range(count):
+                            eid, i = rd_varint(payload, i)
+                            removed.add(eid)
+                    elif pid == PLAY_CONTAINER_SET_CONTENT:
+                        content = decode_container(payload)
+            finally:
+                sock_.settimeout(was)
+            return takes, removed, content
+
+        # Neither side may take it: this client has no room for it, and the peer
+        # is outside the inflated reach box.
+        a_takes, a_removed, _ = collect(sock, threshold, 0.25, 1.5)
+        b_takes, b_removed, b_content = collect(peer_sock, peer_threshold, 0.25, 1.5)
+        assert not a_takes and thrown_eid not in a_removed, (a_takes, a_removed)
+        assert not b_takes and thrown_eid not in b_removed, (b_takes, b_removed)
+        assert b_content is None or not any(
+            stack is not None and stack["item"] == stone["item"] and stack["count"] == 2
+            for stack in b_content["slots"]), b_content
+        print(f"reach: peer {peer_entity} took nothing while out of range")
+
+        # Walking in is what moves it, and the take names the peer's entity.
+        # The drop landed on the replaced floor block, whose top is y 200, so
+        # the peer stands on that block: the pickup area runs from half a block
+        # below its feet to 2.3 above, which covers the item's box (y 200.0 to
+        # 200.25) and never the thrower four blocks away.
+        send(peer_sock, peer_threshold, PLAY_MOVE_POS,
+             struct.pack(">ddd", 40.5, 200.0, 7.5) + b"\x01")
+        b_takes, b_removed, b_content = collect(
+            peer_sock, peer_threshold, 10, 20,
+            lambda takes, removed, content: (thrown_eid in takes and
+                                             thrown_eid in removed and content is not None))
+        assert b_takes.get(thrown_eid) == (peer_entity, 2), (thrown_eid, b_takes)
+        assert thrown_eid in b_removed, (thrown_eid, sorted(b_removed))
+        assert b_content is not None, "the peer's pickup sent no inventory"
+        peer_slots = b_content["slots"]
+        # The peer's starter stone is a full stack, so the drop lands in a slot
+        # of its own rather than merging.
+        assert peer_slots[36] is not None and peer_slots[36]["count"] == 64, peer_slots[36]
+        assert any(stack is not None and stack["item"] == stone["item"] and stack["count"] == 2
+                   for stack in peer_slots), peer_slots
+        print(f"reach: peer {peer_entity} took the drop after walking in")
+
+        # This client is told the same drop left the world, credited to the
+        # peer, and is handed no inventory: the stack must not come back to it.
+        a_takes, a_removed, a_content = collect(
+            sock, threshold, 10, 8,
+            lambda takes, removed, content: thrown_eid in takes and thrown_eid in removed)
+        assert a_takes.get(thrown_eid) == (peer_entity, 2), (thrown_eid, a_takes)
+        assert thrown_eid in a_removed, (thrown_eid, sorted(a_removed))
+        assert all(player != entity_id for player, _ in a_takes.values()), a_takes
+        # No inventory for this client at all: a stone stack of two could only
+        # be there if the drop had landed in its own inventory.
+        assert a_content is None or not any(
+            stack is not None and stack["item"] == stone["item"] and stack["count"] == 2
+            for stack in a_content["slots"]), a_content
+        print("reach: the drop never came back to the thrower")
 
         # ...and the gate is real: back in survival, the same packet must be
         # ignored rather than let a survival client conjure a stack. The stack
@@ -1128,6 +1394,8 @@ def main() -> None:
         assert leaked is None, f"a survival translated client wrote a creative slot: {leaked}"
         print("gamemode gate: a survival creative-slot write is refused")
 
+        peer_sock.close()
+        peer_sock = None
         sock.close()
         sock = None
 
@@ -1146,8 +1414,14 @@ def main() -> None:
         print("PASS")
         return 0
     except BaseException:
-        if sock is not None:
-            sock.close()
+        if server_log:
+            print(f"--- server log, last {min(len(server_log), 40)} lines ---",
+                  file=sys.stderr)
+            for line in list(server_log)[-40:]:
+                print(line, file=sys.stderr)
+        for client in (sock, peer_sock):
+            if client is not None:
+                client.close()
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
