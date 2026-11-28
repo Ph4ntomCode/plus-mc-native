@@ -723,21 +723,28 @@ cmake --build build-phase9 -j8
 ctest --test-dir build-phase9 -j4 --output-on-failure
 ```
 
-The latest full suite is 223 tests, on `build-buffy` rebuilt from the same
-source: **217 passed, 3 skipped, 3 failed**, 1081.96 s of wall clock at `-j32`.
-The three failures were starvation rather than checks — `protocol-robustness`
-lost its SIGTERM grace (57.22 s), `metrics-file` its sampling window (9.21 s) and
-`advancement-wire` its join flush (95.58 s) while the box carried a load average
-near 70 from a concurrent suite; each passes alone (101.92 s, 3.76 s and 93.25 s
-at `-j1`). An earlier `-j32` run on the Release `build-fresh` tree was green —
-**220 passed, 3 skipped, 0 failed**, 1485.43 s. The three
+The latest full suite is 223 tests, on `build-buffy` (the server binary from the
+Nov 27 rebuild; no source change since): **219 passed, 3 skipped, 1 failed**,
+1554.92 s of wall clock at `-j32` against a load average near 90 from other
+work on the box. The failure was starvation rather than a check —
+`breeding-scene-soak` could not get one fed pair of nine to breed in trial 8
+(213.63 s), and passes alone (131.73 s) — and `wither-fight`, whose waits are now
+bounded, passed at 30.15 s. An earlier `-j32` run of this tree lost
+`protocol-robustness` its SIGTERM grace (57.22 s), `metrics-file` its sampling
+window (9.21 s) and `advancement-wire` its join flush (95.58 s) with a load
+average near 70; each passes alone (101.92 s, 3.76 s and 93.25 s at `-j1`). An
+earlier `-j32` run on the Release `build-fresh` tree was green — **220 passed,
+3 skipped, 0 failed**, 1485.43 s. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
 `mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
 rather than elapsed time: the canonical take in
-`translated-item-visibility-774` and `t1-config`'s batch after the creative move
+`translated-item-visibility-774`, `t1-config`'s batch after the creative move and
+`wither-fight`'s shield, bar and volley waits
 read the server's own world-tick count from its `--metrics-file` export, so a
 busy box extends the wait instead of failing it and only a stall (that count not
-moving) ends it. `weather-wire`'s control spread, its cauldron fill and
+moving) ends it; `wither-fight` does not count keep-alives as progress, so its
+60 s keep-alive cannot mask a dead world loop. `weather-wire`'s control spread,
+its cauldron fill and
 `fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
 watching for as long as the control actually took. The `-j4` run is green with `plugin-load` at
 243.96 s and `light-pool-leave` at 287.51 s: `t1-config` 184.04 s,

@@ -30,6 +30,7 @@ Run: wither_fight_test.py /path/to/plusmc
 import os
 import struct
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +55,23 @@ SB_SET_CARRIED_ITEM = 0x36
 ET_WITHER = 149
 ET_WITHER_SKULL = 151
 
+# The shield's 220 ticks and the volley's 40 are counted by `tick_mobs` on the
+# server's loop, not by this process's packets, so a deadline in seconds here
+# only measures the machine: a loaded `ctest -j32` suite once starved that loop
+# long enough that this wait hung for 23 minutes instead of failing. The wait
+# therefore runs on progress, as `t1-config`'s batch after the creative move and
+# the translated take do: a delivered packet (a keep-alive is not one — its 60 s
+# cadence would otherwise restart the clock even with the world loop dead) or a
+# fresh reading of the server's tick count (`--metrics-file`) restarts the
+# clock, and STALL seconds with neither is a real stall. STALL_TICKS caps the
+# wait in that same count — 180 s of healthy world time, sixteen times the
+# shield — so a server that keeps ticking but never fires the event fails with a
+# reading rather than at ctest's own timeout.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+POLL = 0.2
+STALL = 60.0 * SLOWDOWN
+STALL_TICKS = 3600
+
 
 def step(msg):
     print(msg, flush=True)
@@ -64,17 +82,36 @@ def command(bot, text):
     bot.send(SB_CHAT_COMMAND, varint(len(text) - 1) + text[1:].encode())
 
 
-def poll(bot, predicate, timeout=None):
+def poll(bot, metrics_path, predicate):
+    """Drain until `predicate(packets)` is truthy, or the server stalls.
+
+    `packets` is everything drained so far, so a later packet can complete a
+    match that began in an earlier drain. Returns `(matched, packets)`; a False
+    is either no progress for `STALL` seconds or `STALL_TICKS` world ticks, and
+    the caller's message says which step ran out.
+    """
     packets = []
-    deadline = None if timeout is None else time.time() + timeout
+    baseline = last_ticks = wire_client.server_ticks(metrics_path)
+    progress = time.monotonic()
     while True:
-        packets += drain(bot, 0.1)
-        if predicate(packets):
-            return True, packets
-        # The wither's shield is counted in game ticks. A loaded full-suite run
-        # can take arbitrarily long to deliver those ticks, so the event is the
-        # wait condition unless a caller explicitly asks for a bound.
-        if deadline is not None and time.time() >= deadline:
+        batch = drain(bot, POLL)
+        if batch:
+            packets += batch
+            if any(pid != wire_client.CB_KEEP_ALIVE for pid, _ in batch):
+                progress = time.monotonic()
+            if predicate(packets):
+                return True, packets
+        ticks = wire_client.server_ticks(metrics_path)
+        if ticks is not None:
+            if baseline is None:
+                baseline = last_ticks = ticks  # the first record is the baseline
+                progress = time.monotonic()
+            elif ticks > last_ticks:
+                last_ticks = ticks
+                progress = time.monotonic()
+            if last_ticks - baseline >= STALL_TICKS:
+                return False, packets
+        if time.monotonic() - progress >= STALL:
             return False, packets
 
 
@@ -132,6 +169,8 @@ def main():
         return 1
     binary = os.path.realpath(sys.argv[1]) if len(sys.argv) > 1 else ""
     data_root = os.path.join(os.path.dirname(__file__), "..", "data", "vanilla")
+    root = tempfile.mkdtemp(prefix="plusmc-wither-fight-")
+    metrics_path = os.path.join(root, "metrics.jsonl")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
@@ -143,7 +182,8 @@ def main():
         proc, port = wire_client.start_server(
             [binary, "--host", HOST, "--port", "0", "--motd", "wither fight",
              "--offline-mode", "--gamemode", "0", "--data", data_root,
-             "--worldgen", "42"], wait_listening, env=env)
+             "--worldgen", "42", "--metrics-file", metrics_path],
+            wait_listening, env=env)
         step(f"server listening on {port}")
 
         bot = Bot("WitherBot", port)
@@ -153,7 +193,8 @@ def main():
         # A generated world's join burst (chunks ahead of the spawn) is longer
         # than the void world's, so wait for the attributes rather than assuming
         # 1.2 s is enough.
-        ok, packets = poll(bot, lambda p: any(pid == CB_UPDATE_ATTRIBUTES for pid, _ in p))
+        ok, packets = poll(
+            bot, metrics_path, lambda p: any(pid == CB_UPDATE_ATTRIBUTES for pid, _ in p))
         assert ok, "the join must send update_attributes"
         eid = next(rd_varint(body, 0)[0] for pid, body in packets
                    if pid == CB_UPDATE_ATTRIBUTES)
@@ -161,7 +202,7 @@ def main():
 
         # --- 1. the shield starts the bar near empty ------------------------
         command(bot, "/summon minecraft:wither 1")
-        ok, packets = poll(bot, lambda p: any(
+        ok, packets = poll(bot, metrics_path, lambda p: any(
             e["op"] == 0 and e["title"] == "Wither" for e in boss_events(p)))
         assert ok, f"/summon wither must add its bar: {boss_events(packets)}"
         wither = next(e for e in boss_events(packets)
@@ -195,8 +236,9 @@ def main():
         # is cleared again before the skull volley so that damage is real.
         command(bot, f"/effect give {bot.name} minecraft:resistance 999 4")
         ok, packets = poll(
-            bot, lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
-                               e["progress"] > 0.999 for e in boss_events(p)))
+            bot, metrics_path,
+            lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
+                          e["progress"] > 0.999 for e in boss_events(p)))
         assert ok, ("the spawn shield must fill the bar within 220 ticks: "
                     f"{[e for e in boss_events(packets) if e['uuid'] == wither['uuid']][-3:]}")
         blasts = [b for pid, b in packets if pid == CB_EXPLODE]
@@ -215,7 +257,7 @@ def main():
         command(bot, f"/tp {bot.name} {spawned[1] + 3:.1f} {spawned[2] + 1:.1f} {spawned[3]:.1f}")
         command(bot, f"/effect clear {bot.name} minecraft:resistance")
         ok, packets = poll(
-            bot,
+            bot, metrics_path,
             lambda p: spawn_of(p, ET_WITHER_SKULL) is not None and
             any(e == eid for e, _t in damage_events(p)))
         assert spawn_of(packets, ET_WITHER_SKULL) is not None, \
