@@ -764,11 +764,15 @@ bounds. The phase that does grow is the join burst `settle` reads: on the same
 box while it carried other suites' servers, one cycle spent 16.14 s there
 (50.3 s over ten cycles, with `SETTLE_SECONDS` raised so nothing truncated), and
 ten such cycles plus startup is the only path to the 254.9 s figure — the reply
-still peaked at 1.81 s and the leave line at 0.05 s. So `SETTLE_SECONDS`' 20 s
-default sits only about 1.25x above the worst cycle measured, while
-`REPLY_SECONDS`, `LEAVE_SECONDS` and `TERM_SECONDS` keep wide margins. All five
-scale through `PLUSMC_TEST_SLOWDOWN` for a box worse than that, and a truncated
-settle is the bound that would bind first.
+still peaked at 1.81 s and the leave line at 0.05 s. That wait no longer runs on a
+clock: it ends on Chunk Batch Finished (0x0B), the burst's last packet, the way
+`t1-config`'s move-wait guards its re-streamed batch, and only silence for
+`STALL_SECONDS` (20 s, `PLUSMC_TEST_SLOWDOWN`-scaled) fails. A slower box now
+extends the wait instead of truncating it, and when `LiveBot.join` has already
+consumed the packet the wait returns at once — 0.01 s over ten cycles in the
+loaded re-run, whole test 11–15 s against 30 s with the old quiet-window read.
+`START_SECONDS`, `REPLY_SECONDS`, `LEAVE_SECONDS` and `TERM_SECONDS` stay
+load-sized through the same variable.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 

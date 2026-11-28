@@ -28,23 +28,27 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from protocol_robustness_test import settle, say, system_chats, CHAT_COMMAND  # noqa: E402
+from protocol_robustness_test import say, system_chats, CHAT_COMMAND  # noqa: E402
 from wasm_server_test import LiveBot  # noqa: E402
 
-# Every wait below ends on the event it is waiting for: the listening line, the
-# join burst going quiet, the command reply, the leave line. On an idle box a
-# four-server run measured the worst of them at 3.64 s (join+settle), 0.55 s
-# (reply) and 0.04 s (leave). The bounds exist for the starved case — a
-# sanitizer build, or a box already carrying another suite — where that burst
-# can outlast a fixed window and the cycle fails on a reply that was merely
-# late. They scale through PLUSMC_TEST_SLOWDOWN like the other load-sensitive
-# windows in this suite.
+# The waits below end on the event each one is waiting for: the listening line,
+# the spawn chunk batch finishing, the command reply, the leave line. The first
+# of those used to be "read until the stream goes quiet", capped at 20 s, which
+# measures the box rather than the server: a run carrying other suites read one
+# join burst for 16.14 s and would have truncated it at the cap, leaving the
+# reply queued behind chunks this cycle had already given up on. It now ends on
+# Chunk Batch Finished (0x0B, the last packet of the burst) exactly as
+# `t1-config`'s move-wait does, and only a burst that stops moving for
+# `STALL_SECONDS` fails. The remaining bounds are progress-free windows (a
+# reply, a log line, a SIGTERM) and simply scale through
+# PLUSMC_TEST_SLOWDOWN.
 SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
 START_SECONDS = 60.0 * SLOWDOWN
-SETTLE_SECONDS = 20.0 * SLOWDOWN
+STALL_SECONDS = 20.0 * SLOWDOWN
 REPLY_SECONDS = 8.0 * SLOWDOWN
 LEAVE_SECONDS = 15.0 * SLOWDOWN
 TERM_SECONDS = 15.0 * SLOWDOWN
+CHUNK_BATCH_FINISHED = 0x0B
 
 
 def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Path]:
@@ -66,6 +70,27 @@ def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Pat
                                  f"{log.read_text(errors='replace')[-3000:]}")
         time.sleep(0.05)
     raise AssertionError("plusmc did not report a listening port in time")
+
+
+def await_spawn_batch(bot: LiveBot, stall: float) -> None:
+    """Read the join burst until its chunk batch finishes.
+
+    `LiveBot.join` already stops at Chunk Batch Finished when the whole burst
+    fits its 400-packet window, so on most boxes there is nothing left to read
+    here. A starved server can still hand the burst over in pieces; the rest is
+    read until the same packet. Ending on the packet rather than on a clock is
+    what keeps a slow box from truncating the burst and leaving the command
+    reply queued behind chunks: only silence for `stall` seconds is a failure.
+    """
+    if any(pid == CHUNK_BATCH_FINISHED for pid, _ in bot.seen):
+        return
+    while True:
+        batch = bot.reader.collect(deadline=time.time() + stall, quiet=stall,
+                                   wait_first=True)
+        if not batch:
+            raise AssertionError("the join burst stalled before its chunk batch finished")
+        if any(pid == CHUNK_BATCH_FINISHED for pid, _ in batch):
+            return
 
 
 def rss_kb(proc: subprocess.Popen) -> int:
@@ -93,7 +118,7 @@ def main() -> int:
                                      log.read_text(errors="replace")).group(1))
                 bot = LiveBot("Buffy", port)
                 bot.join()
-                settle(bot, limit=SETTLE_SECONDS)
+                await_spawn_batch(bot, STALL_SECONDS)
                 try:
                     say(bot, CHAT_COMMAND, "time query daytime")
                     deadline = time.time() + REPLY_SECONDS
