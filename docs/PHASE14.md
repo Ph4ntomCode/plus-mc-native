@@ -1102,6 +1102,14 @@ $ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 222 t
    Total Test time (real) = 1324.46 sec                      ctest rc=0
 ```
 
+The waits that had each cost a loaded run now end on the server's own
+world-tick count rather than on elapsed time: `t1-config`'s batch after the
+creative move, the batch a peer's move re-streams, and the canonical take in
+`translated-item-visibility-774` all read the count (shared `TickClock` in
+`tests/wire_client.py`) from the server's `--metrics-file` export and fail only
+when it stops moving, so a slow suite extends the wait instead of failing it.
+The `weather-wire` and `fire-spread-wire` watches keep the 300 s bound.
+
 `entity-stream` is green in that run (9.68 s). Its earlier red was a stale
 binary: the end-of-run summary overwrote the smoke's `entity_held` with the
 post-kill count, and the entity slice's `if (!options.world_entities)` guard in

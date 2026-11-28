@@ -37,8 +37,9 @@ BIN = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 HOST = "127.0.0.1"
 PROTO = 774
 NAME = "T1Cap"
-# The batch after a creative move re-streams the whole view distance from the
-# session thread that also answers the placement after it. On a full parallel
+# A move re-streams the whole view distance — this client's creative move and
+# the peer's move both do — from the session thread that also answers what the
+# client sends after it. On a full parallel
 # suite that thread spends minutes behind chunk bodies (`plugin-load` alone is
 # ~250 s), so a window measured from the move times the machine rather than the
 # batch. The wait is therefore over progress: every packet restarts the clock,
@@ -383,27 +384,49 @@ def join_translated(name: str, port: int):
     return sock, threshold, entity_id
 
 
-def move_and_wait_batch(sock, threshold, position, stall):
+def wait_for_batch(sock, threshold, metrics_path, stall, label, poll=BATCH_POLL):
+    """Read packets until a chunk batch finishes, failing on a stall not a clock.
+
+    The batch is written by the session thread that also answers whatever this
+    test sends next, and on a full parallel suite that thread spends minutes
+    behind chunk bodies (`plugin-load` alone is ~250 s). So the wait ends on
+    progress: every packet restarts the stall clock, and so does a fresh reading
+    of the server's own tick count (`--metrics-file`), which keeps moving while
+    this session is not being scheduled. Only when neither has moved for `stall`
+    seconds does the batch count as stalled. `select` rather than a short socket
+    timeout: a frame that timed out mid-body would lose the bytes `read_packet`
+    had already taken.
+    """
+    clock = wire_client.TickClock(metrics_path, stall)
+    streamed = 0
+    while True:
+        readable, _, _ = select.select([sock], [], [], poll)
+        if not readable:
+            clock.sample()
+            if clock.stalled():
+                raise AssertionError(
+                    f"{label} stalled after {streamed} packets: no packet for "
+                    f"{clock.quiet:.0f} s and the server's tick count did not "
+                    f"advance (last {clock.latest})")
+            continue
+        try:
+            pid, payload = read_packet(sock, threshold)
+        except (socket.timeout, TimeoutError):
+            raise AssertionError(
+                f"{label} stalled after {streamed} packets") from None
+        clock.saw_progress()
+        if pid == PLAY_BATCH_FINISHED:
+            return
+        if pid == PLAY_DISCONNECT:
+            reason, _ = rd_nbt_component(payload)
+            raise AssertionError(f"{label} disconnected: {reason}")
+        streamed += 1
+
+
+def move_and_wait_batch(sock, threshold, position, metrics_path, stall):
     """Move a peer, then wait out the chunk batch the move re-streams."""
     send(sock, threshold, PLAY_MOVE_POS, struct.pack(">ddd", *position) + b"\x01")
-    previous_timeout = sock.gettimeout()
-    sock.settimeout(stall)
-    streamed = 0
-    try:
-        while True:
-            try:
-                pid, payload = read_packet(sock, threshold)
-            except (socket.timeout, TimeoutError):
-                raise AssertionError(
-                    f"the peer's batch went quiet after {streamed} packets") from None
-            if pid == PLAY_BATCH_FINISHED:
-                return
-            if pid == PLAY_DISCONNECT:
-                reason, _ = rd_nbt_component(payload)
-                raise AssertionError(f"the peer disconnected: {reason}")
-            streamed += 1
-    finally:
-        sock.settimeout(previous_timeout)
+    wait_for_batch(sock, threshold, metrics_path, stall, "the peer's batch")
 
 
 def main() -> None:
@@ -1037,39 +1060,9 @@ def main() -> None:
         # Moving back re-streams a whole view-distance batch. Wait for it to
         # finish: the acknowledgement of the placement below is written by the
         # same session thread, so asking for it while 289 chunk bodies are still
-        # queued makes an 8-second wait a measurement of the machine. This waits
-        # on progress instead: a delivered packet is progress, and while the
-        # stream is quiet the server's world-tick count is (`--metrics-file`),
-        # which keeps moving while this session waits for a core. Only when
-        # neither has moved for BATCH_STALL does the batch count as stalled.
-        # `select` rather than a short socket timeout: a frame that timed out
-        # mid-body would lose the bytes `read_packet` had already taken.
-        streamed = 0
-        last_ticks = wire_client.server_ticks(metrics_path)
-        quiet_since = time.monotonic()
-        while True:
-            readable, _, _ = select.select([sock], [], [], BATCH_POLL)
-            if not readable:
-                ticks = wire_client.server_ticks(metrics_path)
-                if ticks is not None and (last_ticks is None or ticks > last_ticks):
-                    last_ticks = ticks
-                    quiet_since = time.monotonic()
-                    continue
-                if time.monotonic() - quiet_since >= BATCH_STALL:
-                    raise AssertionError(
-                        "the batch after the creative move stalled after "
-                        f"{streamed} packets: no packet for {BATCH_STALL:g} s and "
-                        f"the server's tick count did not advance (last "
-                        f"{last_ticks})")
-                continue
-            pid, payload = read_packet(sock, threshold)
-            quiet_since = time.monotonic()
-            if pid == PLAY_BATCH_FINISHED:
-                break
-            if pid == PLAY_DISCONNECT:
-                reason, _ = rd_nbt_component(payload)
-                raise AssertionError(f"T1 creative move disconnected: {reason}")
-            streamed += 1
+        # queued makes an 8-second wait a measurement of the machine.
+        wait_for_batch(sock, threshold, metrics_path, BATCH_STALL,
+                       "the batch after the creative move")
         send(sock, threshold, SB_SET_CARRIED, struct.pack(">h", 0))
         creative_seq = 10
         send_use_item_on(sock, threshold, 40, 199, 7, 1, creative_seq)
@@ -1152,7 +1145,8 @@ def main() -> None:
         # — with the thrower told the peer's entity id and handed no inventory
         # of its own.
         peer_sock, peer_threshold, peer_entity = join_translated("T1Drop", port)
-        move_and_wait_batch(peer_sock, peer_threshold, (40.5, 200.0, 11.5), BATCH_STALL)
+        move_and_wait_batch(peer_sock, peer_threshold, (40.5, 200.0, 11.5),
+                            metrics_path, BATCH_STALL)
         print(f"reach: peer entity {peer_entity} entered play beyond the drop's reach")
 
         # The break above emptied the only block in this column: it was placed

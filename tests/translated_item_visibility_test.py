@@ -50,6 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import plugin_test as greeter  # noqa: E402
 import translated_plugin_block_test as block  # noqa: E402
+import wire_client  # noqa: E402
 
 HOST = "127.0.0.1"
 SUPPORTED = (774, 776)
@@ -87,21 +88,19 @@ STAND = (0.5, 200.0, 0.5)
 SUPPORT = (2, 200, 0)   # the cell A fills with dirt and then destroys
 TRANSLATED_TARGET = (1, 201, 2)  # the cell A fills with dirt for B to break; kept
 # clear of SUPPORT so the two drops cannot share a pickup box.
-# A deadline, not a measurement: the step alone finishes in ~1.2 s (2.5 s of
-# ticks plus a drain), and 35 s for the whole test when it runs alone. A loaded
-# `ctest -j 1` run spends far longer than that in wall-clock time on the same
-# server ticks (it hit this step at 59 s once), so the deadline is generous while
-# every assertion stays strict.
-#
-# The canonical take is the one step that needs more than that: its pickup is a
-# delay of ten server ticks, and on a full `ctest -j 4` suite `plugin-load` (253 s)
-# can starve the tick thread for the whole of a 90 s deadline — the `-j4` run hit
-# it with the drop still present after 248 pokes. The take therefore gets its own
-# deadline, long enough to outlast that overlap, and still ends in a failure if
-# the take never arrives.
+# The canonical take is the one step that cannot be bounded by this test's own
+# clocks. Its pickup delay is ten *world* ticks (`ItemEntity.pickupDelay`),
+# decremented by `tick_world` on the server's loop, while the test counts
+# packets; a loaded `ctest -j 4` suite can leave that loop starved for tens of
+# seconds and once spent a 90 s deadline on 248 pokes with the drop still there.
+# The wait therefore runs on the server's own clock: `--metrics-file` exports the
+# tick count once a second, and the take ends it. TAKE_STALL fails a server whose
+# count stops moving (a real stall); TAKE_TICKS is the ceiling in that same
+# count — 60 s of healthy world time, 120x the ten-tick delay — so a regression
+# still fails with a reading rather than waiting for ctest's own timeout.
 SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
-STEP_TIMEOUT = 90.0 * SLOWDOWN
-TAKE_TIMEOUT = 300.0 * SLOWDOWN
+TAKE_TICKS = 1200
+TAKE_STALL = 60.0 * SLOWDOWN
 
 
 def read_varint(buf, pos=0):
@@ -200,6 +199,7 @@ def main():
     root = tempfile.mkdtemp(prefix=f"plusmc-translated-item-{protocol}-")
     world = os.path.join(root, "world")
     log_path = os.path.join(root, "server.log")
+    metrics_path = os.path.join(root, "metrics.jsonl")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "2000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "60000"
@@ -212,7 +212,9 @@ def main():
     peer = None
     try:
         proc, port = greeter.start(
-            binary, data_root, ["--world", world, "--view-distance", "2"], log_path, env)
+            binary, data_root,
+            ["--world", world, "--view-distance", "2", "--metrics-file", metrics_path],
+            log_path, env)
 
         canonical = greeter.Bot(f"Item{protocol}", port)
         canonical.join()
@@ -336,21 +338,24 @@ def main():
         # C2. The canonical player takes B's drop; the translated peer sees it gone.
         # The take is resolved on the canonical client's own packet clock, and the
         # teleport that brings it into reach is one of those packets: the take can
-        # arrive in the same window as the reply. So this loop is the only reader
+        # arrive in the same window as the reply. So this wait is the only reader
         # from here on — a `wait_for_chat` for the reply drained that window first
         # and threw the take away with it, which made the outcome depend on whether
-        # the reply or the pickup won the race. The reply is read inside the loop
-        # instead and only used to say what the server thought the position was
-        # on failure.
+        # the reply or the pickup won the race. The reply is read here instead and
+        # only used to say what the server thought the position was on failure.
         canonical_take = None
         teleported_to = None
-        # A deadline, not a packet count: 32 pokes was eight wall-clock seconds,
-        # which a loaded suite can spend without the tick thread running enough
-        # pickups (the full run failed here once at 26 s for the whole step).
-        deadline = time.time() + TAKE_TIMEOUT
-        started = time.time()
+        # Neither a wall-clock deadline nor a packet count: 32 pokes was eight
+        # wall-clock seconds, which a loaded suite can spend without the world
+        # tick running enough pickups. The pickup delay runs on the world clock,
+        # so the wait is over that clock (the metrics export's tick count), and
+        # the pokes below are only what drains the queue once the delay expires.
+        # A stall — the count not moving — is the failure; more world ticks just
+        # mean the machine is busier.
+        started = time.monotonic()
+        clock = wire_client.TickClock(metrics_path, TAKE_STALL)
         attempt = 0
-        while time.time() < deadline:
+        while canonical_take is None:
             attempt += 1
             # A vanilla client ticks by sending a packet every game tick, and the
             # canonical pickup's delay counts down on those ticks: a bot that
@@ -375,12 +380,21 @@ def main():
                     canonical_take = body
             if canonical_take is not None:
                 break
-        assert canonical_take is not None, (
-            f"the canonical player never took the translated drop after "
-            f"{attempt} ticks over {time.time() - started:.1f} s "
-            f"(the server said {teleported_to!r}): "
-            f"{[(pid, body[:20].hex()) for pid, body in packets]}, entity "
-            f"{canonical_drop}")
+            clock.sample()
+            if clock.elapsed >= TAKE_TICKS:
+                raise AssertionError(
+                    f"the canonical player never took the translated drop in "
+                    f"{clock.elapsed} world ticks ({attempt} pokes over "
+                    f"{time.monotonic() - started:.1f} s; the server said "
+                    f"{teleported_to!r}): "
+                    f"{[(pid, body[:20].hex()) for pid, body in packets]}, "
+                    f"entity {canonical_drop}")
+            if clock.stalled():
+                raise AssertionError(
+                    f"the server's world clock stopped for {TAKE_STALL:g} s while "
+                    f"the canonical player waited to take the translated drop "
+                    f"({attempt} pokes, last tick count {clock.latest}), "
+                    f"entity {canonical_drop}")
         _eid, pos = read_varint(canonical_take)
         _player, pos = read_varint(canonical_take, pos)
         amount, _ = read_varint(canonical_take, pos)

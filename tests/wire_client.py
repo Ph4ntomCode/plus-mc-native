@@ -292,6 +292,93 @@ def barrier(bot, ticks=1, timeout=15.0):
             return out
 
 
+def server_ticks(metrics_path):
+    """The server's world-tick count, from the last record of its metrics export.
+
+    A wire test's own clocks are packets and wall time, but not everything it
+    waits for runs on those: `ItemEntity`'s pickup delay, a furnace's cook and a
+    mob's age are counted down by `tick_world` on the server's loop. Bounding
+    such a wait with seconds measures the machine — a full `ctest -j 4` suite can
+    leave that loop starved for tens of seconds while another test builds — so
+    the wait is bounded by the clock the countdown actually runs on. A stall is
+    then "this number stopped moving", which is a real failure, and a slow box
+    only makes the wait longer.
+
+    `--metrics-file` appends one JSON record a second (`ticks` is cumulative
+    since start). Returns None until the first record exists, which a caller
+    must read as "no reading yet", not as zero progress.
+    """
+    try:
+        with open(metrics_path, "r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            return int(json.loads(line)["ticks"])
+        except (ValueError, KeyError, TypeError):
+            continue  # a line still being appended; the one before it is whole
+    return None
+
+
+class TickClock:
+    """The world-tick count from a server's metrics export, watched over time.
+
+    Waits for anything the world tick drives — a pickup delay, a batch queued
+    behind one — cannot be bounded in wall time on a loaded suite, so they are
+    bounded in progress instead. `sample` reads `server_ticks` and remembers
+    when it last moved; `saw_progress` records a different kind of progress (a
+    packet the server delivered) on the same clock. `stalled` is then the real
+    failure — nothing has moved for `stall` seconds — and a slow machine only
+    makes the wait longer. `elapsed` counts the world ticks since the first
+    reading, for a ceiling in the clock the countdown runs on.
+
+    The first reading is the baseline (`elapsed` is 0 until one exists): the
+    export has no record for the first second of a server's life, and a missing
+    reading is "no reading yet", not zero progress.
+    """
+
+    def __init__(self, metrics_path, stall):
+        self.metrics_path = metrics_path
+        self.stall = stall
+        self.base = None
+        self.latest = None
+        self.last_progress = time.monotonic()
+
+    def sample(self):
+        """Read the count, counting a fresh reading as progress."""
+        ticks = server_ticks(self.metrics_path)
+        if ticks is None:
+            return self.latest
+        if self.latest is None:
+            self.base = self.latest = ticks
+            self.last_progress = time.monotonic()
+        elif ticks > self.latest:
+            self.latest = ticks
+            self.last_progress = time.monotonic()
+        return self.latest
+
+    def saw_progress(self):
+        """Record progress the tick count cannot see (a packet arrived)."""
+        self.last_progress = time.monotonic()
+
+    @property
+    def elapsed(self):
+        """World ticks since the first reading, 0 before there is one."""
+        return 0 if self.base is None else self.latest - self.base
+
+    @property
+    def quiet(self):
+        """Seconds since the last progress of either kind."""
+        return time.monotonic() - self.last_progress
+
+    def stalled(self):
+        return self.quiet >= self.stall
+
+
 class Reader:
     """Reads framed packets off `sock` on a daemon thread, into a queue.
 
