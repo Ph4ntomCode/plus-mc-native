@@ -746,10 +746,14 @@ moving) ends it; `wither-fight` does not count keep-alives as progress, so its
 60 s keep-alive cannot mask a dead world loop. `weather-wire`'s control spread,
 its cauldron fill and
 `fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
-watching for as long as the control actually took. The `-j4` run is green with `plugin-load` at
-243.96 s and `light-pool-leave` at 287.51 s: `t1-config` 184.04 s,
-`translated-item-visibility-774` 25.07 s, `weather-wire` 25.97 s,
-`fire-spread-wire` 7.02 s. History: a `-j4` attempt on `49b6f68` lost
+watching for as long as the control actually took. The `-j4` run is green at 223 tests (220 passed, 3
+skipped, 1485.63 s) with `t1-config` at 327.66 s, `light-pool-leave` 288.79 s,
+`plugin-load` 252.54 s, `soak-cycles` 38.40 s, `weather-wire` 27.96 s,
+`translated-item-visibility-774` 24.92 s and `fire-spread-wire` 7.12 s. The
+222-test tree ran 1324.46 s when `t1-config` still had its old reach arm
+(184.04 s then against 327.66 s now), and that +143.6 s accounts for the whole
+161 s difference: `soak-cycles` itself fell from 254.9 s to 38.40 s once it
+stopped waiting out the join burst. History: a `-j4` attempt on `49b6f68` lost
 `translated-item-visibility-774` (248 pokes over 90.3 s while `plugin-load`
 ran; alone 24.62 s), a second `-j4` attempt lost `t1-config`'s 60 s batch wait
 (alone 122.63 s), and a `-j3` run of the unfixed tree was green at 1440.61 s.

@@ -1102,6 +1102,21 @@ $ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 222 t
    Total Test time (real) = 1324.46 sec                      ctest rc=0
 ```
 
+The same tree at `-j 4` once it reached 223 tests and `soak-cycles` stopped
+waiting out the join burst's quiet window (`t1-config` carries the reach arm
+that grew it to 327.66 s):
+
+```
+$ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 223 tests
+100% tests passed, 0 tests failed out of 223
+   (220 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke)
+   t1-config 327.66 s · light-pool-leave 288.79 s · plugin-load 252.54 s
+   breeding-scene-soak 130.93 s · worldgen-structure 127.82 s · soak-cycles 38.40 s
+   weather-wire 27.96 s · translated-item-visibility-774 24.92 s · fire-spread-wire 7.12 s
+   Total Test time (real) = 1485.63 sec                      ctest rc=0
+```
+
 The waits that had each cost a loaded run now end on the server's own
 world-tick count rather than on elapsed time: `t1-config`'s batch after the
 creative move, the batch a peer's move re-streams, and the canonical take in
@@ -1137,7 +1152,7 @@ also lost `weather-wire`'s control spread to its own 8 s window while
 `plugin-load` ran; that wait now ends on the spread or a 300 s bound, and
 step 5 watches for at least what the control actually took. With those bounds,
 plus the same load-sized limit on `weather-wire`'s cauldron fill and
-`fire-spread-wire`'s spread watch, the latest `-j 4` run is green (219 passed,
+`fire-spread-wire`'s spread watch, that `-j 4` run was green (219 passed,
 3 skipped, 1324.46 s).
 
 ### The 223-test tree at `-j 32`
