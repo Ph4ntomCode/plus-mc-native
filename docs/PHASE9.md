@@ -764,15 +764,17 @@ bounds. The phase that does grow is the join burst `settle` reads: on the same
 box while it carried other suites' servers, one cycle spent 16.14 s there
 (50.3 s over ten cycles, with `SETTLE_SECONDS` raised so nothing truncated), and
 ten such cycles plus startup is the only path to the 254.9 s figure — the reply
-still peaked at 1.81 s and the leave line at 0.05 s. That wait no longer runs on a
-clock: it ends on Chunk Batch Finished (0x0B), the burst's last packet, the way
-`t1-config`'s move-wait guards its re-streamed batch, and only silence for
-`STALL_SECONDS` (20 s, `PLUSMC_TEST_SLOWDOWN`-scaled) fails. A slower box now
-extends the wait instead of truncating it, and when `LiveBot.join` has already
-consumed the packet the wait returns at once — 0.01 s over ten cycles in the
-loaded re-run, whole test 11–15 s against 30 s with the old quiet-window read.
-`START_SECONDS`, `REPLY_SECONDS`, `LEAVE_SECONDS` and `TERM_SECONDS` stay
-load-sized through the same variable.
+still peaked at 1.81 s and the leave line at 0.05 s. That wait no longer runs on a clock at
+all: `LiveBot.join` reads the burst through Chunk Batch Finished (0x0B) and
+raises on a stalled burst, so the test asserts that packet is behind the client
+before sending a command rather than waiting on a window it could truncate.
+Re-runs are 12–20 s for the whole test against 30 s with the old quiet-window
+read. The shared `settle` the protocol tests use keeps its 20 s cap: its 0.4 s
+quiet window is the progress bound that ends a normal drain, and the cap only
+stops a stream that never goes quiet, which `LiveBot.join` has already ruled
+out by the time `join()` calls it. `START_SECONDS`, `REPLY_SECONDS`,
+`LEAVE_SECONDS` and `TERM_SECONDS` stay load-sized through
+`PLUSMC_TEST_SLOWDOWN`.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 

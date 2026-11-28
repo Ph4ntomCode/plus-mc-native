@@ -165,6 +165,11 @@ def settle(bot: LiveBot, limit: float = 20.0) -> None:
     case that writes immediately is queued behind megabytes of chunks. Waiting
     for the stream to go quiet is what makes a per-case reply assertion mean
     "the server answered this packet" rather than "the burst had not finished".
+
+    The 0.4 s window is what ends this, and it is a progress bound: a slow box
+    makes the wait longer. `limit` is only an anti-hang cap for a stream that
+    never goes quiet at all — `LiveBot.join` has already read through the
+    chunk batch by the time this runs, so no legitimate burst reaches it.
     """
     deadline = time.time() + limit
     while time.time() < deadline and bot.reader.error is None:

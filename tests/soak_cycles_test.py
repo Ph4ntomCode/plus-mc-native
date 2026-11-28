@@ -32,19 +32,17 @@ from protocol_robustness_test import say, system_chats, CHAT_COMMAND  # noqa: E4
 from wasm_server_test import LiveBot  # noqa: E402
 
 # The waits below end on the event each one is waiting for: the listening line,
-# the spawn chunk batch finishing, the command reply, the leave line. The first
-# of those used to be "read until the stream goes quiet", capped at 20 s, which
-# measures the box rather than the server: a run carrying other suites read one
-# join burst for 16.14 s and would have truncated it at the cap, leaving the
-# reply queued behind chunks this cycle had already given up on. It now ends on
-# Chunk Batch Finished (0x0B, the last packet of the burst) exactly as
-# `t1-config`'s move-wait does, and only a burst that stops moving for
-# `STALL_SECONDS` fails. The remaining bounds are progress-free windows (a
-# reply, a log line, a SIGTERM) and simply scale through
+# the command reply, the leave line, and the spawn chunk batch, whose last
+# packet (`LiveBot.join` reads through Chunk Batch Finished) has to already be
+# behind the client before a command is sent. That last one used to be a "read
+# until the stream goes quiet" loop capped at 20 s, which measures the box
+# rather than the server: a run carrying other suites read one join burst for
+# 16.14 s and would have truncated it at the cap, leaving the reply queued
+# behind chunks that cycle had given up on. The remaining bounds are
+# progress-free windows (a reply, a log line, a SIGTERM) and scale through
 # PLUSMC_TEST_SLOWDOWN.
 SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
 START_SECONDS = 60.0 * SLOWDOWN
-STALL_SECONDS = 20.0 * SLOWDOWN
 REPLY_SECONDS = 8.0 * SLOWDOWN
 LEAVE_SECONDS = 15.0 * SLOWDOWN
 TERM_SECONDS = 15.0 * SLOWDOWN
@@ -72,25 +70,18 @@ def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Pat
     raise AssertionError("plusmc did not report a listening port in time")
 
 
-def await_spawn_batch(bot: LiveBot, stall: float) -> None:
-    """Read the join burst until its chunk batch finishes.
+def require_spawn_batch(bot: LiveBot) -> None:
+    """Confirm the join burst reached its chunk batch.
 
-    `LiveBot.join` already stops at Chunk Batch Finished when the whole burst
-    fits its 400-packet window, so on most boxes there is nothing left to read
-    here. A starved server can still hand the burst over in pieces; the rest is
-    read until the same packet. Ending on the packet rather than on a clock is
-    what keeps a slow box from truncating the burst and leaving the command
-    reply queued behind chunks: only silence for `stall` seconds is a failure.
+    `LiveBot.join` reads the play burst through Chunk Batch Finished (0x0B) and
+    raises if the burst stalls, so by the time it returns the batch is behind
+    the client and the command reply is not queued behind chunks. Checking the
+    packet instead of waiting on a clock is what keeps a slow box from
+    truncating the burst at a deadline and failing a later cycle on a reply
+    that was merely late.
     """
-    if any(pid == CHUNK_BATCH_FINISHED for pid, _ in bot.seen):
-        return
-    while True:
-        batch = bot.reader.collect(deadline=time.time() + stall, quiet=stall,
-                                   wait_first=True)
-        if not batch:
-            raise AssertionError("the join burst stalled before its chunk batch finished")
-        if any(pid == CHUNK_BATCH_FINISHED for pid, _ in batch):
-            return
+    if not any(pid == CHUNK_BATCH_FINISHED for pid, _ in bot.seen):
+        raise AssertionError("the join burst ended before its chunk batch finished")
 
 
 def rss_kb(proc: subprocess.Popen) -> int:
@@ -118,7 +109,7 @@ def main() -> int:
                                      log.read_text(errors="replace")).group(1))
                 bot = LiveBot("Buffy", port)
                 bot.join()
-                await_spawn_batch(bot, STALL_SECONDS)
+                require_spawn_batch(bot)
                 try:
                     say(bot, CHAT_COMMAND, "time query daytime")
                     deadline = time.time() + REPLY_SECONDS
