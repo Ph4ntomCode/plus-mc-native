@@ -746,6 +746,24 @@ watching for as long as the control actually took. The `-j4` run is green with `
 `translated-item-visibility-774` (248 pokes over 90.3 s while `plugin-load`
 ran; alone 24.62 s), a second `-j4` attempt lost `t1-config`'s 60 s batch wait
 (alone 122.63 s), and a `-j3` run of the unfixed tree was green at 1440.61 s.
+Serialising the heavy tests is not the fix for that oversubscription: marking
+them with ctest `PROCESSORS 2` was measured twice and rejected. The 17 tests of
+40 s or more ran 1820.31 s at `-j4` against 1324.46 s unconstrained, and marking
+only the four longest (`plugin-load`, `light-pool-leave`, `soak-cycles`,
+`t1-config`) still ran 1533.70 s. The per-test time sums barely moved (3479 s to
+3429 s) and fell to 3155 s once `t1-config`'s rewritten test was excluded, so
+the loss was scheduling rather than slower work: the unconstrained opening wave
+clears the four longest in about 290 s, while pairing them needs about 530 s,
+and the ~220 s that `soak-cycles` alone saves under four-way load cannot repay
+that. Do not re-run the experiment.
+
+`soak-cycles`' 254.9 s in that run is not a burnt window either: instrumented
+under four concurrent servers its join plus settle ran 0.87–3.64 s per cycle,
+the daytime reply 0.31–0.55 s and the leave line 0.04 s, so the time went into
+work the box slowed down, not into a deadline. Its own windows are now
+load-sized through `PLUSMC_TEST_SLOWDOWN` — `START_SECONDS`, `SETTLE_SECONDS`,
+`REPLY_SECONDS`, `LEAVE_SECONDS`, `TERM_SECONDS` — so a starved join burst
+cannot push a later cycle's reply past a fixed bound.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 

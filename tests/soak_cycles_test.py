@@ -19,6 +19,7 @@ Run: soak_cycles_test.py /path/to/plusmc /path/to/data/vanilla [--cycles N]
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +31,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from protocol_robustness_test import settle, say, system_chats, CHAT_COMMAND  # noqa: E402
 from wasm_server_test import LiveBot  # noqa: E402
 
+# Every wait below ends on the event it is waiting for: the listening line, the
+# join burst going quiet, the command reply, the leave line. On an idle box a
+# four-server run measured the worst of them at 3.64 s (join+settle), 0.55 s
+# (reply) and 0.04 s (leave). The bounds exist for the starved case — a
+# sanitizer build, or a box already carrying another suite — where that burst
+# can outlast a fixed window and the cycle fails on a reply that was merely
+# late. They scale through PLUSMC_TEST_SLOWDOWN like the other load-sensitive
+# windows in this suite.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+START_SECONDS = 60.0 * SLOWDOWN
+SETTLE_SECONDS = 20.0 * SLOWDOWN
+REPLY_SECONDS = 8.0 * SLOWDOWN
+LEAVE_SECONDS = 15.0 * SLOWDOWN
+TERM_SECONDS = 15.0 * SLOWDOWN
+
 
 def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Path]:
     log = config / "server.log"
@@ -40,7 +56,7 @@ def start(binary: Path, data: Path, config: Path) -> tuple[subprocess.Popen, Pat
          "--view-distance", "1",
          "--data", str(data), "--config-dir", str(config), "--accept-eula"],
         stdout=handle, stderr=subprocess.STDOUT, text=True, cwd=config)
-    deadline = time.time() + 60
+    deadline = time.time() + START_SECONDS
     while time.time() < deadline:
         match = re.search(r"listening on [\d.]+:(\d+)", log.read_text(errors="replace"))
         if match:
@@ -77,10 +93,10 @@ def main() -> int:
                                      log.read_text(errors="replace")).group(1))
                 bot = LiveBot("Buffy", port)
                 bot.join()
-                settle(bot)
+                settle(bot, limit=SETTLE_SECONDS)
                 try:
                     say(bot, CHAT_COMMAND, "time query daytime")
-                    deadline = time.time() + 8.0
+                    deadline = time.time() + REPLY_SECONDS
                     seen: list[str] = []
                     while time.time() < deadline:
                         batch = bot.reader.collect(deadline=deadline, quiet=0.3)
@@ -94,7 +110,7 @@ def main() -> int:
                     bot.close()
                 # Wait for the leave line so the sample is taken after the
                 # session's own state has been torn down.
-                deadline = time.time() + 15.0
+                deadline = time.time() + LEAVE_SECONDS
                 while time.time() < deadline:
                     if log.read_text(errors="replace").count("disconnected") > cycle:
                         break
@@ -128,7 +144,7 @@ def main() -> int:
             if proc.poll() is None:
                 proc.terminate()
                 try:
-                    proc.wait(timeout=15)
+                    proc.wait(timeout=TERM_SECONDS)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
