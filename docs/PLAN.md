@@ -1670,8 +1670,8 @@ pins the six faces, the cursor, the reach, a chunk seam and the store's write
 path with no window at all. Measured: 0.51 µs per pick (20,000 casts), break 2 ms
 and place 0 ms against a local server, 2 updates / 2 acks, and the edited
 columns' incremental mesh equals a from-scratch rebuild. On the Release `build-fresh`
-tree the full suite is **219 passed, 3 expected skips, 0 failed** out of 222
-(1324.46 s at `-j4`); the waits that had cost earlier `-j4` attempts a test
+tree the full suite is **220 passed, 3 expected skips, 0 failed** out of 223
+(1485.43 s at `-j32`); the waits that had cost earlier `-j4` attempts a test
 each (`translated-item-visibility-774`'s take, `t1-config`'s batch and
 `weather-wire`'s control spread) now have load-sized bounds, and a `-j3` run of
 the unfixed tree was green at 1440.61 s too. 14C-2 added

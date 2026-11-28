@@ -753,9 +753,9 @@ client window: all checks passed
 
 `ctest -R client-window` runs that against the release build. The full-suite
 totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
-passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 222, whose
-latest record is a `-j 4` run on the Release `build-fresh` tree — 219 passed,
-the same 3 gated skips, 1324.46 s); the ASan numbers are in
+passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 223, whose
+latest record is a full `-j 32` run on the Release `build-fresh` tree — 220
+passed, the same 3 gated skips, 0 failed, 1485.43 s); the ASan numbers are in
 `docs/PLAN.md`'s progress note and the `convo/status_Buffy.json` snapshot.
 
 14B-3's own evidence, on the same build:
@@ -1131,6 +1131,49 @@ step 5 watches for at least what the control actually took. With those bounds,
 plus the same load-sized limit on `weather-wire`'s cauldron fill and
 `fire-spread-wire`'s spread watch, the latest `-j 4` run is green (219 passed,
 3 skipped, 1324.46 s).
+
+### The 223-test tree at `-j 32`
+
+`item-stack-read` and `vanilla-data-guard` took the tree to 223. Two arms that
+had only ever passed by timing were fixed against the server's own behaviour
+first, then the whole suite ran at the width the box actually uses:
+
+```
+$ ctest --test-dir build-fresh -j 32 --output-on-failure   # 223 tests
+100% tests passed, 0 tests failed out of 223
+   (220 passed; 3 expected skips: scene-texture-parity, mob-grid-ab,
+    real-client-smoke)
+   light-pool-leave 287.05 s · plugin-load 251.00 s · t1-config 219.01 s
+   breeding-scene-soak 124.93 s · wither-fight 77.63 s · backup 4.51 s
+   translated-item-visibility-776 34.85 s · translated-item-visibility-774 26.39 s
+   entity-stream 9.97 s · world-mesh 10.78 s · client-window 8.07 s
+   item-stack-read 0.15 s
+   Total Test time (real) = 1485.43 sec                      ctest rc=0
+```
+
+Both fixes were measured against what the server does, not what the test assumed:
+
+* `t1-config`'s pickup-reach arm put its drop in mid-air. The block the break arm
+  destroyed had been *placed* at `(40, 199, 7)`, so nothing was under it: the
+  throw fell past the column to `y 62` (its own entity read
+  `40.5, 62, 7.5`), 137 blocks below the peer that was told to walk onto it. The
+  arm now replaces that floor block and stands the peer at `(40.5, 200.0, 7.5)`,
+  the block top a resting item's box actually sits on; the spawn position is
+  decoded from `Add Entity` and printed, so the arm shows where the drop is
+  instead of guessing.
+* `translated-item-visibility-776`'s canonical take is resolved on the canonical
+  client's own packet clock, and the teleport that brings the player into reach
+  is one of those packets. The wait used to read the `/tp` reply through
+  `wait_for_chat`, which keeps only chat packets — so when the pickup and the
+  reply landed in the same window the take was thrown away and the drop was gone
+  before the wait began (it then spent 1213 world ticks and 164 pokes on an
+  empty world). The take loop is now the only reader, sends the teleport itself,
+  and reports the server's own `/tp` reply if the take never lands.
+
+Earlier `-j 32` attempts on the same tree lost one test each to a wait, not a
+check: `translated-item-visibility-776` twice (221/222 and 222/223) and
+`breeding-scene-soak` once (trial 5 of 10; it passes alone in 124.98 s), before
+the two fixes above.
 
 ## 4. What 14B still needs, in order
 
