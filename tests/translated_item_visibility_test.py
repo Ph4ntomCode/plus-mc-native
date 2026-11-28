@@ -334,9 +334,16 @@ def main():
               flush=True)
 
         # C2. The canonical player takes B's drop; the translated peer sees it gone.
-        greeter.wait_for_chat(canonical, lambda line: line.startswith("Teleported"),
-                              f"/tp {target_x} {target_y - 1.5} {target_z}", what="/tp reply")
+        # The take is resolved on the canonical client's own packet clock, and the
+        # teleport that brings it into reach is one of those packets: the take can
+        # arrive in the same window as the reply. So this loop is the only reader
+        # from here on — a `wait_for_chat` for the reply drained that window first
+        # and threw the take away with it, which made the outcome depend on whether
+        # the reply or the pickup won the race. The reply is read inside the loop
+        # instead and only used to say what the server thought the position was
+        # on failure.
         canonical_take = None
+        teleported_to = None
         # A deadline, not a packet count: 32 pokes was eight wall-clock seconds,
         # which a loaded suite can spend without the tick thread running enough
         # pickups (the full run failed here once at 26 s for the whole step).
@@ -357,6 +364,9 @@ def main():
                 canonical.send_chat(f"/tp {target_x} {target_y - 1.5} {target_z}")
             time.sleep(0.25)
             packets = greeter.drain(canonical, 0.1)
+            for line in greeter.chats(packets):
+                if line.startswith("Teleported"):
+                    teleported_to = line
             for pid, body in packets:
                 if pid != CANONICAL_TAKE_ITEM:
                     continue
@@ -368,7 +378,8 @@ def main():
         assert canonical_take is not None, (
             f"the canonical player never took the translated drop after "
             f"{attempt} ticks over {time.time() - started:.1f} s "
-            f"({[(pid, body[:20].hex()) for pid, body in packets]}), entity "
+            f"(the server said {teleported_to!r}): "
+            f"{[(pid, body[:20].hex()) for pid, body in packets]}, entity "
             f"{canonical_drop}")
         _eid, pos = read_varint(canonical_take)
         _player, pos = read_varint(canonical_take, pos)
