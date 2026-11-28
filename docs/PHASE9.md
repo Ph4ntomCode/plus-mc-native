@@ -757,13 +757,18 @@ clears the four longest in about 290 s, while pairing them needs about 530 s,
 and the ~220 s that `soak-cycles` alone saves under four-way load cannot repay
 that. Do not re-run the experiment.
 
-`soak-cycles`' 254.9 s in that run is not a burnt window either: instrumented
-under four concurrent servers its join plus settle ran 0.87–3.64 s per cycle,
-the daytime reply 0.31–0.55 s and the leave line 0.04 s, so the time went into
-work the box slowed down, not into a deadline. Its own windows are now
-load-sized through `PLUSMC_TEST_SLOWDOWN` — `START_SECONDS`, `SETTLE_SECONDS`,
-`REPLY_SECONDS`, `LEAVE_SECONDS`, `TERM_SECONDS` — so a starved join burst
-cannot push a later cycle's reply past a fixed bound.
+`soak-cycles`' 254.9 s is not the reply or teardown window: instrumented under
+four concurrent servers its join plus settle ran 0.87–3.64 s per cycle, the
+daytime reply 0.31–0.55 s and the leave line 0.04 s, all far inside their
+bounds. The phase that does grow is the join burst `settle` reads: on the same
+box while it carried other suites' servers, one cycle spent 16.14 s there
+(50.3 s over ten cycles, with `SETTLE_SECONDS` raised so nothing truncated), and
+ten such cycles plus startup is the only path to the 254.9 s figure — the reply
+still peaked at 1.81 s and the leave line at 0.05 s. So `SETTLE_SECONDS`' 20 s
+default sits only about 1.25x above the worst cycle measured, while
+`REPLY_SECONDS`, `LEAVE_SECONDS` and `TERM_SECONDS` keep wide margins. All five
+scale through `PLUSMC_TEST_SLOWDOWN` for a box worse than that, and a truncated
+settle is the bound that would bind first.
 
 The focused runs below use the same tree; rebuild it first after a source change.
 
