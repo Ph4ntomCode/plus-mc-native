@@ -750,10 +750,17 @@ watching for as long as the control actually took. The `-j4` run is green at 223
 skipped, 1485.63 s) with `t1-config` at 327.66 s, `light-pool-leave` 288.79 s,
 `plugin-load` 252.54 s, `soak-cycles` 38.40 s, `weather-wire` 27.96 s,
 `translated-item-visibility-774` 24.92 s and `fire-spread-wire` 7.12 s. The
-222-test tree ran 1324.46 s when `t1-config` still had its old reach arm
-(184.04 s then against 327.66 s now), and that +143.6 s accounts for the whole
-161 s difference: `soak-cycles` itself fell from 254.9 s to 38.40 s once it
-stopped waiting out the join burst. History: a `-j4` attempt on `49b6f68` lost
+222-test tree ran 1324.46 s with `t1-config` on its old reach arm and
+`soak-cycles` on the join burst's quiet window, and the four per-test moves
+between the runs are `t1-config` 184.04 -> 327.66 s (+143.62), `soak-cycles`
+254.9 -> 38.40 s (-216.50), `plugin-load` 243.96 -> 252.54 s (+8.58) and
+`light-pool-leave` 287.51 -> 288.79 s (+1.28) -- a net -63.02 s of work. The
+wall clock still rose 161.17 s, so the difference is not any test's added time:
+at `-j4` the total is the makespan of the four slots, and a test's delta moves
+it only as far as that test sits on the longest slot. `t1-config`'s 143.6 s is
+the largest single delta, not the explanation, and the 216.5 s `soak-cycles`
+no longer spends only shortens the run where it was on that path. History: a
+`-j4` attempt on `49b6f68` lost
 `translated-item-visibility-774` (248 pokes over 90.3 s while `plugin-load`
 ran; alone 24.62 s), a second `-j4` attempt lost `t1-config`'s 60 s batch wait
 (alone 122.63 s), and a `-j3` run of the unfixed tree was green at 1440.61 s.
@@ -768,8 +775,9 @@ clears the four longest in about 290 s, while pairing them needs about 530 s,
 and the ~220 s that `soak-cycles` alone saves under four-way load cannot repay
 that. Do not re-run the experiment.
 
-`soak-cycles`' 254.9 s is not the reply or teardown window: instrumented under
-four concurrent servers its join plus settle ran 0.87–3.64 s per cycle, the
+`soak-cycles`' 254.9 s in that 222-test run is not the reply or teardown
+window: instrumented under four concurrent servers its join plus settle ran
+0.87–3.64 s per cycle, the
 daytime reply 0.31–0.55 s and the leave line 0.04 s, all far inside their
 bounds. The phase that does grow is the join burst `settle` reads: on the same
 box while it carried other suites' servers, one cycle spent 16.14 s there
