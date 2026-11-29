@@ -64,6 +64,14 @@ CASE_TIMEOUT = 4.0                     # wall clock per hostile case
 # false alarm about the machine, not a finding about the server. 600 s is more
 # than six times the solo pass, so only a genuine hang reaches it.
 TOTAL_BUDGET = 600.0
+# How long the shutdown may go without *progress* before it is a hang. SIGTERM
+# starts a clean shutdown whose length is the world's save, not a constant, and
+# `ctest -j 32` can leave this process unscheduled for tens of seconds between
+# two lines of it -- which is why a fixed ten-second `wait(timeout=...)` turned
+# a slow-but-correct exit into "did not exit after SIGTERM". The wait ends on
+# the server's own progress instead (its log growing, or the process exiting);
+# sixty silent seconds with the process still alive is a genuine hang.
+SHUTDOWN_STALL = 60.0
 
 
 def varint(value: int) -> bytes:
@@ -144,15 +152,41 @@ class Server:
             tail = self.log.read_text(errors="replace")[-4000:]
             raise AssertionError(f"server died after {what} (exit {self.proc.returncode})\n{tail}")
 
+    def await_exit(self) -> bool:
+        """Wait for the process to exit, or for the shutdown to stop moving.
+
+        The log is the server's own account of the shutdown (`shutting down`,
+        the saves, `bye`; src/main.cpp), so a growing log is progress even when
+        the exit is still seconds away. Returns True when the process exited,
+        False when it is alive but has written nothing for `SHUTDOWN_STALL`
+        seconds -- a hang, not a busy machine.
+        """
+        last_size = -1
+        last_progress = time.monotonic()
+        while True:
+            if self.proc.poll() is not None:
+                return True
+            try:
+                size = self.log.stat().st_size
+            except OSError:
+                size = last_size
+            now = time.monotonic()
+            if size != last_size:
+                last_size, last_progress = size, now
+            elif now - last_progress >= SHUTDOWN_STALL:
+                return False
+            time.sleep(0.05)
+
     def close(self) -> None:
         if self.proc.poll() is None:
             self.proc.terminate()
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
+            if not self.await_exit():
+                tail = self.log.read_text(errors="replace")[-3000:]
                 self.proc.kill()
                 self.proc.wait()
-                raise AssertionError("plusmc did not exit after SIGTERM")
+                raise AssertionError(
+                    "plusmc did not exit after SIGTERM: the process was alive and "
+                    f"its log had not grown for {SHUTDOWN_STALL:g}s\n{tail}")
         assert self.proc.returncode == 0, self.proc.returncode
         self.handle.close()
         self.tmp.cleanup()

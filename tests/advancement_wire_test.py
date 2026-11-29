@@ -642,13 +642,14 @@ def main():
         # helper, and the first play packet's tick is what completes it. The
         # join's own last play packet ticks the clock too (the clock is
         # packet-driven), so take the first flush from wherever it lands.
+        # The window ends on the server's own progress: `barrier`'s ping is one
+        # more packet, and its pong cannot be written until the tick that
+        # completes the helper has run and its flush is on the wire. That is the
+        # guarantee the fixed 1.5 s drain was guessing at, without a clock: a
+        # loaded box only makes the pong later.
         print("-> the first flush is a reset carrying the one TICK'ed advancement")
-        packets = drain(bot, 1.5)
+        packets = wire_client.barrier(bot, ticks=1)
         updates = all_of(packets, CB_UPDATE_ADVANCEMENTS)
-        if not updates:
-            tick(bot, 1)
-            packets = drain(bot, 1.5)
-            updates = all_of(packets, CB_UPDATE_ADVANCEMENTS)
         assert len(updates) == 1, (
             f"the first flush is one packet, and nothing is earned before it: {len(updates)}")
         update = read_update_advancements(updates[0])
@@ -700,9 +701,12 @@ def main():
                      if str(c.get("translate", "")).startswith("chat.type.advancement.")]
         assert not announced, f"a display-less advancement is not announced: {announced}"
 
+        # Three ticks, ended by the barrier's pong rather than by a wall clock:
+        # the pong proves the ticks ran, and anything the server wrote for them
+        # is already in `packets` — and nothing is left over to leak into the
+        # next window, which a quiet gap cannot promise.
         print("-> a tick with nothing new sends no packet")
-        tick(bot, 3)
-        packets = drain(bot, 1.0)
+        packets = wire_client.barrier(bot, ticks=3)
         assert not all_of(packets, CB_UPDATE_ADVANCEMENTS), (
             "a grant is idempotent and an empty flush writes nothing")
         print("  OK an empty flush is silence")
@@ -711,7 +715,9 @@ def main():
         print("-> /give cobblestone completes story/mine_stone")
         send_command(bot, "give AdvBot cobblestone 1")
         tick(bot, 1)
-        packets = drain(bot, 1.5)
+        # The command's effect is written by the next packet's tick, and the
+        # barrier's pong is behind that tick's flush on the same write path.
+        packets = wire_client.barrier(bot, ticks=1)
         update = flush_of(packets, "the cobblestone's flush")
         assert not update["reset"], "only the first packet is a reset"
         added = added_map(update)
@@ -772,7 +778,7 @@ def main():
         print("-> /give crafting_table completes the already-visible root")
         send_command(bot, "give AdvBot crafting_table 1")
         tick(bot, 1)
-        packets = drain(bot, 1.5)
+        packets = wire_client.barrier(bot, ticks=1)
         update = flush_of(packets, "the crafting table's flush")
         assert update["added"] == [], (
             f"nothing new becomes visible: {[i for i, _ in update['added']]}")
@@ -789,8 +795,9 @@ def main():
         drain(bot, 0.6)
         send_command(bot, "scoreboard objectives setdisplay sidebar xpt")
         drain(bot, 0.8)
-        tick(bot, 2)
-        packets = drain(bot, 1.0)
+        # Two ticks, ended by the pong: the objective's first score is written
+        # by whichever of them moves the value, and the pong follows both.
+        packets = wire_client.barrier(bot, ticks=2)
         # The criterion is written when its value moves; a player who has never
         # earned a point has no score to send yet, so an absent one is zero.
         before = scores_of(packets, "xpt").get("AdvBot", 0)
@@ -799,7 +806,7 @@ def main():
         print("-> /give netherite_hoe completes husbandry/obtain_netherite_hoe")
         send_command(bot, "give AdvBot netherite_hoe 1")
         tick(bot, 1)
-        packets = drain(bot, 1.5)
+        packets = wire_client.barrier(bot, ticks=1)
         update = flush_of(packets, "the netherite hoe's flush")
         added = added_map(update)
         assert "minecraft:husbandry/obtain_netherite_hoe" in added, (
@@ -812,9 +819,20 @@ def main():
         assert hoe["display"]["frame"] == FRAME_CHALLENGE, "Serious Dedication is a challenge"
         assert hoe["display"]["icon"] == ITEM_NETHERITE_HOE
         assert progress_of(update, "minecraft:husbandry/root") is not None
+        # `totalExperience` is read by the world tick's scoreboard pass, which
+        # is not the packet clock a barrier counts: the score can be written on
+        # either side of the flush window's pong. Start from what that window
+        # already carried and read until the objective itself is sent, so the
+        # wait ends on the packet rather than on a tick count or a wall clock.
         tick(bot, 2)
-        packets = drain(bot, 1.5)
-        after = scores_of(packets, "xpt").get("AdvBot")
+        deadline = time.time() + 30.0
+        scored = list(packets)
+        while scores_of(scored, "xpt").get("AdvBot") is None:
+            assert time.time() < deadline, (
+                "the xp objective was never sent after the reward: "
+                f"{before} -> nothing")
+            scored += drain(bot, 1.0)
+        after = scores_of(scored, "xpt").get("AdvBot")
         assert after == before + 100, (
             f"rewards.experience 100 must reach totalExperience: {before} -> {after}")
         print(f"  OK xp score {before} -> {after} (+100)")
@@ -825,7 +843,10 @@ def main():
             if tab_id is not None:
                 body += varint(len(tab_id)) + tab_id.encode()
             bot.send(SB_SEEN_ADVANCEMENTS, body)
-            return [read_select_tab(b) for b in all_of(drain(bot, 0.8),
+            # The reply is written while the server handles this packet, and
+            # the barrier's pong is behind it: the window ends on the server's
+            # progress instead of on 0.8 s of wall clock.
+            return [read_select_tab(b) for b in all_of(wire_client.barrier(bot, ticks=1),
                                                       CB_SELECT_ADVANCEMENTS_TAB)]
 
         print("-> OPENED_TAB on a displayed root answers with that tab")
