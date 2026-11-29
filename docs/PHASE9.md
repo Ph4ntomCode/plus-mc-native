@@ -748,7 +748,19 @@ move and `wither-fight`'s shield, bar and volley waits read the server's own
 world-tick count from its `--metrics-file` export, so a busy box extends the
 wait instead of failing it and only a stall (that count not moving) ends it;
 `wither-fight` does not count keep-alives as progress, so its 60 s keep-alive
-cannot mask a dead world loop. `weather-wire`'s control spread, its cauldron
+cannot mask a dead world loop. `breeding-scene-soak`'s birth wait had the same
+fixed-window shape — a fed pair got 90 s of wall clock, which trial 8 spent
+while the world ticked — and now runs on that clock too: `BIRTH_STALL = 60 s`
+with no fresh tick record and no non-keep-alive packet, and `BIRTH_TICKS = 600`
+as the ceiling in the same count, with a feed counting only once the server
+returns the `ENTITY_EVENT_LOVE` heart burst and one re-list/re-feed if a heart
+is missing. Its 60 s stall bound was proved, not inferred: on a one-trial soak
+both feeds were confirmed, the server was `SIGSTOP`ped before the wait built its
+clock, and the wait returned after 60.3 s with `child=None`, `clock.stalled()`
+true and 0 elapsed ticks, printing `NO birth after 60.3s (the world clock
+stopped)`; `SIGCONT` after 62 s resumed the server, which advanced its tick
+count, flushed autosave and shut down cleanly, the trial reported as a miss
+(rc 1), not a hang. `weather-wire`'s control spread, its cauldron
 fill and `fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
 watching for as long as the control actually took. The `-j4` run is green at 223
 tests (220 passed, 3 skipped, 1485.63 s) with `t1-config` at 327.66 s,
