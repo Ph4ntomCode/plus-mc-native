@@ -1211,6 +1211,21 @@ check: `translated-item-visibility-776` twice (221/222 and 222/223) and
 `breeding-scene-soak` once (trial 5 of 10; it passes alone in 124.98 s), before
 the two fixes above.
 
+`breeding-scene-soak`'s birth wait had the same fixed-window shape: a fed pair
+got 90 s of wall clock, and trial 5 spent exactly that while the world ticked.
+The wait now runs on `TickClock` against the server's `--metrics-file` export —
+`BIRTH_STALL = 60 s` with no fresh tick record and no non-keep-alive packet,
+and `BIRTH_TICKS = 600` as the ceiling in that same count — and a feed counts
+only when the server returns the `ENTITY_EVENT_LOVE` heart burst, with one
+re-list/re-feed if a heart is missing (`32c921b`, `d07f9fc`). The stall branch
+was proved, not inferred: on a one-trial soak both feeds were confirmed, the
+server was `SIGSTOP`ped before the wait built its clock, and the wait returned
+after 60.3 s with `child=None`, `clock.stalled()` true and **0 elapsed ticks**,
+printing `NO birth after 60.3s (the world clock stopped)`. The pause lasted
+62 s; `SIGCONT` then resumed the server, which advanced its tick count, flushed
+autosave and shut down cleanly. The trial is reported as a miss (rc 1), not a
+hang, and a fed pair still out of love is `feeds refused`, not a birth failure.
+
 ### Four `-j 32` runs, none green: the suite's own load
 
 Four full runs were made on `eb57717`, with both green-run fixes in the tree.
