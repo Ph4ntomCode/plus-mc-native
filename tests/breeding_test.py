@@ -673,11 +673,20 @@ def wait_listening(proc, timeout=20):
 WORLD_EVENT_TIMEOUT = 90.0
 
 
-def wait_for_cow_birth(bot, known_ids, positions, timeout=WORLD_EVENT_TIMEOUT):
+def wait_for_cow_birth(bot, known_ids, positions, timeout=WORLD_EVENT_TIMEOUT,
+                       clock=None, ceiling=None):
     """Drain until a cow that is not one of `known_ids` spawns. Returns the
     packets seen, the child's spawn record, its entity data, the heart events,
     the experience orbs and the raw `update_advancements` bodies, and keeps
-    `positions` up to date."""
+    `positions` up to date.
+
+    With a `clock` (`wire_client.TickClock`) the wait is bounded in progress
+    instead of wall time: it ends when nothing has moved for the clock's stall
+    window, or when the world has advanced `ceiling` ticks. A birth is counted
+    down by the world tick, so a loaded box then only makes the wait longer.
+    Without one it is the fixed wall window `timeout`, which is what
+    `breeding-wire`'s own single-server box is calibrated for.
+    """
     child = None
     data = []
     hearts = []
@@ -685,9 +694,22 @@ def wait_for_cow_birth(bot, known_ids, positions, timeout=WORLD_EVENT_TIMEOUT):
     advances = []
     end = time.time() + timeout
     packets = []
-    while time.time() < end and child is None:
+    while child is None:
+        if clock is None:
+            if time.time() >= end:
+                break
+        elif (clock.stalled()
+              or (ceiling is not None and clock.elapsed >= ceiling)):
+            break
         batch = drain(bot, 0.25)
         packets += batch
+        if clock is not None:
+            # Sampled every window: a starved loop that still runs writes no new
+            # tick record, and that quiet is what stalls the wait. A keep-alive
+            # is not progress — its 60 s cadence would hide a stopped loop.
+            clock.sample()
+            if any(pid != wire_client.CB_KEEP_ALIVE for pid, _ in batch):
+                clock.saw_progress()
         note_positions(batch, positions)
         advances += all_of(batch, CB_UPDATE_ADVANCEMENTS)
         for body in all_of(batch, CB_SPAWN_ENTITY):

@@ -27,6 +27,14 @@ question — and watched for its birth:
     itself uses, so a pair the test would have re-summoned does not make this
     harness blame the tick.
 
+The birth wait is bounded on the server's own clock, not on wall time. A birth
+is counted down by the world tick, so a box crowded by other builds — the
+`-j32` suite shares this machine with other sessions' servers — advances fewer
+ticks per wall second, and a 90 s deadline once missed a fed pair in a serial
+run. The wait now ends only when the world loop has stopped for `BIRTH_STALL`
+seconds, and `BIRTH_TICKS` caps it in that same count, so a slow box costs time
+rather than a false miss.
+
 A trial that cannot be measured at all is reported too: `/mobs list` not carrying
 both cows means one left the platform, and it is neither an in-range birth nor an
 out-of-range pair.
@@ -72,12 +80,16 @@ BREED_RANGE = 8.0
 # and re-summons outside it; this harness reports those pairs as "at the edge"
 # rather than feeding them and calling the resulting non-birth the tick's fault.
 FEED_GAP = getattr(bt, "SCENE_BREED_GAP", 7.0)
-# The world clock, not the player's: a quiet birth is a couple of seconds, and
-# this bound only carries a *loaded* box — the same number and reasoning as the
-# test's own `WORLD_EVENT_TIMEOUT`, because a box shared with four other builds
-# advances far fewer world ticks per wall second and a tight bound turns that
-# into a red suite rather than a measurement.
-BIRTH_TIMEOUT = bt.WORLD_EVENT_TIMEOUT
+# The birth wait runs on the world clock the birth is counted down by, the same
+# progress bound the wire tests use. A quiet birth is a couple of seconds; the
+# `-j32` run that lost trial 8 spent its whole 90 s wall bound on one fed pair
+# while the box was shared with other sessions' servers. `BIRTH_STALL` is the
+# real failure — no world tick and no packet for a minute — and `BIRTH_TICKS`
+# is the ceiling in that same count: 30 s of healthy world time, about ten
+# quiet births, so a broken birth still fails with a reading.
+SLOWDOWN = float(os.environ.get("PLUSMC_TEST_SLOWDOWN", "1") or 1.0)
+BIRTH_STALL = 60.0 * SLOWDOWN
+BIRTH_TICKS = 600
 # How long the pair strolls unchecked before the gap is read. `breeding-wire`'s
 # gate steps (the 26-block-up right click, the stone, the refused second
 # feeding, each with its own drain) take about this long between the summon and
@@ -124,6 +136,10 @@ def main():
 
     data_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "vanilla")
     world = tempfile.mkdtemp(prefix="plusmc-scene-soak-")
+    # The birth waits need the world-tick count: `--metrics-file` appends one
+    # JSON record a second, and a fresh record is what says the loop is alive.
+    metrics_path = os.path.join(tempfile.mkdtemp(prefix="plusmc-scene-soak-metrics-"),
+                                "metrics.jsonl")
     env = dict(os.environ)
     env.update({
         "PLUSMC_KEEPALIVE_MS": "60000",
@@ -142,7 +158,8 @@ def main():
         proc, port = wire_client.start_server(
             [binary, "--host", bt.HOST, "--port", "0", "--motd", "breeding scene soak",
              "--offline-mode", "--gamemode", "1", "--data", data_root, "--world", world,
-             "--no-flat-world"], bt.wait_listening, env=env)
+             "--no-flat-world", "--metrics-file", metrics_path],
+            bt.wait_listening, env=env)
         say(f"server listening on {port}")
         bot = bt.Bot("SceneSoakBot", port)
         bot.join()
@@ -260,18 +277,23 @@ def main():
             feed_at(bot, cow_a["entity"], listing[cow_a["entity"]])
             feed_at(bot, cow_b["entity"], listing[cow_b["entity"]])
             bt.drain(bot, 0.3)
+            clock = wire_client.TickClock(metrics_path, BIRTH_STALL)
             started = time.time()
             _, child, *_ = bt.wait_for_cow_birth(
-                bot, {cow_a["entity"], cow_b["entity"]}, {}, timeout=BIRTH_TIMEOUT)
+                bot, {cow_a["entity"], cow_b["entity"]}, {}, clock=clock,
+                ceiling=BIRTH_TICKS)
+            wall = time.time() - started
             fed += 1
             if child is None:
                 misses.append(trial)
-                say(f"trial {trial:2d}: gap {gap:5.2f}  in range, NO birth in "
-                    f"{BIRTH_TIMEOUT:.0f}s")
+                because = ("the world clock stopped" if clock.stalled()
+                           else f"{clock.elapsed} world ticks")
+                say(f"trial {trial:2d}: gap {gap:5.2f}  in range, NO birth after "
+                    f"{wall:.1f}s ({because})")
             else:
                 born += 1
                 say(f"trial {trial:2d}: gap {gap:5.2f}  in range, birth after "
-                    f"{time.time() - started:.1f}s")
+                    f"{wall:.1f}s ({clock.elapsed} world ticks)")
 
         print()
         print(f"breeding_scene_soak: {len(gaps)}/{args.trials} trials measured, "
