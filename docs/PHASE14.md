@@ -754,8 +754,10 @@ client window: all checks passed
 `ctest -R client-window` runs that against the release build. The full-suite
 totals are recorded per slice in §3 below (the 14C-1 record is 217 tests: 214
 passed and 3 gated skips; 14C-2 took the tree to 219 and 14C-3 to 223, whose
-latest record is a full `-j 32` run on the Release `build-fresh` tree — 220
-passed, the same 3 gated skips, 0 failed, 1485.43 s); the ASan numbers are in
+latest record is a green `-j 4` run on the Release `build-fresh` tree — 220
+passed, the same 3 gated skips, 0 failed, 1485.63 s; at `-j 32` the same tree has
+not gone green since, four runs losing 8, 16, 9 and 4 tests to the suite's own
+start-up load, in "Four `-j 32` runs, none green" below); the ASan numbers are in
 `docs/PLAN.md`'s progress note and the `convo/status_Buffy.json` snapshot.
 
 14B-3's own evidence, on the same build:
@@ -1207,6 +1209,62 @@ Earlier `-j 32` attempts on the same tree lost one test each to a wait, not a
 check: `translated-item-visibility-776` twice (221/222 and 222/223) and
 `breeding-scene-soak` once (trial 5 of 10; it passes alone in 124.98 s), before
 the two fixes above.
+
+### Four `-j 32` runs, none green: the suite's own load
+
+Four full runs were made on `eb57717`, with both green-run fixes in the tree.
+Every one lost tests, and the sets barely overlap. Two started with another
+session's suite already on the box; the two started quiet were red as well,
+because `ctest -j 32` is itself the load — it takes `load1` from 9.9 to 120 in
+the first minutes, with 32 servers starting and loading their assets at once.
+
+```
+run  start load1  result                               wall        rc
+1    45           212 passed,  8 failed, 3 skipped     1227.68 s   8
+2    45           204 passed, 16 failed, 3 skipped     1320.28 s   8
+3    10.79        211 passed,  9 failed, 3 skipped     1182.69 s   8
+4     9.91        216 passed,  4 failed, 3 skipped     1153.95 s   8
+```
+
+Failures by run (everything else passed in that run; the three gated skips are
+`scene-texture-parity`, `mob-grid-ab` and `real-client-smoke` in all four):
+
+* run 1: `advancement-wire`, `double-chest`, `hostile-command`,
+  `light_relight_race`, `plugin-load`, `protocol-robustness`, `raid`,
+  `random-tick-wire`
+* run 2: `advancement-persistence-wire`, `advancement-wire`, `client-window`,
+  `consume-wire`, `content-channel`, `double-chest`, `entity-stream`,
+  `explosion-fluid-wire`, `hostile-command`, `item-pickup-wire`, `metrics-file`,
+  `mobs`, `protocol-robustness`, `random-tick-wire`, `t1-config`,
+  `translated-item-visibility-774`
+* run 3: `advancement-wire`, `double-chest`, `hostile-command`,
+  `protocol-robustness`, `raid`, `random-tick-wire`, `t1-config`,
+  `villager-wire`, `wither-fight`
+* run 4: `advancement-wire`, `client-window`, `protocol-robustness`,
+  `weather-wire`
+
+The shapes are waits, not wrong values: `TimeoutError` in a socket read
+(`t1-config`, at its join loop), `plusmc did not exit after SIGTERM` in a 10 s
+close wait (`protocol-robustness`, `hostile-command`,
+`advancement-persistence-wire`), `/setblock ... wrote nothing at (1, 100, 1)
+(packets: [])` (`random-tick-wire`), `no block update for the chest: {}`
+(`double-chest`), `the join must send update_attributes` (`raid`), `expected one
+update_advancements, got 0` (`advancement-wire`), plus state assertions that
+pass alone (`wither-fight`'s skull, `consume-wire`'s slot resync).
+
+No failure is deterministic at this width. Every test that failed in any run
+either passed in another full run at the same `-j 32`, or was re-run alone and
+passed: `advancement-wire` and `protocol-robustness` — the only two red in all
+four — pass with `double-chest`, `hostile-command` and `random-tick-wire` as a
+five-test `-j 5` group in 70.42 s; `raid`, `double-chest` and
+`random-tick-wire` pass in 45.42 s at `-j 3`; `t1-config` (a 476.1 s pass in run
+1, a 14-21 s join timeout in runs 2-3, a 498.0 s pass in run 4) and
+`translated-item-visibility-774` pass in 264.29 s together, 774 alone in
+25.32 s. `translated-item-visibility-776` passed in all four (37.97, 46.72,
+47.76, 43.77 s). None of these runs replaces the 1485.43 s green run; they are
+why load tolerance is still open, and `advancement-wire` and
+`protocol-robustness`, red in every run at this width, want the same treatment
+the take and reach arms got.
 
 ## 4. What 14B still needs, in order
 

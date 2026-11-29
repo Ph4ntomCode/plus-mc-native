@@ -738,7 +738,7 @@ average near 70; each passes alone (101.92 s, 3.76 s and 93.25 s at `-j1`). One
 lost 8, 16, 9 and 4 tests, two of them started from a quiet box (`load1` 10.79
 and 9.91) because a 32-way run is its own load, and only `advancement-wire` and
 `protocol-robustness` were red in all four (both green alone). The record is
-"Four `-j 32` runs, none green" in `docs/PHASE14.md` §3; the `-j32` figure below
+"Four `-j 32` runs, none green" in `docs/PHASE14.md` §3, so the `-j32` figure above
 is not the suite's current 32-way behaviour. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
 `mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
