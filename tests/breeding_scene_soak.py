@@ -37,7 +37,11 @@ rather than a false miss.
 
 A trial that cannot be measured at all is reported too: `/mobs list` not carrying
 both cows means one left the platform, and it is neither an in-range birth nor an
-out-of-range pair.
+out-of-range pair. The same rule covers an in-range pair whose feed was refused:
+an in-love cow is what the heart burst (`ENTITY_EVENT_LOVE`) acknowledges, and a
+cow that never entered love was never a breeding pair to judge. A refused click
+— the cow strolled past the cell the listing carried — is retried once from a
+fresh listing before the trial is set aside as unjudged.
 
 **The corridor is a closed box, and this harness asserts it.** The two-block rim
 is not climbable — a jump lifts feet about 0.9 of a block and the rim's top is
@@ -113,6 +117,49 @@ def feed_at(bot, entity_id, position):
     """
     bt.send_chat_command(bot, f"tp {position[0]:.2f} {position[1]:.2f} {position[2]:.2f}")
     bt.interact(bot, entity_id)
+
+
+def love_events(packets):
+    """The entity ids whose `setInLove` heart burst is in `packets`."""
+    return {eid for eid, event in (bt.read_entity_event(b)
+                                   for b in bt.all_of(packets, bt.CB_ENTITY_EVENT))
+            if event == bt.ENTITY_EVENT_LOVE}
+
+
+def feed_pair(bot, cows, listing):
+    """Feed both cows and confirm each one's heart burst, retrying once.
+
+    `handleInteract` refuses a click past three blocks. The pair is fed from
+    the positions `/mobs list` carried, which are already a round trip old, so
+    under load a cow can stroll far enough that its click is refused — and an
+    unfed cow never enters love, so the trial would look like an in-range pair
+    that did not breed (the tick's failure). The heart burst is the server's
+    own acknowledgement; a missing one re-reads the pair and clicks it again
+    from its current cell. Returns the entity ids confirmed in love.
+    """
+    loved = set()
+    pending = list(cows)
+    for attempt in range(2):
+        if not pending:
+            break
+        if attempt:
+            bt.send_chat_command(bot, "mobs list")
+            packets = bt.drain(bot, 1.2)
+            listing = bt.mob_listing(bt.feedback(packets))
+            # A click that was merely late, not refused, may have set love after
+            # the first window closed; its heart burst lands in this drain, and
+            # the second click would be refused because the cow is already in
+            # love. Read the hearts out of the re-list too.
+            loved |= love_events(packets)
+            pending = [c for c in pending if c["entity"] not in loved]
+            if not pending:
+                break
+        for cow in pending:
+            if cow["entity"] in listing:
+                feed_at(bot, cow["entity"], listing[cow["entity"]])
+        loved |= love_events(bt.drain(bot, 1.0))
+        pending = [c for c in pending if c["entity"] not in loved]
+    return loved
 
 
 def main():
@@ -216,6 +263,7 @@ def main():
         out_of_range = 0
         at_the_edge = 0
         lost = 0
+        unfed = 0
         fed = 0
         born = 0
         misses = []
@@ -274,9 +322,14 @@ def main():
                 say(f"trial {trial:2d}: gap {gap:5.2f}  at the edge "
                     f"({FEED_GAP:.1f} < gap <= {BREED_RANGE:.0f}, not fed)")
                 continue
-            feed_at(bot, cow_a["entity"], listing[cow_a["entity"]])
-            feed_at(bot, cow_b["entity"], listing[cow_b["entity"]])
-            bt.drain(bot, 0.3)
+            loved = feed_pair(bot, (cow_a, cow_b), listing)
+            if len(loved & {cow_a["entity"], cow_b["entity"]}) < 2:
+                unfed += 1
+                refused = sorted({cow_a["entity"], cow_b["entity"]} - loved)
+                say(f"trial {trial:2d}: gap {gap:5.2f}  in range, feed refused "
+                    f"for eid(s) {refused} (no heart burst after a second "
+                    f"click); not judged")
+                continue
             clock = wire_client.TickClock(metrics_path, BIRTH_STALL)
             started = time.time()
             _, child, *_ = bt.wait_for_cow_birth(
@@ -309,6 +362,8 @@ def main():
         else:
             print("  gap: no trial produced both cows in /mobs list")
         print(f"  births: {born}/{fed} fed pairs")
+        print(f"  feeds refused: {unfed}/{args.trials} trials (in range, no heart "
+              f"burst after a second click; not judged)")
         # Both containment counters are printed even when they are zero: "no
         # cow left the floor" is the result this harness exists to show, and a
         # line that only appears on failure hides it.
@@ -319,7 +374,8 @@ def main():
             print(f"  leak detail: {leaks[:4]}", file=sys.stderr)
         print("  the out-of-range and edge counts are the scene's fragility "
               "(reported); a fed pair that does not breed is the tick's "
-              "(failed); a cow off the floor is the scene's (failed).")
+              "(failed); a refused feed and a cow off the floor are the "
+              "scene's (reported and failed respectively).")
         if misses:
             print(f"breeding_scene_soak: FAIL — trial(s) {misses}", file=sys.stderr)
             return 1
