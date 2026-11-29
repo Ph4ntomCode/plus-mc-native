@@ -732,9 +732,14 @@ work on the box. The failure was starvation rather than a check —
 bounded, passed at 30.15 s. An earlier `-j32` run of this tree lost
 `protocol-robustness` its SIGTERM grace (57.22 s), `metrics-file` its sampling
 window (9.21 s) and `advancement-wire` its join flush (95.58 s) with a load
-average near 70; each passes alone (101.92 s, 3.76 s and 93.25 s at `-j1`). An
-earlier `-j32` run on the Release `build-fresh` tree was green — **220 passed,
-3 skipped, 0 failed**, 1485.43 s. The three
+average near 70; each passes alone (101.92 s, 3.76 s and 93.25 s at `-j1`). One
+`-j32` run of this tree was green — **220 passed, 3 skipped, 0 failed**,
+1485.43 s — but it is not reproducible: four later `-j32` runs of the same tree
+lost 8, 16, 9 and 4 tests, two of them started from a quiet box (`load1` 10.79
+and 9.91) because a 32-way run is its own load, and only `advancement-wire` and
+`protocol-robustness` were red in all four (both green alone). The record is
+"Four `-j 32` runs, none green" in `docs/PHASE14.md` §3; the `-j32` figure below
+is not the suite's current 32-way behaviour. The three
 skips are the project's own asset/client-gated tests (`scene-texture-parity`,
 `mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
 rather than elapsed time: the canonical take in
