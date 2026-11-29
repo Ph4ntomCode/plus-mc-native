@@ -738,37 +738,37 @@ average near 70; each passes alone (101.92 s, 3.76 s and 93.25 s at `-j1`). One
 lost 8, 16, 9 and 4 tests, two of them started from a quiet box (`load1` 10.79
 and 9.91) because a 32-way run is its own load, and only `advancement-wire` and
 `protocol-robustness` were red in all four (both green alone). The record is
-"Four `-j 32` runs, none green" in `docs/PHASE14.md` §3, so the `-j32` figure above
-is not the suite's current 32-way behaviour. The three
-skips are the project's own asset/client-gated tests (`scene-texture-parity`,
-`mob-grid-ab`, `real-client-smoke`). The waits that starved under load now end on progress
-rather than elapsed time: the canonical take in
-`translated-item-visibility-774`, `t1-config`'s batch after the creative move and
-`wither-fight`'s shield, bar and volley waits
-read the server's own world-tick count from its `--metrics-file` export, so a
-busy box extends the wait instead of failing it and only a stall (that count not
-moving) ends it; `wither-fight` does not count keep-alives as progress, so its
-60 s keep-alive cannot mask a dead world loop. `weather-wire`'s control spread,
-its cauldron fill and
-`fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
-watching for as long as the control actually took. The `-j4` run is green at 223 tests (220 passed, 3
-skipped, 1485.63 s) with `t1-config` at 327.66 s, `light-pool-leave` 288.79 s,
-`plugin-load` 252.54 s, `soak-cycles` 38.40 s, `weather-wire` 27.96 s,
-`translated-item-visibility-774` 24.92 s and `fire-spread-wire` 7.12 s. The
-222-test tree ran 1324.46 s with `t1-config` on its old reach arm and
-`soak-cycles` on the join burst's quiet window, and the four per-test moves
-between the runs are `t1-config` 184.04 -> 327.66 s (+143.62), `soak-cycles`
-254.9 -> 38.40 s (-216.50), `plugin-load` 243.96 -> 252.54 s (+8.58) and
-`light-pool-leave` 287.51 -> 288.79 s (+1.28) -- a net -63.02 s of work. The
-wall clock still rose 161.17 s, so the difference is not any test's added time:
-at `-j4` the total is the makespan of the four slots, and a test's delta moves
-it only as far as that test sits on the longest slot. `t1-config`'s 143.6 s is
-the largest single delta, not the explanation, and the 216.5 s `soak-cycles`
-no longer spends only shortens the run where it was on that path. History: a
-`-j4` attempt on `49b6f68` lost
-`translated-item-visibility-774` (248 pokes over 90.3 s while `plugin-load`
-ran; alone 24.62 s), a second `-j4` attempt lost `t1-config`'s 60 s batch wait
-(alone 122.63 s), and a `-j3` run of the unfixed tree was green at 1440.61 s.
+"Four `-j 32` runs, none green" in `docs/PHASE14.md` §3, so the 1485.43 s figure
+is the one green 32-way sample, not the suite's current 32-way behaviour. The
+three skips are the project's own asset/client-gated tests
+(`scene-texture-parity`, `mob-grid-ab`, `real-client-smoke`). The waits that
+starved under load now end on progress rather than elapsed time: the canonical
+take in `translated-item-visibility-774`, `t1-config`'s batch after the creative
+move and `wither-fight`'s shield, bar and volley waits read the server's own
+world-tick count from its `--metrics-file` export, so a busy box extends the
+wait instead of failing it and only a stall (that count not moving) ends it;
+`wither-fight` does not count keep-alives as progress, so its 60 s keep-alive
+cannot mask a dead world loop. `weather-wire`'s control spread, its cauldron
+fill and `fire-spread-wire`'s spread watch keep a 300 s load-sized bound, with step 5
+watching for as long as the control actually took. The `-j4` run is green at 223
+tests (220 passed, 3 skipped, 1485.63 s) with `t1-config` at 327.66 s,
+`light-pool-leave` 288.79 s, `plugin-load` 252.54 s, `soak-cycles` 38.40 s,
+`weather-wire` 27.96 s, `translated-item-visibility-774` 24.92 s and
+`fire-spread-wire` 7.12 s. The 222-test tree ran 1324.46 s with `t1-config` on
+its old reach arm and `soak-cycles` on the join burst's quiet window, and the
+four largest per-test moves between the runs are `t1-config` 184.04 -> 327.66 s
+(+143.62), `soak-cycles` 254.9 -> 38.40 s (-216.50), `plugin-load` 243.96 ->
+252.54 s (+8.58) and `light-pool-leave` 287.51 -> 288.79 s (+1.28), with
+`weather-wire` 25.97 -> 27.96 s (+1.99) the next largest: a net -61.03 s of
+work. The wall clock still rose 161.17 s, so the difference is not any test's
+added time: at `-j4` the total is the makespan of the four slots, and a test's
+delta moves it only as far as that test sits on the longest slot. `t1-config`'s
+143.6 s is the largest single delta, not the explanation, and the 216.5 s
+`soak-cycles` no longer spends only shortens the run where it was on that path.
+History: a `-j4` attempt on `49b6f68` lost `translated-item-visibility-774` (248
+pokes over 90.3 s while `plugin-load` ran; alone 24.62 s), a second `-j4`
+attempt lost `t1-config`'s 60 s batch wait (alone 122.63 s), and a `-j3` run of
+the unfixed tree was green at 1440.61 s.
 Serialising the heavy tests is not the fix for that oversubscription: marking
 them with ctest `PROCESSORS 2` was measured twice and rejected. The 17 tests of
 40 s or more ran 1820.31 s at `-j4` against 1324.46 s unconstrained, and marking
@@ -782,14 +782,14 @@ that. Do not re-run the experiment.
 
 `soak-cycles`' 254.9 s in that 222-test run is not the reply or teardown
 window: instrumented under four concurrent servers its join plus settle ran
-0.87–3.64 s per cycle, the
-daytime reply 0.31–0.55 s and the leave line 0.04 s, all far inside their
-bounds. The phase that does grow is the join burst `settle` reads: on the same
-box while it carried other suites' servers, one cycle spent 16.14 s there
-(50.3 s over ten cycles, with `SETTLE_SECONDS` raised so nothing truncated), and
-ten such cycles plus startup is the only path to the 254.9 s figure — the reply
-still peaked at 1.81 s and the leave line at 0.05 s. That wait no longer runs on a clock at
-all: `LiveBot.join` reads the burst through Chunk Batch Finished (0x0B) and
+0.87–3.64 s per cycle, the daytime reply 0.31–0.55 s and the leave line 0.04 s,
+all far inside their bounds. The phase that does grow is the join burst `settle`
+reads: on the same box while it carried other suites' servers, one cycle spent
+16.14 s there (50.3 s over ten cycles, with `SETTLE_SECONDS` raised so nothing
+truncated), and ten such cycles plus startup is the only path to the 254.9 s
+figure — the reply still peaked at 1.81 s and the leave line at 0.05 s. That
+wait no longer runs on a clock at all: `LiveBot.join` reads the burst through
+Chunk Batch Finished (0x0B) and
 raises on a stalled burst, so the test asserts that packet is behind the client
 before sending a command rather than waiting on a window it could truncate.
 Re-runs are 12–20 s for the whole test against 30 s with the old quiet-window

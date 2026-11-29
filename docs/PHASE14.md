@@ -1119,15 +1119,16 @@ $ ctest --test-dir build-fresh -j 4 --timeout 1800 --output-on-failure   # 223 t
 ```
 
 Those two runs differ by 161.17 s of wall clock, but not by 161 s of work. The
-per-test moves between them are `t1-config` 184.04 -> 327.66 s (+143.62, the
-reach arm), `soak-cycles` 254.9 -> 38.40 s (-216.50, the join burst),
-`plugin-load` 243.96 -> 252.54 s (+8.58) and `light-pool-leave` 287.51 ->
-288.79 s (+1.28): **-63.02 s** net. At `-j 4` the total is the makespan of four
-slots, so a test's delta moves it only as far as that test sits on the longest
-slot: `t1-config` growing 143.6 s can lengthen the run by up to that, and the
-216.5 s `soak-cycles` no longer spends only shortens it if that test was on the
-path. The largest single delta is therefore not the explanation for the
-difference, and no per-test sum is.
+four largest per-test moves between them are `t1-config` 184.04 -> 327.66 s
+(+143.62, the reach arm), `soak-cycles` 254.9 -> 38.40 s (-216.50, the join
+burst), `plugin-load` 243.96 -> 252.54 s (+8.58) and `light-pool-leave` 287.51
+-> 288.79 s (+1.28), with `weather-wire` 25.97 -> 27.96 s (+1.99) the next
+largest: **-61.03 s** net. At `-j 4` the total is the makespan of four slots, so
+a test's delta moves it only as far as that test sits on the longest slot:
+`t1-config` growing 143.6 s can lengthen the run by up to that, and the 216.5 s
+`soak-cycles` no longer spends only shortens it if that test was on the path.
+The largest single delta is therefore not the explanation for the difference,
+and no per-test sum is.
 
 The waits that had each cost a loaded run now end on the server's own
 world-tick count rather than on elapsed time: `t1-config`'s batch after the
