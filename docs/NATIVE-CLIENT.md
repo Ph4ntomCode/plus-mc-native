@@ -336,12 +336,19 @@ all) without touching the player menu, a slot update rewrites it, and
 a centred titled panel, the window's own 9-wide grid, then the player's main rows
 and hotbar, every stack's icon from the prepared-cache atlas. `LiveSession`
 counts the opens and closes and sends the serverbound `container_close` on
-Escape. `--world-container` is the end-to-end run: a chest is placed through the
-real click path, right-clicked, and the frame drawn is the server's window.
-`ctest -R client-container` (the two packet layouts, the store, the screen's
-pixels) and `ctest -R container-stream` (window 1 'Chest', menu 2, 63 slots, 63
-frames, 60974 screen pixels) are the tests. A click *inside* the window, and the
-menus' own data slots, are the next slice. Details: `docs/PHASE14.md` §2k.
+Escape. A click inside the window is a serverbound `container_click` carrying the
+window's state id and pre-click cursor (`write_container_click`, PICKUP and
+QUICK_MOVE), and `set_cursor_item` keeps that cursor current after a click.
+`--world-container` is the end-to-end run: a chest is placed through the real
+click path, right-clicked, and the frame drawn is the server's window; it also
+picks seven stone out of the window's hotbar slot 57 and then puts it back with a
+second click — the pair that only works when the cursor packet was decoded. `ctest -R client-container` (the packet layouts
+including the click body, the store, the screen's pixels) and `ctest -R
+container-stream` (window 1 'Chest', menu 2, 63 slots, a click answered, 63
+frames, >60k screen pixels) are the tests. The menus' own data slots, and the
+click types that need drag or gather state, are the next slice. A window's
+content or slot packet touches the window's own state id and slots, never the
+player menu's. Details: `docs/PHASE14.md` §2k.
 
 **Gate:** the native client can place and break a block, pick up an item, see another
 player and reconnect without a protocol or renderer crash.

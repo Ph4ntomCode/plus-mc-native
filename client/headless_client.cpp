@@ -81,7 +81,9 @@ constexpr int kCbPlayContainerSlot = client_packet(State::Play, "container_set_s
 // and the close that ends it.
 constexpr int kCbPlayOpenScreen = client_packet(State::Play, "open_screen");
 constexpr int kCbPlayContainerClose = client_packet(State::Play, "container_close");
+constexpr int kCbPlayCursorItem = client_packet(State::Play, "set_cursor_item");
 constexpr int kSbPlayCloseWindow = serverbound(State::Play, "container_close");
+constexpr int kSbPlayContainerClick = serverbound(State::Play, "container_click");
 constexpr int kCbPlayDisconnect = client_packet(State::Play, "disconnect");
 constexpr int kCbPlayKeepAlive = client_packet(State::Play, "keep_alive");
 constexpr int kCbPlayJoin = client_packet(State::Play, "login");
@@ -1118,6 +1120,17 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
         break;
       }
       ++result.inventory_packets;
+    } else if (packet.id == kCbPlayCursorItem) {
+      // The menu's cursor has no window id: it is the player's one cursor. The
+      // window keeps the copy a click sends back, and the server refuses a click
+      // whose cursor disagrees, so a click after this packet is only applied
+      // because the stack is current.
+      if (!read_cursor_item(packet.body, &container_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.inventory_packets;
     } else if (packet.id == kCbPlaySetEntityData) {
       // A framed packet whose body is metadata entries with type-dependent
       // lengths: skipping it cannot misalign the stream, and nothing in this
@@ -1254,6 +1267,40 @@ bool LiveSession::close_container() {
     return false;
   }
   container_.clear();
+  return true;
+}
+
+bool LiveSession::click_container_slot(int slot, int button, int click_type) {
+  if (!alive_ || !connection_ || !container_.open())
+    return false;
+  // What the click is predicted to leave behind, which the server parses and
+  // then ignores in favour of its own result: PICKUP takes the slot's stack onto
+  // an empty cursor, or puts the cursor's stack into an empty slot, and
+  // QUICK_MOVE empties the slot. A merge of two non-empty stacks is not
+  // predicted. The cursor itself is checked by the server, so it is the stack
+  // the window's content or cursor packet last gave.
+  const ItemStack carried = container_.carried;
+  std::vector<std::pair<int, ItemStack>> changed;
+  if (slot >= 0 && slot < static_cast<int>(container_.slots.size())) {
+    const ItemStack& in_slot = container_.slots[static_cast<std::size_t>(slot)];
+    if (click_type == kClickPickup) {
+      if (carried.empty() && !in_slot.empty())
+        changed.emplace_back(slot, ItemStack{});
+      else if (!carried.empty() && in_slot.empty())
+        changed.emplace_back(slot, carried);
+    } else if (click_type == kClickQuickMove && !in_slot.empty()) {
+      changed.emplace_back(slot, ItemStack{});
+    }
+  }
+  const std::vector<std::uint8_t> body =
+      write_container_click(container_.window, container_.state_id, slot, button, click_type,
+                            carried, changed);
+  if (!send_packet(*connection_, threshold_, kSbPlayContainerClick,
+                   [&body](Writer& packet) { packet.bytes(body); })) {
+    error_ = "stream: write failed clicking a container slot";
+    alive_ = false;
+    return false;
+  }
   return true;
 }
 

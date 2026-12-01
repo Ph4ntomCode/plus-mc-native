@@ -681,6 +681,7 @@ void ContainerWindow::clear() {
   state_id = 0;
   title.clear();
   slots.clear();
+  carried = ItemStack{};
   slots_reported = 0;
   updates = 0;
 }
@@ -744,14 +745,13 @@ bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInvento
     *error = "Set Container Content carried stack: " + *error;
     return false;
   }
-  // Only the player menu (window 0) is this client's inventory. `window` and
-  // `state_id` record what the socket last said, so a slot update for another
-  // window is recognised and dropped; but the reported slot count is the player
-  // menu's own, and another window's content must not overwrite it — a client
-  // that waits for a non-zero count (the inventory smoke does) would otherwise
-  // draw a hotbar from a menu it never received.
+  // Only the player menu (window 0) is this client's inventory. `window` records
+  // what the socket last said, so a slot update for another window is recognised
+  // and dropped; the player menu's state id, slot count and cursor are its own,
+  // and another window's content must not overwrite them — a client that waits
+  // for a non-zero count (the inventory smoke does) would otherwise draw a hotbar
+  // from a menu it never received, and a click would carry a stale state id.
   out->window = static_cast<int>(window);
-  out->state_id = static_cast<int>(state);
   ++out->syncs;
   if (window != 0) {
     // A chest, a furnace or another block menu: the screen for the window
@@ -761,9 +761,12 @@ bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInvento
       window_store->state_id = static_cast<int>(state);
       window_store->slots_reported = static_cast<int>(count);
       window_store->slots.assign(decoded, decoded + count);
+      window_store->carried = carried;
     }
     return true;
   }
+  // The player menu's own: its state id, its slot count and its cursor.
+  out->state_id = static_cast<int>(state);
   out->slots_reported = static_cast<int>(count);
   for (int i = 0; i < kPlayerMenuSlots; ++i)
     out->slots[i] = i < static_cast<int>(count) ? decoded[i] : ItemStack{};
@@ -785,7 +788,6 @@ bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory*
     *error = "Set Container Slot: " + *error;
     return false;
   }
-  out->state_id = static_cast<int>(state);
   if (window != 0) {
     if (window_store == nullptr || window_store->window != static_cast<int>(window))
       return true;
@@ -801,6 +803,7 @@ bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory*
     ++window_store->updates;
     return true;
   }
+  out->state_id = static_cast<int>(state);
   const int menu_slot = static_cast<std::int16_t>(slot);
   if (menu_slot < 0 || menu_slot >= kPlayerMenuSlots) {
     *error = "Set Container Slot names menu slot " + std::to_string(menu_slot) +
@@ -810,6 +813,57 @@ bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory*
   out->slots[menu_slot] = stack;
   ++out->updates;
   return true;
+}
+
+namespace {
+
+// The serverbound HashedStack: [u8 present][varint item][varint count]
+// [varint added][varint removed]. The server compares only the item and count
+// with its cursor, so a client that keeps no per-component hashes writes none.
+void write_hashed_stack(mc::net::Writer& writer, const ItemStack& stack) {
+  if (stack.empty()) {
+    writer.u8(0);
+    return;
+  }
+  writer.u8(1);
+  writer.varint(static_cast<std::uint32_t>(stack.item));
+  writer.varint(static_cast<std::uint32_t>(stack.count));
+  writer.varint(0); // added components
+  writer.varint(0); // removed components
+}
+
+} // namespace
+
+bool read_cursor_item(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                      std::string* error) {
+  mc::net::Reader reader(body);
+  ItemStack cursor;
+  if (!read_item_stack(reader, &cursor, error)) {
+    *error = "Set Cursor Item: " + *error;
+    return false;
+  }
+  out->carried = cursor;
+  return true;
+}
+
+std::vector<std::uint8_t> write_container_click(
+    int window, int state_id, int slot, int button, int click_type, const ItemStack& carried,
+    const std::vector<std::pair<int, ItemStack>>& changed) {
+  mc::net::Writer writer;
+  writer.varint(static_cast<std::uint32_t>(window));
+  writer.varint(static_cast<std::uint32_t>(state_id));
+  // The menu slot is a short, and -1 (a click outside the window) rides as
+  // 0xFFFF.
+  writer.u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(slot)));
+  writer.u8(static_cast<std::uint8_t>(button));
+  writer.varint(static_cast<std::uint32_t>(click_type));
+  writer.varint(static_cast<std::uint32_t>(changed.size()));
+  for (const auto& [changed_slot, predicted] : changed) {
+    writer.u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(changed_slot)));
+    write_hashed_stack(writer, predicted);
+  }
+  write_hashed_stack(writer, carried);
+  return std::move(writer).take();
 }
 
 } // namespace mc::client

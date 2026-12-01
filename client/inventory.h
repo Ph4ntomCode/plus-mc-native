@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "net/byte_buffer.h"
@@ -86,6 +87,11 @@ struct ContainerWindow {
   int state_id = 0;
   std::string title; // the component's text (a literal, or a known translate key)
   std::vector<ItemStack> slots;
+  // The menu's cursor, as the window's content packet or a set_cursor_item last
+  // gave it. A click sends it back because the server compares it with its own
+  // cursor before applying anything — a mismatch means the client is working
+  // from a view the server has already moved past.
+  ItemStack carried;
   int slots_reported = 0;
   int updates = 0;
 
@@ -109,14 +115,38 @@ bool read_container_close(const std::vector<std::uint8_t>& body, ContainerWindow
 
 // container_set_content: [varint window][varint state][varint count]
 // [stacks...][carried stack]. Applies the menu only when the window is the
-// player menu (container 0). Another window's content is decoded into `window`
-// when that is the window it names, and dropped otherwise; `out->window` still
-// records that it was not the player's.
+// player menu (container 0), and only then records the player menu's state id
+// and slot count. Another window's content is decoded into `window` when that is
+// the window it names, and dropped otherwise; `out->window` still records that it
+// was not the player's.
 bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInventory* out,
                             std::string* error, ContainerWindow* window = nullptr);
 
-// container_set_slot: [varint window][varint state][i16 slot][stack].
+// container_set_slot: [varint window][varint state][i16 slot][stack]. The state
+// id and the stack belong to the window the packet names: a chest's update
+// mutates the chest's window and leaves the player menu's state id alone.
 bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory* out,
                          std::string* error, ContainerWindow* window = nullptr);
+
+// set_cursor_item: one clientbound ItemStack and nothing else — the menu's
+// cursor, which has no window id because there is one cursor for the player. It
+// replaces the window's carried stack, so a window that has just taken something
+// onto the cursor holds it before the next click goes out.
+bool read_cursor_item(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                      std::string* error);
+
+// container_click (serverbound, 777): [varint window][varint state][u16 slot]
+// [u8 button][varint click type][varint changed count]
+// [u16 slot + hashed stack]... [carried hashed stack].
+//
+// `slot` is a menu slot, -1 for a click outside the window. The click type is the
+// vanilla ClickType ordinal (0 PICKUP, 1 QUICK_MOVE, 2 SWAP, 3 CLONE, ...). The
+// server recomputes the result from its own state and only compares `carried`
+// with its cursor, so `changed` is the client's prediction rather than an
+// instruction — each entry names a slot and the stack the click should leave
+// there. `carried` must be the cursor the client holds *before* the click.
+std::vector<std::uint8_t> write_container_click(
+    int window, int state_id, int slot, int button, int click_type, const ItemStack& carried,
+    const std::vector<std::pair<int, ItemStack>>& changed);
 
 } // namespace mc::client

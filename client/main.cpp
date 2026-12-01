@@ -595,6 +595,15 @@ int main(int argc, char** argv) {
                 << ",\"container_screen_icons\":" << window_summary.container_screen_icons
                 << ",\"container_screen_pixels\":" << window_summary.container_screen_pixels
                 << ",\"container_wait_ms\":" << window_summary.container_wait_ms
+                << ",\"container_clicks\":" << window_summary.container_clicks
+                << ",\"container_click_slot\":" << window_summary.container_click_slot
+                << ",\"container_click_taken\":"
+                << (window_summary.container_click_taken ? "true" : "false")
+                << ",\"container_click_wait_ms\":" << window_summary.container_click_wait_ms
+                << ",\"container_click_restored\":"
+                << (window_summary.container_click_restored ? "true" : "false")
+                << ",\"container_click_restored_ms\":"
+                << window_summary.container_click_restored_ms
                 << ",\"container_broken\":\""
                 << json_escape(window_summary.container_broken) << "\""
                 << ",\"container_block\":\""

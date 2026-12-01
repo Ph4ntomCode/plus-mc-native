@@ -106,12 +106,31 @@ def main() -> int:
         assert report["container_screen_icons"] >= 2, report
         assert report["container_screen_pixels"] > 0, report
         assert 0.0 <= report["container_wait_ms"] < 10000.0, report
+        # The click: PICKUP the stone the run seeded into hotbar slot 3, which a
+        # chest window numbers 57 (27 chest + 27 main + the 9 hotbar). The proof
+        # is the server's own answer — a container_set_slot for that window that
+        # empties the slot — not a local prediction.
+        assert report["container_clicks"] == 2, report
+        assert report["container_click_slot"] == 57, report
+        assert report["container_click_taken"] is True, report
+        assert 0.0 <= report["container_click_wait_ms"] < 10000.0, report
+        # The second click puts the stone back from the cursor. It is only
+        # applied if the client's carried stack matched the server's cursor, so
+        # the slot filling again proves the cursor packet was decoded; a stale
+        # cursor would have made the server resync and leave the slot empty.
+        assert report["container_click_restored"] is True, report
+        assert 0.0 <= report["container_click_restored_ms"] < 10000.0, report
+        assert report["container_updates"] >= 2, report
         print(f"  window {report['container_window']} '{report['container_title']}' "
               f"(menu {report['container_menu']}), {report['container_slots']} slots, "
               f"{report['container_items']} stacks, screen drew "
               f"{report['container_screen_slots']} slots / {report['container_screen_icons']} "
               f"icons / {report['container_screen_pixels']} pixels "
-              f"after {report['container_wait_ms']:.0f} ms (run {elapsed:.1f} s)")
+              f"after {report['container_wait_ms']:.0f} ms; clicks on slot "
+              f"{report['container_click_slot']} answered in "
+              f"{report['container_click_wait_ms']:.0f} ms (taken) and "
+              f"{report['container_click_restored_ms']:.0f} ms (put back), "
+              f"{report['container_updates']} slot updates (run {elapsed:.1f} s)")
 
         width, height, pixels = read_ppm(image)
         assert (width, height) == (640, 360), (width, height)

@@ -263,6 +263,9 @@ void test_content_and_slots() {
           "another content packet for the open chest decodes");
     check(inventory.slots_reported == 46,
           "a chest's content leaves the player menu's reported slot count at 46");
+    check(inventory.state_id == 10,
+          "a chest's content leaves the player menu's state id at 10");
+    check(window.state_id == 14, "the chest keeps the state id of its own content");
     check(window.slots.size() == 63, "the chest takes its own content again");
   }
 
@@ -282,11 +285,131 @@ void test_content_and_slots() {
   check(window.slots[5].item == dirt && window.slots[5].count == 7,
         "the slot update rewrites that window slot");
   check(window.state_id == 12 && window.updates == 1, "the update is counted with its state");
+  check(inventory.state_id == 10,
+        "a chest's slot update leaves the player menu's state id at 10");
   {
     error.clear();
     check(!read_container_slot(slot_body(1, 13, 63, Slot{stone, 1}), &inventory, &error,
                                &window),
           "a slot outside the open window is refused");
+  }
+}
+
+// The serverbound click, parsed exactly as the server reads it: window, state,
+// menu slot, button, click type, the changed-slot list, then the cursor.
+void test_click_body() {
+  const int stone = item("minecraft:stone");
+  check(stone >= 0, "the item registry has stone for the click body");
+  ItemStack carried;
+  carried.item = stone;
+  carried.count = 3;
+
+  const std::vector<std::uint8_t> body = mc::client::write_container_click(
+      1, 12, 57, 0, 0 /*PICKUP*/, carried, {{57, ItemStack{}}});
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0, state = 0, click_type = 0, changed = 0;
+  std::uint16_t slot = 0;
+  std::uint8_t button = 0;
+  check(reader.varint(&window) && reader.varint(&state) && reader.u16(&slot) &&
+            reader.u8(&button) && reader.varint(&click_type) && reader.varint(&changed),
+        "container_click parses in the server's own field order");
+  check(window == 1 && state == 12, "the click names the open window and its state id");
+  check(slot == 57 && button == 0 && click_type == 0,
+        "the click names menu slot 57, the left button and PICKUP");
+  check(changed == 1, "the click lists the one slot it predicts it changed");
+  {
+    std::uint16_t changed_slot = 0;
+    std::uint8_t present = 0xFF;
+    check(reader.u16(&changed_slot) && reader.u8(&present) && present == 0,
+          "a predicted slot carries an empty hashed stack");
+    check(changed_slot == 57, "the predicted slot is the one clicked");
+  }
+  {
+    std::uint8_t present = 0;
+    std::uint32_t item_id = 0, count = 0, added = 0, removed = 0;
+    check(reader.u8(&present) && present == 1 && reader.varint(&item_id) &&
+              reader.varint(&count) && reader.varint(&added) && reader.varint(&removed),
+          "the cursor travels as a hashed stack");
+    check(item_id == static_cast<std::uint32_t>(stone) && count == 3,
+          "the cursor keeps its item and count");
+    check(added == 0 && removed == 0, "this client sends no component hashes");
+  }
+  check(reader.position() == body.size(), "the body ends after the cursor and nothing else");
+
+  // A click outside the window is menu slot -1, a short on the wire, and an
+  // empty cursor is one byte.
+  {
+    const std::vector<std::uint8_t> outside =
+        mc::client::write_container_click(4, 2, -1, 1, 1 /*QUICK_MOVE*/, ItemStack{}, {});
+    mc::net::Reader r(outside);
+    std::uint32_t w = 0, s = 0, t = 0, c = 0;
+    std::uint16_t raw_slot = 0;
+    std::uint8_t b = 0, present = 0xFF;
+    check(r.varint(&w) && r.varint(&s) && r.u16(&raw_slot) && r.u8(&b) && r.varint(&t) &&
+              r.varint(&c),
+          "a click outside the window parses too");
+    check(static_cast<std::int16_t>(raw_slot) == -1,
+          "a click outside the window is menu slot -1");
+    check(w == 4 && s == 2 && b == 1 && t == 1 && c == 0,
+          "the outside click keeps its window, state, button and type");
+    check(r.u8(&present) && present == 0 && r.position() == outside.size(),
+          "an empty cursor is a single absent stack");
+  }
+}
+
+// The cursor packet (set_cursor_item): one clientbound ItemStack, no window id.
+void test_cursor_item() {
+  const int stone = item("minecraft:stone");
+  std::string error;
+  ContainerWindow window;
+  check(read_open_screen(open_screen_literal(1, 2, "Chest"), &window, &error),
+        "the cursor test opens a chest window");
+  check(window.carried.empty(), "a fresh window has an empty cursor");
+
+  {
+    Writer w;
+    write_stack(w, Slot{stone, 7});
+    check(mc::client::read_cursor_item(std::move(w).take(), &window, &error),
+          "a cursor packet decodes");
+    check(window.carried.item == stone && window.carried.count == 7,
+          "the cursor takes the stack the packet carried");
+  }
+  {
+    Writer w;
+    write_stack(w, Slot{});
+    check(mc::client::read_cursor_item(std::move(w).take(), &window, &error),
+          "an empty cursor packet decodes");
+    check(window.carried.empty(), "an empty cursor packet clears the carried stack");
+  }
+  error.clear();
+  check(!mc::client::read_cursor_item(std::vector<std::uint8_t>{}, &window, &error),
+        "a truncated cursor packet is refused");
+
+  // A second click's prediction: with the stack on the cursor and the slot
+  // empty, PICKUP leaves the stack in the slot rather than on the cursor.
+  {
+    ItemStack carried;
+    carried.item = stone;
+    carried.count = 7;
+    const std::vector<std::uint8_t> body = mc::client::write_container_click(
+        1, 3, 57, 0, 0 /*PICKUP*/, carried, {{57, carried}});
+    mc::net::Reader r(body);
+    std::uint32_t w = 0, s = 0, t = 0, c = 0;
+    std::uint16_t slot = 0;
+    std::uint8_t button = 0;
+    check(r.varint(&w) && r.varint(&s) && r.u16(&slot) && r.u8(&button) && r.varint(&t) &&
+              r.varint(&c) && c == 1,
+          "a second click's body parses");
+    std::uint16_t changed_slot = 0;
+    std::uint8_t present = 0;
+    std::uint32_t item_id = 0, count = 0, added_count = 0, removed_count = 0;
+    check(r.u16(&changed_slot) && r.u8(&present) && present == 1 && r.varint(&item_id) &&
+              r.varint(&count) && r.varint(&added_count) && r.varint(&removed_count),
+          "the predicted slot carries the stack the click leaves there");
+    check(changed_slot == 57 && item_id == static_cast<std::uint32_t>(stone) && count == 7,
+          "the prediction is the cursor's stone in slot 57");
+    check(added_count == 0 && removed_count == 0,
+          "the predicted stack carries no component hashes");
   }
 }
 
@@ -371,6 +494,8 @@ int main() {
   test_open_screen();
   test_container_close();
   test_content_and_slots();
+  test_click_body();
+  test_cursor_item();
   test_screen();
   if (failures != 0) {
     std::printf("client container: %d check(s) failed\n", failures);

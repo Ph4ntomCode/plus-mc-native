@@ -1013,10 +1013,17 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   // the server's window, not a local sample.
   if (have_world && options.world_container) {
     const auto chest_item = mc::world::ItemRegistry::instance().id_of("minecraft:chest");
+    const auto stone_item = mc::world::ItemRegistry::instance().id_of("minecraft:stone");
     if (!chest_item) {
       out.world_error = "the item registry has no minecraft:chest";
     } else if (!session.set_creative_slot(4, *chest_item, 1)) {
       out.world_error = "the container smoke could not seed a chest (a creative slot write)";
+    } else if (!stone_item || !session.set_creative_slot(3, *stone_item, 7)) {
+      // Something to click after the window is open. Seeded before it opens so
+      // the window's recorded state id still matches the server's when the click
+      // goes out; a creative write meanwhile bumps that id and would make the
+      // first click a stale one.
+      out.world_error = "the container smoke could not seed a stack to click";
     } else {
       session.set_held_slot(4);
       const double eye_y = player.y + kPlayerEyeHeight;
@@ -1063,6 +1070,66 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                   return window.open() && window.slots_reported > 0;
                 },
                 static_cast<double>(options.container_wait_ms), &out.container_wait_ms);
+            // A real click into the open window: PICKUP the stone from the
+            // player's hotbar slot 3, which the server numbers at the end of the
+            // window (its own slots, then 27 main rows, then the 9 hotbar ones).
+            // The answer is a container_set_slot for this window, so the window
+            // is what proves the click landed.
+            if (session.container().open()) {
+              const int click_slot =
+                  static_cast<int>(session.container().slots.size()) - kHotbarSlots + 3;
+              const int updates_before = session.container().updates;
+              out.container_click_slot = click_slot;
+              if (click_slot >= 0 &&
+                  static_cast<std::size_t>(click_slot) < session.container().slots.size() &&
+                  session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
+                ++out.container_clicks;
+                // The pick-up empties the slot and leaves the stone on the
+                // cursor; the slot update and the cursor packet are separate, so
+                // the wait asks for both before the next click is built.
+                const auto slot_empty = [&] {
+                  const ContainerWindow& window = session.container();
+                  return window.open() && click_slot < static_cast<int>(window.slots.size()) &&
+                         window.slots[static_cast<std::size_t>(click_slot)].empty();
+                };
+                pump_until(
+                    [&] {
+                      return slot_empty() && session.container().updates > updates_before &&
+                             !session.container().carried.empty();
+                    },
+                    static_cast<double>(options.container_wait_ms),
+                    &out.container_click_wait_ms);
+                out.container_click_taken =
+                    slot_empty() && session.container().updates > updates_before &&
+                    !session.container().carried.empty();
+                // The second click puts the cursor's stone back into the slot it
+                // came from. It is only applied if the carried stack the packet
+                // names matches the server's cursor — a stale one makes the
+                // server resync instead, which leaves the slot empty and the
+                // update count where the first click left it.
+                const int updates_after_first = session.container().updates;
+                if (out.container_click_taken && session.container().carried.item == *stone_item &&
+                    session.container().carried.count == 7 &&
+                    session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
+                  ++out.container_clicks;
+                  pump_until(
+                      [&] {
+                        const ContainerWindow& window = session.container();
+                        return window.open() && window.updates > updates_after_first &&
+                               click_slot < static_cast<int>(window.slots.size()) &&
+                               !window.slots[static_cast<std::size_t>(click_slot)].empty();
+                      },
+                      static_cast<double>(options.container_wait_ms),
+                      &out.container_click_restored_ms);
+                  const ContainerWindow& window = session.container();
+                  out.container_click_restored =
+                      window.open() && window.updates > updates_after_first &&
+                      click_slot < static_cast<int>(window.slots.size()) &&
+                      window.slots[static_cast<std::size_t>(click_slot)].item == *stone_item &&
+                      window.slots[static_cast<std::size_t>(click_slot)].count == 7;
+                }
+              }
+            }
           } else {
             out.world_error = "the container smoke could not pick the placed chest";
           }

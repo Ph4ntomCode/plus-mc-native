@@ -226,6 +226,17 @@ struct WindowSummary {
   int container_screen_icons = 0;
   long long container_screen_pixels = 0;
   double container_wait_ms = 0;
+  // A click into the open window (14C-4): the menu slot it named, whether the
+  // server's answer emptied it, and how long that took.
+  int container_clicks = 0;
+  int container_click_slot = -1;
+  bool container_click_taken = false;
+  double container_click_wait_ms = 0;
+  // The second click puts the cursor's stack back into the slot it came from;
+  // it is only applied if the cursor packet kept the window's carried stack
+  // current (a stale one makes the server resync instead).
+  bool container_click_restored = false;
+  double container_click_restored_ms = 0;
   // The blocks the smoke broke and placed to make the window: the block under
   // the player's feet, then the chest, as the client's own store names them.
   std::string container_broken;

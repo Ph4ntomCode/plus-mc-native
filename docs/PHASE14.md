@@ -778,13 +778,16 @@ all, so the client could not know a chest had been opened.
   slot's white edge, `container_screen.cpp` is the panel and the two grids, and
   `item_icon_tile` (the `block/<name>`, `_top`, `_side` convention the mesher
   uses) lives beside them rather than in the hotbar.
-- **A window's content cannot touch the player menu's reported slot count.**
-  `read_container_content` used to write the packet's count before it knew the
-  window, so a chest's 63 overwrote the player menu's 46 — and a client that
-  treats a non-zero count as "the player menu has arrived" would have drawn a
-  hotbar from a menu it never received. The count now moves only in the player
-  menu's branch; the window id and state id still record what the socket said,
-  which is what recognises a slot update for another window.
+- **A window's packets cannot touch the player menu's count, state id or
+  cursor.** `read_container_content` and `read_container_slot` used to write the
+  packet's fields before they knew the window, so a chest's 63 overwrote the
+  player menu's 46 (a client that treats a non-zero count as "the player menu has
+  arrived" would have drawn a hotbar from a menu it never received), and a
+  chest's state id overwrote the player menu's, which a click would then have
+  sent back. Both writers now move the player's count, state id and cursor only
+  in the player-menu branch and the window's own in the window branch; the
+  window id still records what the socket said, which is what recognises a slot
+  update for another window.
 - **The screen** (`client/container_screen.{h,cpp}`). A centred titled panel
   (a light fill with its own border), the window's own slots in a 9-wide grid,
   then the player's three main rows and the hotbar below them with the same
@@ -794,13 +797,38 @@ all, so the client could not know a chest had been opened.
   no SDL, no clock — so the unit test compares its pixels. A window that is not
   open draws nothing, and a frame too small for the panel clips it rather than
   drawing outside the buffer.
+- **Clicks** (`write_container_click` in `client/inventory.{h,cpp}`,
+  `LiveSession::click_container_slot`). A serverbound `container_click` is
+  `[varint window][varint state][u16 slot][u8 button][varint click type]
+  [varint changed count][u16 slot + hashed stack]... [carried hashed stack]`.
+  The client sends the open window's recorded state id and the cursor that
+  window's content gave it, because the server refuses a click whose state or
+  cursor disagrees with its own and resyncs instead; the changed-slot list is the
+  client's prediction (the clicked slot, emptied) and the server parses and then
+  recomputes it from its own state. Only PICKUP and QUICK_MOVE are sent by the
+  smoke — the other click types need drag or gather state this client does not
+  keep — and a click with no window open is refused before it reaches the wire. A
+  hashed stack is `[u8 present]` plus, when present, the item, the count and
+  empty added/removed component lists: the client keeps no per-component hashes,
+  and the server compares only the item and count. `set_cursor_item` is decoded
+  into the window's carried stack (`read_cursor_item`, one clientbound ItemStack
+  with no window id), so after a pick-up the client holds the stack the server's
+  cursor holds and a second click from that cursor is applied instead of
+  resynced.
 - **The smoke and the test.** `--world-container <ppm>` is the end-to-end path:
-  the creative seed gains a chest in slot 5, the client breaks the block under
-  its feet, places the chest into the hole from the block below it (the
-  interaction smoke's own click path), right-clicks the placed chest, and waits
-  for `open_screen` **and** the content packet before the one frame is drawn. A
-  right click on a container is the server's open path; it never places a block
-  against the chest.
+  the creative seed gains a chest in slot 5 and seven stone in hotbar slot 3, the
+  client breaks the block under its feet, places the chest into the hole from the
+  block below it (the interaction smoke's own click path), right-clicks the
+  placed chest, and waits for `open_screen` **and** the content packet. A right
+  click on a container is the server's open path; it never places a block against
+  the chest. With the window open it then clicks menu slot 57 (the hotbar's slot
+  3 of a 63-slot chest window) twice: the first PICKUP waits for the server's
+  `container_set_slot` to empty the slot **and** for the cursor packet to carry
+  the seven stone, and the second PICKUP puts that stone back from the cursor.
+  The second click is the cursor test: with a stale carried stack the server
+  resyncs instead, which leaves the slot empty and the window's update count at
+  one, so the slot refilling as the second update is proof the cursor packet was
+  decoded. Both are checked before the one frame is drawn.
 
 ```
 $ ./build-fresh/plusmc-client-container-test

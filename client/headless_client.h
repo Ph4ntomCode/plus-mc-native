@@ -191,6 +191,19 @@ public:
   // Sends container_close for the open window and forgets it locally; the
   // server's own close is idempotent. False when no window is open.
   bool close_container();
+
+  // The vanilla ClickType ordinals this client sends. PICKUP takes a slot's
+  // stack onto the cursor; QUICK_MOVE (shift-click) moves it into the player's
+  // inventory. The rest need drag or gather state this client does not keep.
+  static constexpr int kClickPickup = 0;
+  static constexpr int kClickQuickMove = 1;
+
+  // container_click for the open window: `slot` is a menu slot (-1 for a click
+  // outside the window), `button` 0 is the left button and 1 the right. The
+  // click carries the window's recorded state id and the cursor the client holds
+  // before it, because the server rejects a click from a view it has moved past.
+  // False when no window is open or the write fails.
+  bool click_container_slot(int slot, int button, int click_type);
   int packets_sent_blocks() const { return next_sequence_ - 1; }
   int ignored_packets() const { return ignored_packets_; }
   const Spawn& spawn() const { return spawn_; }
