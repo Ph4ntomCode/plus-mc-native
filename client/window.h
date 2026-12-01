@@ -74,6 +74,12 @@ struct WindowOptions {
   // slot update that answers the creative seed, then let the one frame draw the
   // hotbar from that inventory. `--world-inventory` sets it (with `screenshot`).
   bool world_inventory = false;
+  // Container-screen smoke run (14C): place a chest through the real click path,
+  // open it, wait for the server's open_screen and the content packet that fills
+  // it, then let the one frame draw that screen. `--world-container` sets it.
+  bool world_container = false;
+  // How long the container smoke waits for the server to answer the open.
+  int container_wait_ms = 10000;
   // Where the post-removal frame goes. When set, the run draws two frames: the
   // first with the entity, then — after the server removes it — one without, so
   // a test can see the billboard leave as well as arrive.
@@ -207,6 +213,24 @@ struct WindowSummary {
   std::string held_item;
   int held_count = 0;
   double inventory_wait_ms = 0;
+  // The container screen (14C): the window the server opened (its id, menu type
+  // and title), the slots its content packet carried, the item it holds, and
+  // what the screen drew for it.
+  int container_window = -1;
+  int container_menu = -1;
+  std::string container_title;
+  int container_slots = 0;
+  int container_updates = 0;
+  int container_items = 0;
+  int container_screen_slots = 0;
+  int container_screen_icons = 0;
+  long long container_screen_pixels = 0;
+  double container_wait_ms = 0;
+  // The blocks the smoke broke and placed to make the window: the block under
+  // the player's feet, then the chest, as the client's own store names them.
+  std::string container_broken;
+  std::string container_block;
+  int container_opens = 0;
   // True when every world frame after the first was byte-identical to it: the
   // renderer reads no clock, so a static batch draws the same pixels.
   bool frame_stable = false;

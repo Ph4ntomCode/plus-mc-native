@@ -77,6 +77,11 @@ constexpr int kCbPlayBatchStart = client_packet(State::Play, "chunk_batch_start"
 constexpr int kCbPlayChunk = client_packet(State::Play, "level_chunk_with_light");
 constexpr int kCbPlayContainerContent = client_packet(State::Play, "container_set_content");
 constexpr int kCbPlayContainerSlot = client_packet(State::Play, "container_set_slot");
+// The container screens (14C): the window the server opens over the player menu,
+// and the close that ends it.
+constexpr int kCbPlayOpenScreen = client_packet(State::Play, "open_screen");
+constexpr int kCbPlayContainerClose = client_packet(State::Play, "container_close");
+constexpr int kSbPlayCloseWindow = serverbound(State::Play, "container_close");
 constexpr int kCbPlayDisconnect = client_packet(State::Play, "disconnect");
 constexpr int kCbPlayKeepAlive = client_packet(State::Play, "keep_alive");
 constexpr int kCbPlayJoin = client_packet(State::Play, "login");
@@ -1077,14 +1082,37 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       // window is 0. Another window's content is decoded and dropped by the
       // reader, which keeps the window id so a slot update for it is dropped
       // too.
-      if (!read_container_content(packet.body, &inventory_, &read_error)) {
+      if (!read_container_content(packet.body, &inventory_, &read_error, &container_)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;
       }
       ++result.inventory_packets;
+    } else if (packet.id == kCbPlayOpenScreen) {
+      // A block menu over the player menu: a chest, a furnace, an anvil. Its
+      // title comes from the component open_screen carries, and the content
+      // packet that follows fills its slots.
+      if (!read_open_screen(packet.body, &container_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++windows_opened_;
+      ++result.windows_opened;
+      ++result.inventory_packets;
+    } else if (packet.id == kCbPlayContainerClose) {
+      const int open_before = container_.window;
+      if (!read_container_close(packet.body, &container_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      if (container_.window != open_before) {
+        ++windows_closed_;
+        ++result.windows_closed;
+      }
     } else if (packet.id == kCbPlayContainerSlot) {
-      if (!read_container_slot(packet.body, &inventory_, &read_error)) {
+      if (!read_container_slot(packet.body, &inventory_, &read_error, &container_)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;
@@ -1212,6 +1240,20 @@ bool LiveSession::set_creative_slot(int hotbar_slot, int item_id, int count) {
     alive_ = false;
     return false;
   }
+  return true;
+}
+
+bool LiveSession::close_container() {
+  if (!alive_ || !connection_ || !container_.open())
+    return false;
+  const int window = container_.window;
+  if (!send_packet(*connection_, threshold_, kSbPlayCloseWindow,
+                   [&](Writer& packet) { packet.varint(static_cast<uint32_t>(window)); })) {
+    error_ = "stream: write failed closing the container";
+    alive_ = false;
+    return false;
+  }
+  container_.clear();
   return true;
 }
 

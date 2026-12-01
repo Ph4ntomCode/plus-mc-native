@@ -8,6 +8,7 @@
 #include "chunk_mesh.h"
 #include "chunk_store.h"
 #include "headless_client.h"
+#include "container_screen.h"
 #include "hotbar.h"
 #include "inventory.h"
 #include "menu.h"
@@ -522,6 +523,19 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     out.held_count = held.count;
   };
 
+  // The summary's view of the container window (14C's screens), from the
+  // session's own store: the id, menu type and title open_screen named, and the
+  // slots and item the content packet carried.
+  const auto sync_container = [&out](const LiveSession& live) {
+    const ContainerWindow& window = live.container();
+    out.container_window = window.window;
+    out.container_menu = window.menu_type;
+    out.container_title = window.title;
+    out.container_slots = window.slots_reported;
+    out.container_updates = window.updates;
+    out.container_items = window.non_empty();
+  };
+
   // The first world frame, kept to prove the renderer is a pure function of the
   // batch and the camera (it reads no clock).
   std::vector<std::uint32_t> first_frame;
@@ -993,6 +1007,70 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     sync_inventory(session);
   }
 
+  // The container-screen smoke run (`ctest container-stream`, 14C): place a chest
+  // through the real click path, open it, and wait for the server's open_screen
+  // and the content packet that fills the window. What the frame then draws is
+  // the server's window, not a local sample.
+  if (have_world && options.world_container) {
+    const auto chest_item = mc::world::ItemRegistry::instance().id_of("minecraft:chest");
+    if (!chest_item) {
+      out.world_error = "the item registry has no minecraft:chest";
+    } else if (!session.set_creative_slot(4, *chest_item, 1)) {
+      out.world_error = "the container smoke could not seed a chest (a creative slot write)";
+    } else {
+      session.set_held_slot(4);
+      const double eye_y = player.y + kPlayerEyeHeight;
+      const BlockPick under =
+          pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+      if (!under.hit) {
+        out.world_error = "the container smoke found no block under the player";
+      } else {
+        const int broken_state = world_store.id_at(under.x, under.y, under.z);
+        out.container_broken = block_name_of(broken_state);
+        const int ack_after_break = session.acks() + 1;
+        session.dig(LiveSession::kDigStart, under.x, under.y, under.z, under.face);
+        pump_until(
+            [&] {
+              return session.acks() >= ack_after_break &&
+                     world_store.id_at(under.x, under.y, under.z) != broken_state;
+            },
+            5000.0, nullptr);
+        // The chest is placed into that hole, from the block below it, with the
+        // chest stack the seed put in the held slot.
+        const BlockPick hole =
+            pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+        int tx = 0, ty = 0, tz = 0;
+        if (!hole.hit || !placement_cell(hole, &tx, &ty, &tz)) {
+          out.world_error = "the container smoke found no cell for the chest";
+        } else {
+          session.place_block(hole.x, hole.y, hole.z, hole.face, hole.cursor);
+          pump_until(
+              [&] { return block_name_of(world_store.id_at(tx, ty, tz)) == "minecraft:chest"; },
+              5000.0, nullptr);
+          out.container_block = block_name_of(world_store.id_at(tx, ty, tz));
+          // Opening is the right click a player makes with nothing to place:
+          // the pick now reaches the chest, and use_item_on on it is what the
+          // server turns into open_screen plus the window's content.
+          const BlockPick chest =
+              pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+          if (chest.hit && block_name_of(world_store.id_at(chest.x, chest.y, chest.z)) ==
+                               "minecraft:chest") {
+            session.place_block(chest.x, chest.y, chest.z, chest.face, chest.cursor);
+            ++out.container_opens;
+            pump_until(
+                [&] {
+                  const ContainerWindow& window = session.container();
+                  return window.open() && window.slots_reported > 0;
+                },
+                static_cast<double>(options.container_wait_ms), &out.container_wait_ms);
+          } else {
+            out.world_error = "the container smoke could not pick the placed chest";
+          }
+        }
+      }
+    }
+  }
+
   bool mouse_captured = false;
   bool ignore_motion_this_frame = false;
   BlockPick dig_target;
@@ -1108,6 +1186,22 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         out.hotbar_icons = hotbar.icons;
         out.hotbar_pixels = hotbar.pixels;
       }
+      // A block menu the server opened draws over the world and the hotbar: its
+      // title, the container's own slots and the player's inventory below them.
+      if (session.container().open()) {
+        ContainerScreenStats screen;
+        draw_container_screen(frame, options.width, options.height, session.container(), atlas,
+                              &screen);
+        out.container_window = session.container().window;
+        out.container_menu = session.container().menu_type;
+        out.container_title = session.container().title;
+        out.container_slots = session.container().slots_reported;
+        out.container_updates = session.container().updates;
+        out.container_items = session.container().non_empty();
+        out.container_screen_slots = screen.slots;
+        out.container_screen_icons = screen.icons;
+        out.container_screen_pixels = screen.pixels;
+      }
       if (out.frames == 0) {
         first_frame.assign(frame, frame + pixels);
       } else {
@@ -1180,7 +1274,12 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             // on some platforms that warp arrives as a relative motion event.
             // Skip motion for the rest of this frame, not the first real move.
             ignore_motion_this_frame = mouse_captured;
-          } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && mouse_captured) {
+          } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && mouse_captured &&
+                     !session.container().open()) {
+            // A click while a block menu is open belongs to that screen, not to
+            // the crosshair behind it — which is also what stops a click from
+            // breaking the chest the window shows. Sending it to the menu is the
+            // next slice.
             // A click is the crosshair's block: one voxel clip from the camera the
             // frame is drawn from, i.e. the same walk the server's own projectiles
             // use. Creative breaks on START_DESTROY_BLOCK; survival tracks the dig
@@ -1215,6 +1314,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             }
           } else if (event.type == SDL_EVENT_KEY_DOWN &&
                      event.key.key == SDLK_ESCAPE && mouse_captured) {
+            // Escape leaves the container screen first, as the game's does, and
+            // only then releases the mouse: the close is the server's packet,
+            // so its own close and this one cannot disagree.
+            if (session.container().open())
+              session.close_container();
             SDL_SetWindowRelativeMouseMode(window, false);
             mouse_captured = false;
             ignore_motion_this_frame = false;
@@ -1300,6 +1404,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     out.camera[4] = player.pitch;
     sync_world_summary();
     sync_inventory(session);
+    sync_container(session);
     if (!session.alive() && out.world_error.empty())
       out.world_error = session.error();
   }

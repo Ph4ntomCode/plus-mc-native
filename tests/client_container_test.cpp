@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Phase 14C, the container-screen slice: open_screen, the window's content, a
+// slot update against it, container_close and the screen drawn from that store.
+// No window, no server, no cache — the packet bodies are built with the
+// protocol's own writer, so a layout change fails here before it can fail
+// against a server.
+//
+// The checks pin
+//
+//   * open_screen reads the container id before the menu id, and takes its title
+//     from either form the server writes (a literal TAG_String, or a compound
+//     whose `translate` names the menu);
+//   * the content packet fills the window open_screen named — a chest is 27
+//     slots then the player's 36 — and leaves the player menu alone;
+//   * content for a window that is not open is dropped, and a slot update for
+//     the open window applies while one outside its slots is refused;
+//   * container_close clears the window it names and no other;
+//   * the screen: the panel, the title, every slot frame, the chest's own grid
+//     above the player's main rows and hotbar, an item's icon from the atlas,
+//     and nothing at all once the window has closed.
+
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "container_screen.h"
+#include "inventory.h"
+#include "net/byte_buffer.h"
+#include "world/item.h"
+
+namespace {
+
+using mc::client::BlockAtlas;
+using mc::client::ContainerScreenStats;
+using mc::client::ContainerWindow;
+using mc::client::draw_container_screen;
+using mc::client::ItemStack;
+using mc::client::PlayerInventory;
+using mc::client::read_container_close;
+using mc::client::read_container_content;
+using mc::client::read_container_slot;
+using mc::client::read_open_screen;
+using mc::net::Writer;
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  std::printf("%s %s\n", ok ? "OK  " : "FAIL", what.c_str());
+  if (!ok)
+    ++failures;
+}
+
+int item(const char* name) {
+  const auto id = mc::world::ItemRegistry::instance().id_of(name);
+  return id ? *id : -1;
+}
+
+// --- packet bodies ----------------------------------------------------------
+
+// open_screen: [varint container id][varint menu type][text component].
+std::vector<std::uint8_t> open_screen_literal(int window, int menu, const std::string& title) {
+  Writer w;
+  w.varint(static_cast<std::uint32_t>(window));
+  w.varint(static_cast<std::uint32_t>(menu));
+  w.u8(0x08); // TAG_String: the literal component
+  w.u16(static_cast<std::uint16_t>(title.size()));
+  w.bytes(reinterpret_cast<const std::uint8_t*>(title.data()), title.size());
+  return std::move(w).take();
+}
+
+// An NBT string is a u16 length and its bytes; `named_string` is the writer's
+// own helper for exactly this field, but it is private to the component writer,
+// so the test writes the two fields itself.
+void write_nbt_string(Writer& w, const std::string& text) {
+  w.u16(static_cast<std::uint16_t>(text.size()));
+  w.bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+std::vector<std::uint8_t> open_screen_translate(int window, int menu, const std::string& key) {
+  Writer w;
+  w.varint(static_cast<std::uint32_t>(window));
+  w.varint(static_cast<std::uint32_t>(menu));
+  w.u8(0x0A); // TAG_Compound {translate: key}
+  w.u8(0x08); // the key's own tag
+  write_nbt_string(w, "translate");
+  write_nbt_string(w, key);
+  w.u8(0x00); // TAG_End
+  return std::move(w).take();
+}
+
+struct Slot {
+  int item = -1;
+  int count = 0;
+};
+
+void write_stack(Writer& w, const Slot& slot) {
+  if (slot.count <= 0) {
+    w.varint(0);
+    return;
+  }
+  w.varint(static_cast<std::uint32_t>(slot.count));
+  w.varint(static_cast<std::uint32_t>(slot.item));
+  w.varint(0); // added components
+  w.varint(0); // removed components
+}
+
+std::vector<std::uint8_t> content_body(int window, int state, const std::vector<Slot>& slots,
+                                       const Slot& carried = {}) {
+  Writer w;
+  w.varint(static_cast<std::uint32_t>(window));
+  w.varint(static_cast<std::uint32_t>(state));
+  w.varint(static_cast<std::uint32_t>(slots.size()));
+  for (const Slot& slot : slots)
+    write_stack(w, slot);
+  write_stack(w, carried);
+  return std::move(w).take();
+}
+
+std::vector<std::uint8_t> slot_body(int window, int state, int slot, const Slot& stack) {
+  Writer w;
+  w.varint(static_cast<std::uint32_t>(window));
+  w.varint(static_cast<std::uint32_t>(state));
+  w.u16(static_cast<std::uint16_t>(slot));
+  write_stack(w, stack);
+  return std::move(w).take();
+}
+
+// --- the screen's own atlas -------------------------------------------------
+
+BlockAtlas make_atlas(const std::vector<std::string>& tiles) {
+  BlockAtlas atlas;
+  atlas.columns = static_cast<int>(tiles.size());
+  atlas.rows = 1;
+  atlas.image.width = static_cast<int>(tiles.size()) * BlockAtlas::kTileSize;
+  atlas.image.height = BlockAtlas::kTileSize;
+  atlas.image.rgba.assign(
+      static_cast<std::size_t>(atlas.image.width) * BlockAtlas::kTileSize * 4, 0);
+  for (int y = 0; y < BlockAtlas::kTileSize; ++y) {
+    for (int x = 0; x < atlas.image.width; ++x) {
+      const std::size_t i = (static_cast<std::size_t>(y) * atlas.image.width + x) * 4;
+      atlas.image.rgba[i + 0] = 0x11;
+      atlas.image.rgba[i + 1] = 0x22;
+      atlas.image.rgba[i + 2] = 0x33;
+      atlas.image.rgba[i + 3] = 0xFF;
+    }
+  }
+  for (std::size_t tile = 0; tile < tiles.size(); ++tile) {
+    atlas.tiles.push_back({std::string("assets/minecraft/textures/block/x.png") + tiles[tile],
+                           tiles[tile]});
+  }
+  return atlas;
+}
+
+std::uint32_t pixel_at(const std::vector<std::uint32_t>& frame, int width, int x, int y) {
+  return frame[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+               static_cast<std::size_t>(x)];
+}
+
+void test_open_screen() {
+  std::string error;
+  ContainerWindow window;
+  check(read_open_screen(open_screen_literal(1, 2, "Chest"), &window, &error),
+        "open_screen with a literal title decodes");
+  check(window.window == 1 && window.menu_type == 2,
+        "the container id comes before the menu id (window 1, menu 2)");
+  check(window.title == "Chest", "a literal title is the screen's title");
+  check(window.open() && window.slots.empty(), "a fresh window is open with no slots yet");
+
+  ContainerWindow furnace;
+  check(read_open_screen(open_screen_translate(4, 5, "container.furnace"), &furnace, &error),
+        "open_screen with a translate title decodes");
+  check(furnace.title == "Furnace",
+        "a known translate key is rendered as its label, not left as the key");
+  check(read_open_screen(open_screen_translate(5, 9, "some.unknown.key"), &furnace, &error),
+        "an unknown translate key still decodes");
+  check(furnace.title == "some.unknown.key",
+        "an unknown translate key is shown as itself");
+
+  window = ContainerWindow{};
+  error.clear();
+  check(!read_open_screen(std::vector<std::uint8_t>{0x01}, &window, &error),
+        "a truncated open_screen is refused");
+}
+
+void test_container_close() {
+  std::string error;
+  ContainerWindow window;
+  check(read_open_screen(open_screen_literal(7, 2, "Chest"), &window, &error),
+        "a window opens before the close is tested");
+  {
+    Writer w;
+    w.varint(3); // another window's id
+    check(read_container_close(std::move(w).take(), &window, &error),
+          "container_close for another window decodes");
+    check(window.open() && window.window == 7,
+          "another window's close does not end the open one");
+  }
+  {
+    Writer w;
+    w.varint(7);
+    check(read_container_close(std::move(w).take(), &window, &error),
+          "container_close for the open window decodes");
+    check(!window.open() && window.title.empty() && window.slots.empty(),
+          "the matching close clears the window");
+  }
+  error.clear();
+  check(!read_container_close(std::vector<std::uint8_t>{}, &window, &error),
+        "a truncated container_close is refused");
+}
+
+void test_content_and_slots() {
+  const int stone = item("minecraft:stone");
+  const int dirt = item("minecraft:dirt");
+  check(stone >= 0 && dirt >= 0, "the item registry has stone and dirt");
+
+  std::string error;
+  ContainerWindow window;
+  PlayerInventory inventory;
+  check(read_open_screen(open_screen_literal(1, 2, "Chest"), &window, &error),
+        "a chest window opens");
+
+  // 27 chest slots then the player's 36 (27 main + 9 hotbar): 63 in all.
+  std::vector<Slot> slots(63);
+  slots[0] = Slot{stone, 3};
+  slots[26] = Slot{dirt, 1};
+  slots[27] = Slot{stone, 64}; // the player's main inventory first slot
+  slots[54] = Slot{dirt, 2};   // the player's first hotbar slot
+  check(read_container_content(content_body(1, 9, slots), &inventory, &error, &window),
+        "the chest's content packet decodes");
+  check(window.window == 1 && window.menu_type == 2 && window.title == "Chest",
+        "the content packet keeps the window open_screen named");
+  check(window.slots_reported == 63 && window.slots.size() == 63,
+        "a chest window is 27 slots plus the player's 36");
+  check(window.non_empty() == 4, "four of the window's slots hold a stack");
+  check(window.slots[0].item == stone && window.slots[0].count == 3,
+        "the chest's first slot is the stack the packet carried");
+  check(window.slots[54].item == dirt && window.slots[54].count == 2,
+        "the player's hotbar starts at slot 54 of a chest window");
+  check(window.state_id == 9, "the window keeps the content packet's state id");
+  check(inventory.non_empty() == 0,
+        "a chest's content does not touch the player menu's slots");
+
+  // The player menu's own content still goes to its own store, and does not
+  // disturb the open window.
+  {
+    std::vector<Slot> menu(46);
+    menu[36] = Slot{dirt, 12};
+    check(read_container_content(content_body(0, 10, menu), &inventory, &error, &window),
+          "the player menu's content decodes while a chest is open");
+    check(inventory.hotbar(0).count == 12, "the player menu takes its own content");
+    check(inventory.slots_reported == 46, "the player menu reports its own 46 slots");
+    check(window.slots[0].count == 3, "the open chest is left as it was");
+  }
+
+  // A second window's content must not overwrite the player menu's reported slot
+  // count: the inventory smoke treats a non-zero count as "the player menu has
+  // arrived", so a chest's 63 would let it draw a menu that never came.
+  {
+    check(read_container_content(content_body(1, 14, slots), &inventory, &error, &window),
+          "another content packet for the open chest decodes");
+    check(inventory.slots_reported == 46,
+          "a chest's content leaves the player menu's reported slot count at 46");
+    check(window.slots.size() == 63, "the chest takes its own content again");
+  }
+
+  // Content for a third window is decoded and dropped.
+  {
+    std::vector<Slot> other(2);
+    other[0] = Slot{stone, 5};
+    check(read_container_content(content_body(3, 11, other), &inventory, &error, &window),
+          "content for a window that is not open decodes");
+    check(window.slots.size() == 63 && window.slots[0].count == 3,
+          "content for a window that is not open is dropped");
+  }
+
+  // A slot update for the open window applies; the state id moves with it.
+  check(read_container_slot(slot_body(1, 12, 5, Slot{dirt, 7}), &inventory, &error, &window),
+        "a slot update for the open window decodes");
+  check(window.slots[5].item == dirt && window.slots[5].count == 7,
+        "the slot update rewrites that window slot");
+  check(window.state_id == 12 && window.updates == 1, "the update is counted with its state");
+  {
+    error.clear();
+    check(!read_container_slot(slot_body(1, 13, 63, Slot{stone, 1}), &inventory, &error,
+                               &window),
+          "a slot outside the open window is refused");
+  }
+}
+
+void test_screen() {
+  const int stone = item("minecraft:stone");
+  const int dirt = item("minecraft:dirt");
+  const BlockAtlas atlas = make_atlas({"block/stone", "block/dirt"});
+
+  std::string error;
+  ContainerWindow window;
+  check(read_open_screen(open_screen_literal(1, 2, "Chest"), &window, &error),
+        "the screen test opens a chest window");
+  std::vector<Slot> slots(63);
+  slots[0] = Slot{stone, 3};
+  slots[26] = Slot{dirt, 1};
+  slots[27] = Slot{stone, 64};
+  PlayerInventory inventory;
+  check(read_container_content(content_body(1, 1, slots), &inventory, &error, &window),
+        "the screen test fills the window");
+
+  const int width = 640, height = 360;
+  std::vector<std::uint32_t> frame(static_cast<std::size_t>(width) * height, 0);
+  ContainerScreenStats stats;
+  draw_container_screen(frame.data(), width, height, window, atlas, &stats);
+  check(stats.drawn, "an open window draws a screen");
+  check(stats.own_slots == 27 && stats.player_slots == 36,
+        "the screen splits the window into its own 27 slots and the player's 36");
+  check(stats.slots == 63, "every slot of the window gets a frame");
+  check(stats.items == 3 && stats.icons == 3, "three stacks draw three atlas icons");
+  check(stats.pixels > 0, "the screen writes pixels");
+  check(stats.title == "Chest", "the screen reports the window's title");
+
+  // The panel is 9 cells wide plus a pad each side, centred; a 63-slot window is
+  // 3 rows, a gap, then 3 main rows and the hotbar.
+  const int panel_w = 9 * 20 + 2 * 8;
+  const int panel_h = 8 + 7 + 8 + (3 * 20 + 6 + 3 * 20 + 4 + 20) + 8;
+  const int panel_x = (width - panel_w) / 2;
+  const int panel_y = (height - panel_h) / 2;
+  check(pixel_at(frame, width, panel_x, panel_y) == 0xFF555555u,
+        "the panel's corner is its own border");
+  check(pixel_at(frame, width, panel_x + 1, panel_y + 1) == 0xFFC6C6C6u,
+        "inside the border the panel is its own fill");
+
+  int title_pixels = 0;
+  for (int y = panel_y + 8; y < panel_y + 8 + 7; ++y) {
+    for (int x = panel_x + 8; x < panel_x + panel_w - 8; ++x) {
+      if (pixel_at(frame, width, x, y) == 0xFF3F3F3Fu)
+        ++title_pixels;
+    }
+  }
+  check(title_pixels > 0, "the window's title is drawn in the panel's top band");
+
+  const int left = panel_x + 8;
+  const int body_top = panel_y + 8 + 7 + 8;
+  check(pixel_at(frame, width, left, body_top) == 0xFF373737u,
+        "the chest's first slot starts its own grid");
+  check(pixel_at(frame, width, left + 2, body_top + 2) == 0xFF112233u,
+        "a chest slot's stack draws its atlas icon");
+  // The player's main rows start below the chest's three.
+  const int player_top = body_top + 3 * 20 + 6;
+  check(pixel_at(frame, width, left, player_top) == 0xFF373737u,
+        "the player's main inventory follows the chest's grid");
+  check(pixel_at(frame, width, left + 2, player_top + 2) == 0xFF112233u,
+        "the player's first stack draws too");
+  // The hotbar is one gap below the main rows.
+  const int hotbar_top = player_top + 3 * 20 + 4;
+  check(pixel_at(frame, width, left, hotbar_top) == 0xFF373737u,
+        "the hotbar row is the last row of the screen");
+
+  // A closed window draws nothing.
+  window.clear();
+  std::vector<std::uint32_t> blank(static_cast<std::size_t>(width) * height, 0);
+  ContainerScreenStats none;
+  draw_container_screen(blank.data(), width, height, window, atlas, &none);
+  check(!none.drawn && none.slots == 0 && none.pixels == 0,
+        "a closed window draws no screen");
+}
+
+} // namespace
+
+int main() {
+  test_open_screen();
+  test_container_close();
+  test_content_and_slots();
+  test_screen();
+  if (failures != 0) {
+    std::printf("client container: %d check(s) failed\n", failures);
+    return 1;
+  }
+  std::printf("client container: all checks passed\n");
+  return 0;
+}

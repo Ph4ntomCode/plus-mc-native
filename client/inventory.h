@@ -74,15 +74,49 @@ struct PlayerInventory {
 // component this build has no decoder for.
 bool read_item_stack(mc::net::Reader& reader, ItemStack* out, std::string* error);
 
+// A window the server opened over the player menu (Phase 14C, the container
+// screens): `open_screen` names it, `container_set_content` fills it, a
+// `container_set_slot` mutates it and `container_close` ends it. A chest is 27
+// slots followed by the player's 36; a furnace is 3 followed by the same 36.
+// The client keeps the contents so the screen has something to draw, and so a
+// slot packet addressed to this window is not mistaken for the player's.
+struct ContainerWindow {
+  int window = -1;    // -1 when no window is open
+  int menu_type = -1; // the menu registry id open_screen named
+  int state_id = 0;
+  std::string title; // the component's text (a literal, or a known translate key)
+  std::vector<ItemStack> slots;
+  int slots_reported = 0;
+  int updates = 0;
+
+  bool open() const {
+    return window >= 0;
+  }
+  int non_empty() const;
+  void clear();
+};
+
+// open_screen: [varint container id][varint menu type][text component]. The id
+// comes first — ClientboundOpenScreenPacket's own field order, and reading the
+// menu id as the window id is the mistake `docs/PHASE14.md` §2j records.
+bool read_open_screen(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                      std::string* error);
+
+// container_close (clientbound): [varint container id]. Clears the matching
+// window; another id's close is ignored.
+bool read_container_close(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                          std::string* error);
+
 // container_set_content: [varint window][varint state][varint count]
 // [stacks...][carried stack]. Applies the menu only when the window is the
-// player menu (container 0); another window's content is decoded and dropped,
-// and `out->window` still records that it was not the player's.
+// player menu (container 0). Another window's content is decoded into `window`
+// when that is the window it names, and dropped otherwise; `out->window` still
+// records that it was not the player's.
 bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInventory* out,
-                            std::string* error);
+                            std::string* error, ContainerWindow* window = nullptr);
 
 // container_set_slot: [varint window][varint state][i16 slot][stack].
 bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory* out,
-                         std::string* error);
+                         std::string* error, ContainerWindow* window = nullptr);
 
 } // namespace mc::client

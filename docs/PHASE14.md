@@ -6,9 +6,9 @@ window, the frame loop and the first rendered frame — 14B-2, the title screen,
 meshing with a first-person camera on a server's spawn batch, 14B-6, mouse look
 and WASD/jump movement over that batch, and 14B-5b, the streaming world that
 replaces the batch as the player walks, are delivered here. 14B is complete, and
-so are 14C-1, block break/place (§2h), 14C-2, other entities (§2i), and 14C-3,
-the player's inventory and the hotbar (§2j); the rest of 14C, 14D and 14E are
-not.**
+so are 14C-1, block break/place (§2h), 14C-2, other entities (§2i), 14C-3, the
+player's inventory and the hotbar (§2j), and 14C-4, the container screens
+(§2k); the rest of 14C, 14D and 14E are not.**
 
 The plan and the milestone gates are [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); this
 document records what was built, the two owner decisions behind it, and the
@@ -739,6 +739,105 @@ asked. `ctest -R inventory-stream` and `ctest -R client-inventory` are the two
 tests; the focused run of the client and world suites around this slice is in
 §3.
 
+## 2k. The container screens (14C-4)
+
+A block menu the server opens is now a window the client keeps and draws. 14C-3
+decoded a chest's content packet and dropped it; `open_screen` was not read at
+all, so the client could not know a chest had been opened.
+
+- **The wire side** (`client/inventory.{h,cpp}`). `ContainerWindow` holds the
+  window `open_screen` names — its id, menu registry id, title, state id and
+  slots — and `read_open_screen` reads the packet in its own field order:
+  `[container id][menu type][title component]`. **The container id comes first**;
+  reading the menu id as the window id is the mistake §2j records, so the unit
+  test pins the pair rather than the title alone. The title is an NBT text
+  component: a literal is a bare `TAG_String`, a translatable one is a compound
+  whose `translate` key is rendered through a small table of the keys this
+  server's menus use (`container.chest` -> `Chest`, `container.upgrade` ->
+  `Upgrade Gear`, ...). A key the table does not know is shown as itself — a
+  vanilla client with no language entry does the same — and every other entry is
+  skipped by its own tag type, so the packet either consumes exactly its bytes
+  or is refused. `read_container_close` clears the window it names and no other.
+  The content and slot readers take an optional `ContainerWindow*`: a chest's
+  packet is 27 slots then the player's 36 (63 in all), it fills that window and
+  leaves the player menu alone, a slot update rewrites its slot and is refused
+  outside them (with the error naming the slot), and content for a window that
+  is not open is decoded and dropped exactly as the player menu's used to be.
+- **The session** (`client/headless_client.cpp`). `LiveSession` applies
+  `open_screen` and `container_close` in `poll`, counts both, and hands its
+  window store to the content and slot readers, so the store is whatever the
+  socket delivered. `close_container()` sends the serverbound `container_close`
+  (0x13) for the open window and forgets it locally; the server's own close of
+  the same window is idempotent. Escape closes the screen first and releases the
+  mouse second, as the game's does.
+- **One slot drawing, two canvases** (`client/slot_draw.{h,cpp}`). The hotbar
+  and the container screen draw the same slot — a 20-pixel frame with a one-pixel
+  edge, the stack's atlas tile inset two pixels, its count in the bottom-right
+  corner with the game's drop shadow — and 14C-3 and 14C-4 had written that
+  twice. It is now one file: `hotbar.cpp` is the row's placement and the selected
+  slot's white edge, `container_screen.cpp` is the panel and the two grids, and
+  `item_icon_tile` (the `block/<name>`, `_top`, `_side` convention the mesher
+  uses) lives beside them rather than in the hotbar.
+- **A window's content cannot touch the player menu's reported slot count.**
+  `read_container_content` used to write the packet's count before it knew the
+  window, so a chest's 63 overwrote the player menu's 46 — and a client that
+  treats a non-zero count as "the player menu has arrived" would have drawn a
+  hotbar from a menu it never received. The count now moves only in the player
+  menu's branch; the window id and state id still record what the socket said,
+  which is what recognises a slot update for another window.
+- **The screen** (`client/container_screen.{h,cpp}`). A centred titled panel
+  (a light fill with its own border), the window's own slots in a 9-wide grid,
+  then the player's three main rows and the hotbar below them with the same
+  gaps the game uses. Each slot is a frame, a stack's block texture from the
+  prepared-cache atlas (the hotbar's own name conventions) and its count. The
+  drawing is a pure function of the buffer, the size, the window and the atlas —
+  no SDL, no clock — so the unit test compares its pixels. A window that is not
+  open draws nothing, and a frame too small for the panel clips it rather than
+  drawing outside the buffer.
+- **The smoke and the test.** `--world-container <ppm>` is the end-to-end path:
+  the creative seed gains a chest in slot 5, the client breaks the block under
+  its feet, places the chest into the hole from the block below it (the
+  interaction smoke's own click path), right-clicks the placed chest, and waits
+  for `open_screen` **and** the content packet before the one frame is drawn. A
+  right click on a container is the server's open path; it never places a block
+  against the chest.
+
+```
+$ ./build-fresh/plusmc-client-container-test
+client container: all checks passed
+  open_screen: literal and translate titles, window before menu, truncation
+  content: 63 slots, the player menu untouched, another window dropped
+  slots: an update applied, one outside the window refused
+  close: only the named window; the screen: 27+36 frames, icons, title, pixels
+
+$ python3 tests/container_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 61630
+  window 1 'Chest' (menu 2), 63 slots, 5 stacks, screen drew 63 slots / 2 icons /
+    60974 pixels after 0 ms (run 2.6 s)
+  frame: 9460 panel pixels, 5236 slot-edge pixels, 66 title pixels
+container stream: all checks passed
+```
+
+The 0 ms is the wait: the window's content was already in the socket when the
+smoke asked — a chest's open is answered before the client can round-trip again.
+The five stacks are the creative seeds in the player's half of the window; the
+chest itself is empty, and two of the five have a block texture in the synthetic
+cache, which is what the icon count reports.
+
+A click while the screen is open goes nowhere at all: it is not a dig or a
+placement for the crosshair behind it (which is what keeps a click from breaking
+the chest the window shows), and it is not yet a menu click either.
+
+What is *not* claimed: **a click inside the window is not sent.** The screen
+shows the server's window and an Escape sends the close, but taking a stack out
+of a chest needs `container_click`'s changed-slot list, button and click type,
+and the state id the server validates against — that, and the furnace family's
+data slots (fuel, progress, the stonecutter's recipe index), are the next slice.
+Nor does this slice revisit the custom-name component's NBT walker that 14C-3
+left in place; the component reader here reads its own NBT strings at
+`DataOutput.writeUTF`'s u16 length, which is what the server's component writer
+emits.
+
 ## 3. Evidence
 
 ```
@@ -1278,9 +1377,21 @@ five-test `-j 5` group in 70.42 s; `raid`, `double-chest` and
 `translated-item-visibility-774` pass in 264.29 s together, 774 alone in
 25.32 s. `translated-item-visibility-776` passed in all four (37.97, 46.72,
 47.76, 43.77 s). None of these runs replaces the 1485.43 s green run; they are
-why load tolerance is still open, and `advancement-wire` and
-`protocol-robustness`, red in every run at this width, want the same treatment
-the take and reach arms got.
+why load tolerance is still open.
+
+`advancement-wire` and `protocol-robustness`, red in every one of those runs,
+have since had the same treatment the take and reach arms got. Every flush wait
+now ends at a barrier pong that cannot be written before the tick which
+produces the flush — the xp read ends on its own `set_score`, because the world
+tick writes it and the packet clock cannot — and the robustness suite's SIGTERM
+close ends on the shutdown's log progress, failing only after 60 s without a
+new line. A full `-j 32` run with those waits passed both (`advancement-wire`
+81.30 s, `protocol-robustness` 81.12 s) in 217 passed, 3 gated skips and 3
+failed: `t0-config` (the canonical `/reply` feedback), `client-window`, and
+`translated-item-visibility-776`, whose translated take named entity 4 where
+phase A had seen the drop as entity 3. (CTest's own summary says "3 tests
+failed out of 223", which counts the three gated skips as passed; the table
+above and this line count them separately, so 217 + 3 + 3 = 223.)
 
 ## 4. What 14B still needs, in order
 
@@ -1309,10 +1420,11 @@ the take and reach arms got.
    pruning the columns a centre move took away.
 6. Then 14C (interaction, entities, inventory), 14D (presentation), 14E (mods,
    launcher packaging). 14C-1, block break/place, is done (§2h), 14C-2, the
-   entity relay and its billboards, is done (§2i), and 14C-3, the player's
-   inventory and the hotbar, is done (§2j). Next are the container screens on
-   top of that store (a chest's or furnace's window, which this slice decodes
-   and drops), then server-authoritative physics.
+   entity relay and its billboards, is done (§2i), 14C-3, the player's inventory
+   and the hotbar, is done (§2j), and 14C-4, the container screens, is done
+   (§2k). Next are the clicks inside a container window (which need the
+   container_click body's changed-slot list and the state id it echoes) and the
+   menus' own data slots, then server-authoritative physics.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

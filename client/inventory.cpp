@@ -33,6 +33,26 @@ constexpr std::uint32_t kMaxItemId = 1u << 20;
 
 bool skip_nbt_payload(mc::net::Reader& reader, std::uint8_t type, int depth, std::string* error);
 
+// An NBT string is a u16 length and that many UTF-8 bytes (DataOutput.writeUTF),
+// not the protocol's varint string. A text component's names and values are NBT
+// — `Writer::component_text` writes exactly that — so a label read with
+// `Reader::string` would leave the stream one byte short per string.
+bool read_nbt_string(mc::net::Reader& reader, std::string* out, std::string* error) {
+  std::uint16_t length = 0;
+  if (!reader.u16(&length)) {
+    *error = "an NBT string's length is truncated";
+    return false;
+  }
+  std::vector<std::uint8_t> bytes;
+  if (!reader.bytes(length, &bytes)) {
+    *error = "an NBT string is truncated";
+    return false;
+  }
+  if (out != nullptr)
+    out->assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
+}
+
 bool skip_nbt_string(mc::net::Reader& reader, std::string* error) {
   std::string text;
   if (!reader.string(&text)) {
@@ -491,6 +511,77 @@ bool skip_component_value(mc::net::Reader& reader, std::uint32_t type, std::stri
   }
 }
 
+// A menu title's translate key, as the client's own language file would render
+// it. This build ships no language table, so the keys the server's menus use
+// are named here and an unknown key is shown as itself (which is what a vanilla
+// client does with a key its language file does not have).
+std::string translate_label(const std::string& key) {
+  static constexpr const char* kTitles[][2] = {
+      {"container.chest", "Chest"},
+      {"container.chestDouble", "Large Chest"},
+      {"container.barrel", "Barrel"},
+      {"container.enderchest", "Ender Chest"},
+      {"container.furnace", "Furnace"},
+      {"container.blast_furnace", "Blast Furnace"},
+      {"container.smoker", "Smoker"},
+      {"container.brewing", "Brewing Stand"},
+      {"container.crafting", "Crafting"},
+      {"container.upgrade", "Upgrade Gear"},
+      {"container.stonecutter", "Stonecutter"},
+      {"container.enchant", "Enchant"},
+      {"container.repair", "Repair & Name"},
+      {"container.dispenser", "Dispenser"},
+      {"container.dropper", "Dropper"},
+      {"container.hopper", "Item Hopper"},
+      {"container.shulkerBox", "Shulker Box"},
+  };
+  for (const auto& entry : kTitles) {
+    if (key == entry[0])
+      return entry[1];
+  }
+  return key;
+}
+
+// A text component as the wire carries it (NbtIo.writeAnyTag): a bare TAG_String
+// is the literal, otherwise a compound whose `text` is the literal or whose
+// `translate` is a key. Only the label is kept, so every other entry is skipped
+// by its own tag type; a tree this does not understand still consumes exactly
+// its bytes or is refused.
+bool read_component_label(mc::net::Reader& reader, std::string* out, std::string* error) {
+  std::uint8_t tag = 0;
+  if (!reader.u8(&tag)) {
+    *error = "a text component is truncated";
+    return false;
+  }
+  if (tag == 0x08) // TAG_String: the literal component
+    return read_nbt_string(reader, out, error);
+  if (tag != 0x0A) { // TAG_Compound
+    *error = "a text component is neither a string nor a compound";
+    return false;
+  }
+  for (;;) {
+    std::uint8_t child = 0;
+    if (!reader.u8(&child)) {
+      *error = "a text component is truncated";
+      return false;
+    }
+    if (child == 0)
+      return true; // TAG_End
+    std::string name;
+    if (!read_nbt_string(reader, &name, error))
+      return false;
+    if (child == 0x08 && (name == "text" || name == "translate")) {
+      std::string value;
+      if (!read_nbt_string(reader, &value, error))
+        return false;
+      if (name == "text" || out->empty())
+        *out = name == "translate" ? translate_label(value) : value;
+    } else if (!skip_nbt_payload(reader, child, 1, error)) {
+      return false;
+    }
+  }
+}
+
 } // namespace
 
 int PlayerInventory::non_empty() const {
@@ -575,8 +666,60 @@ bool read_item_stack(mc::net::Reader& reader, ItemStack* out, std::string* error
   return true;
 }
 
+int ContainerWindow::non_empty() const {
+  int count = 0;
+  for (const ItemStack& stack : slots) {
+    if (!stack.empty())
+      ++count;
+  }
+  return count;
+}
+
+void ContainerWindow::clear() {
+  window = -1;
+  menu_type = -1;
+  state_id = 0;
+  title.clear();
+  slots.clear();
+  slots_reported = 0;
+  updates = 0;
+}
+
+bool read_open_screen(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                      std::string* error) {
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0, menu_type = 0;
+  if (!reader.varint(&window) || !reader.varint(&menu_type)) {
+    *error = "Open Screen is truncated";
+    return false;
+  }
+  std::string title;
+  if (!read_component_label(reader, &title, error)) {
+    *error = "Open Screen title: " + *error;
+    return false;
+  }
+  out->clear();
+  out->window = static_cast<int>(window);
+  out->menu_type = static_cast<int>(menu_type);
+  out->title = std::move(title);
+  return true;
+}
+
+bool read_container_close(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                          std::string* error) {
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0;
+  if (!reader.varint(&window)) {
+    *error = "Container Close is truncated";
+    return false;
+  }
+  if (out->window == static_cast<int>(window))
+    out->clear();
+  return true;
+}
+
 bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInventory* out,
-                            std::string* error) {
+                            std::string* error, ContainerWindow* window_store) {
   mc::net::Reader reader(body);
   std::uint32_t window = 0, state = 0, count = 0;
   if (!reader.varint(&window) || !reader.varint(&state) || !reader.varint(&count)) {
@@ -601,15 +744,27 @@ bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInvento
     *error = "Set Container Content carried stack: " + *error;
     return false;
   }
-  // Only the player menu is this client's inventory. Another window's content
-  // (a chest, a furnace) is decoded and dropped; the window id records that it
-  // was not the player's, so a slot update for it is dropped too.
+  // Only the player menu (window 0) is this client's inventory. `window` and
+  // `state_id` record what the socket last said, so a slot update for another
+  // window is recognised and dropped; but the reported slot count is the player
+  // menu's own, and another window's content must not overwrite it — a client
+  // that waits for a non-zero count (the inventory smoke does) would otherwise
+  // draw a hotbar from a menu it never received.
   out->window = static_cast<int>(window);
   out->state_id = static_cast<int>(state);
-  out->slots_reported = static_cast<int>(count);
   ++out->syncs;
-  if (window != 0)
+  if (window != 0) {
+    // A chest, a furnace or another block menu: the screen for the window
+    // `open_screen` named keeps the stacks. Content for a window that is not the
+    // open one has been decoded, and is dropped.
+    if (window_store != nullptr && window_store->window == static_cast<int>(window)) {
+      window_store->state_id = static_cast<int>(state);
+      window_store->slots_reported = static_cast<int>(count);
+      window_store->slots.assign(decoded, decoded + count);
+    }
     return true;
+  }
+  out->slots_reported = static_cast<int>(count);
   for (int i = 0; i < kPlayerMenuSlots; ++i)
     out->slots[i] = i < static_cast<int>(count) ? decoded[i] : ItemStack{};
   out->carried = carried;
@@ -617,7 +772,7 @@ bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInvento
 }
 
 bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory* out,
-                         std::string* error) {
+                         std::string* error, ContainerWindow* window_store) {
   mc::net::Reader reader(body);
   std::uint32_t window = 0, state = 0;
   std::uint16_t slot = 0;
@@ -631,8 +786,21 @@ bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory*
     return false;
   }
   out->state_id = static_cast<int>(state);
-  if (window != 0)
+  if (window != 0) {
+    if (window_store == nullptr || window_store->window != static_cast<int>(window))
+      return true;
+    const int container_slot = static_cast<std::int16_t>(slot);
+    if (container_slot < 0 ||
+        container_slot >= static_cast<int>(window_store->slots.size())) {
+      *error = "Set Container Slot names slot " + std::to_string(container_slot) +
+               ", which the open window does not have";
+      return false;
+    }
+    window_store->slots[static_cast<std::size_t>(container_slot)] = stack;
+    window_store->state_id = static_cast<int>(state);
+    ++window_store->updates;
     return true;
+  }
   const int menu_slot = static_cast<std::int16_t>(slot);
   if (menu_slot < 0 || menu_slot >= kPlayerMenuSlots) {
     *error = "Set Container Slot names menu slot " + std::to_string(menu_slot) +

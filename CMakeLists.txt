@@ -85,6 +85,7 @@ add_executable(plusmc-client
   client/chunk_data.cpp
   client/chunk_mesh.cpp
   client/chunk_store.cpp
+  client/container_screen.cpp
   client/entity_store.cpp
   client/hotbar.cpp
   client/inventory.cpp
@@ -97,6 +98,7 @@ add_executable(plusmc-client
   client/player.cpp
   client/png.cpp
   client/sha1.cpp
+  client/slot_draw.cpp
   client/window.cpp)
 target_link_libraries(plusmc-client PRIVATE plusmc-core ZLIB::ZLIB)
 # The vanilla asset loader parses the game's asset index with the same small
@@ -1552,6 +1554,7 @@ if(BUILD_TESTING)
   add_executable(plusmc-client-inventory-test
     ${CMAKE_CURRENT_SOURCE_DIR}/client/inventory.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client/hotbar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/slot_draw.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client/pixel_font.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_inventory_test.cpp)
   target_link_libraries(plusmc-client-inventory-test PRIVATE plusmc-core)
@@ -1562,6 +1565,26 @@ if(BUILD_TESTING)
     target_compile_options(plusmc-client-inventory-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME client-inventory COMMAND plusmc-client-inventory-test)
+
+  # 14C's container-screen slice: open_screen (the window id comes before the
+  # menu id), the content a chest window carries (its own 27 slots then the
+  # player's 36), a slot update against that window, container_close, and the
+  # screen drawn on a raw pixel buffer. No SDL, no socket, no cache.
+  add_executable(plusmc-client-container-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/inventory.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/container_screen.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/hotbar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/slot_draw.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/pixel_font.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_container_test.cpp)
+  target_link_libraries(plusmc-client-container-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-container-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-container-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-container COMMAND plusmc-client-container-test)
 
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
@@ -1725,6 +1748,14 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inventory_stream_test.py
               $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
     set_tests_properties(inventory-stream PROPERTIES LABELS "static")
+    # 14C's container-screen slice: a real server opens a chest this client placed
+    # through the click path, the client keeps the window's 63 slots off the wire,
+    # and the one frame it draws is that screen.
+    add_test(NAME container-stream
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/container_stream_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(container-stream PROPERTIES LABELS "static")
 
     # The read side of the same tree: block models and PNGs resolve from a
     # prepared assets directory without reopening the client jar.

@@ -62,6 +62,9 @@ void usage(const char* program) {
             << "  --world-interact <ppm>\n"
             << "  --world-entities <ppm> [--entity-removed <ppm>] [--entity-wait-ms <ms>]\n"
             << "  --world-inventory <ppm>\n"
+            << "  --world-container <ppm> [--container-wait-ms <ms>]\n"
+            << "                      Place a chest, open it and draw the container screen\n"
+            << "                      the server opens, then write one frame as a PPM\n"
             << "                      Join, break the block under the player and place a\n"
             << "                      block back into the hole through the real click path,\n"
             << "                      write one frame as a PPM, then exit\n"
@@ -344,6 +347,26 @@ int main(int argc, char** argv) {
       window_options.width = 640;
       window_options.height = 360;
       window_options.screenshot.assign(value);
+    } else if (arg == "--world-container") {
+      const std::string_view value = next("--world-container");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-container needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_container = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--container-wait-ms") {
+      const std::string_view value = next("--container-wait-ms");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --container-wait-ms needs a number\n";
+        return 2;
+      }
+      window_options.container_wait_ms = std::atoi(std::string(value).c_str());
     } else if (arg == "--entity-removed") {
       const std::string_view value = next("--entity-removed");
       if (value.empty()) {
@@ -561,6 +584,22 @@ int main(int argc, char** argv) {
                 << ",\"held_item\":\"" << json_escape(window_summary.held_item) << "\""
                 << ",\"held_count\":" << window_summary.held_count
                 << ",\"inventory_wait_ms\":" << window_summary.inventory_wait_ms
+                << ",\"container_window\":" << window_summary.container_window
+                << ",\"container_menu\":" << window_summary.container_menu
+                << ",\"container_title\":\""
+                << json_escape(window_summary.container_title) << "\""
+                << ",\"container_slots\":" << window_summary.container_slots
+                << ",\"container_updates\":" << window_summary.container_updates
+                << ",\"container_items\":" << window_summary.container_items
+                << ",\"container_screen_slots\":" << window_summary.container_screen_slots
+                << ",\"container_screen_icons\":" << window_summary.container_screen_icons
+                << ",\"container_screen_pixels\":" << window_summary.container_screen_pixels
+                << ",\"container_wait_ms\":" << window_summary.container_wait_ms
+                << ",\"container_broken\":\""
+                << json_escape(window_summary.container_broken) << "\""
+                << ",\"container_block\":\""
+                << json_escape(window_summary.container_block) << "\""
+                << ",\"container_opens\":" << window_summary.container_opens
                 << ",\"interact_picks\":" << window_summary.interact_picks
                 << ",\"interact_breaks\":" << window_summary.interact_breaks
                 << ",\"interact_places\":" << window_summary.interact_places

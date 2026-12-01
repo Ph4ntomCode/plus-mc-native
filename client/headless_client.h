@@ -113,6 +113,8 @@ public:
     int block_updates = 0; // block updates that changed a held cell
     int acks = 0;        // block-interaction sequence acks
     int inventory_packets = 0; // container content / slot packets applied
+    int windows_opened = 0;    // open_screen packets applied (a chest, a furnace)
+    int windows_closed = 0;    // container_close packets that ended the window
     bool teleported = false;
     bool closed = false; // the server disconnected or the socket ended
   };
@@ -180,6 +182,15 @@ public:
   // The player menu as the server described it (container_set_content and
   // container_set_slot): slots 36..44 are the hotbar the HUD draws.
   const PlayerInventory& inventory() const { return inventory_; }
+  // The block menu the server opened over it (14C, the container screens): its
+  // id, menu type, title and slots while open, and cleared once the server
+  // closes it or the client does.
+  const ContainerWindow& container() const { return container_; }
+  int windows_opened() const { return windows_opened_; }
+  int windows_closed() const { return windows_closed_; }
+  // Sends container_close for the open window and forgets it locally; the
+  // server's own close is idempotent. False when no window is open.
+  bool close_container();
   int packets_sent_blocks() const { return next_sequence_ - 1; }
   int ignored_packets() const { return ignored_packets_; }
   const Spawn& spawn() const { return spawn_; }
@@ -209,6 +220,9 @@ private:
   int ignored_packets_ = 0;
   EntityStore entities_;
   PlayerInventory inventory_;
+  ContainerWindow container_;
+  int windows_opened_ = 0;
+  int windows_closed_ = 0;
   int entity_spawns_ = 0;
   int entity_removals_ = 0;
   int entity_moves_ = 0;
