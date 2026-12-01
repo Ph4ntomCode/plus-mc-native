@@ -5,12 +5,13 @@ which gate step catches it.
 
 `tests/tier_b_gate_test.py` asserts *values* now — the 1.424 of
 CombatRules.getDamageAfterAbsorb, `story/mine_stone`'s `get_stone` obtained,
-`mined/dirt` = 1, amplifier 1 for 400 ticks — rather than the arrival of some
-packet. A value assertion is only worth its line if it goes red when the value
-is wrong, and that is not something the gate itself can show: it passes on a
-correct engine and says nothing about a broken one. This tool closes the other
-direction. Each probe reverts one engine path, rebuilds, runs the gate, and
-reports the step that failed and the assertion that failed in it.
+`mined/dirt` = 1, amplifier 1 for 400 ticks, Sharpness III on the held sword —
+rather than the arrival of some packet. A value assertion is only worth its line
+if it goes red when the value is wrong, and that is not something the gate itself
+can show: it passes on a correct engine and says nothing about a broken one. This
+tool closes the other direction. Each probe reverts one engine path, rebuilds,
+runs the gate, and reports the step that failed and the assertion that failed in
+it.
 
 The scratch copy is the whole working tree (uncommitted changes included) without
 `build*`, `data`, `.git`, `dist`, `logs` and `world`; `data/` is symlinked back
@@ -27,9 +28,10 @@ from proving something weaker than it claims.
 
 Usage:
     tools/mutation_probe.py                       # every probe
-    tools/mutation_probe.py --only armor,amplifier
+    tools/mutation_probe.py --only armor,enchant
     tools/mutation_probe.py --list
     tools/mutation_probe.py --scratch /tmp/plusmc-probe --keep   # reuse a copy
+    tools/mutation_probe.py --only enchant --dry-run             # check staleness
 
 The first run pays a full build of `plusmc` in the scratch tree; later runs with
 the same `--scratch` are incremental. Each gate run takes a few minutes, so a
@@ -137,14 +139,19 @@ PROBES = [
              "  (void)amplifier; // MUTATION amplifier: the packet never carries it\n"
              "  w.varint(0u);"),
     ),
+    # The enchantment step's own value: `/enchant sharpness 3` on a fresh sword
+    # takes ItemStack::set_enchantment's insert branch, so a level that is not the
+    # one asked for is exactly the "one enchantment at level 3" assertion failing.
+    Probe(
+        name="enchant",
+        path="src/world/item.cpp",
+        pins="enchantments: `/enchant sharpness 3` puts one enchantment at level 3 on the sword",
+        section="enchantments:",
+        hint="must carry one enchantment at level 3",
+        old="  entry.level = level;\n",
+        new="  entry.level = 1; // MUTATION enchant: the requested level is dropped\n",
+    ),
 ]
-
-
-def by_name(name: str) -> Probe:
-    for probe in PROBES:
-        if probe.name == name:
-            return probe
-    raise KeyError(name)
 
 
 def skip_ignored(directory: str, names: list[str]) -> set[str]:
@@ -164,62 +171,60 @@ def prepare_scratch(scratch: Path) -> None:
     shutil.copytree(REPO, scratch, ignore=skip_ignored, symlinks=True)
     if (REPO / "data").is_dir():
         os.symlink(REPO / "data", scratch / "data")
-    sources = len(list(scratch.glob("src/**/*.cpp")))
-    print(f"  {sources} sources under src/ ({len(list((REPO / 'src').glob('**/*.cpp')))} in the tree)")
-    if sources == 0:
-        raise SystemExit(f"the copy at {scratch} has no sources; remove it and retry")
+    copied = len(list(scratch.glob("src/**/*.cpp")))
+    sources = len(list((REPO / "src").glob("**/*.cpp")))
+    if copied != sources:
+        raise SystemExit(f"the copy at {scratch} has {copied}/{sources} sources; remove it and retry")
+    print(f"  {sources} sources under src/")
 
 
 def as_text(chunk: str | bytes | None) -> str:
-    """TimeoutExpired hands its partial output back as bytes on some Pythons."""
-    if chunk is None:
-        return ""
-    return chunk if isinstance(chunk, str) else chunk.decode(errors="replace")
+    """A timeout hands its partial output back as bytes on some Pythons."""
+    return chunk if isinstance(chunk, str) else (chunk or b"").decode(errors="replace")
 
 
-def run(cmd: list[str], cwd: Path, log: Path, timeout: float | None = None) -> bool:
-    """Run a command, keeping its output in `log`; print the tail when it fails."""
-    started = time.time()
+def run(cmd: list[str], cwd: Path, timeout: float | None = None) -> tuple[int | None, str]:
+    """A command's (exit status, combined output); the status is None on a timeout."""
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, proc.stdout + proc.stderr
     except subprocess.TimeoutExpired as expired:
-        log.write_text(f"{' '.join(cmd)}\nTIMEOUT after {timeout}s\n{as_text(expired.stdout)}")
-        print(f"  TIMEOUT after {timeout}s: {' '.join(cmd)}")
-        return False
-    log.write_text(proc.stdout + proc.stderr)
-    print(f"  {' '.join(cmd[:3])}... exit {proc.returncode} in {time.time() - started:.0f}s")
-    if proc.returncode != 0:
-        tail = (proc.stdout + proc.stderr).strip().splitlines()[-15:]
-        print("\n".join("    " + line for line in tail))
-    return proc.returncode == 0
+        return None, as_text(expired.stdout) + as_text(expired.stderr)
+
+
+def checked(cmd: list[str], cwd: Path, log: Path, timeout: float | None = None) -> bool:
+    """`run` one build step with its output in `log`; print the tail when it fails."""
+    started = time.time()
+    status, output = run(cmd, cwd, timeout)
+    log.write_text(output)
+    outcome = "TIMEOUT" if status is None else f"exit {status}"
+    print(f"  {' '.join(cmd[:3])}... {outcome} in {time.time() - started:.0f}s")
+    if status != 0:
+        print("\n".join("    " + line for line in output.strip().splitlines()[-15:]))
+    return status == 0
 
 
 def build(scratch: Path, jobs: int, log: Path) -> bool:
     out = scratch / "build"
     if not (out / "CMakeCache.txt").exists():
-        configured = run(["cmake", "-S", str(scratch), "-B", str(out), "-G", "Ninja",
-                          "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"],
-                         scratch, log.with_name(log.stem + "-configure.log"))
-        if not configured:
+        configure = ["cmake", "-S", str(scratch), "-B", str(out), "-G", "Ninja",
+                     "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"]
+        if not checked(configure, scratch, log.with_name(log.stem + "-configure.log")):
             return False
-    return run(["ninja", "-C", str(out), "-j", str(jobs), "plusmc"], scratch, log)
+    return checked(["ninja", "-C", str(out), "-j", str(jobs), "plusmc"], scratch, log)
 
 
-def gate(scratch: Path, timeout: float) -> tuple[int | None, str]:
-    """Run the Tier-B gate against the scratch binary; (exit status, output)."""
+def gate(scratch: Path, timeout: float, log: Path) -> tuple[int | None, str]:
+    """The Tier-B gate against the scratch binary, its output kept in `log`."""
     binary = scratch / "build" / "src" / "plusmc"
-    try:
-        proc = subprocess.run([sys.executable, str(GATE), str(binary)], cwd=scratch,
-                              capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as expired:
-        return None, as_text(expired.stdout) + as_text(expired.stderr)
-    return proc.returncode, proc.stdout + proc.stderr
+    status, output = run([sys.executable, str(GATE), str(binary)], scratch, timeout)
+    log.write_text(output)
+    return status, output
 
 
 def failing_section(line: int) -> str:
     """The gate's `# --- N. step: ...` header above `line`, as the step's name."""
-    lines = (REPO / GATE).read_text().splitlines()
-    for text in reversed(lines[:line]):
+    for text in reversed((REPO / GATE).read_text().splitlines()[:line]):
         match = SECTION_HEADER.match(text.strip())
         if match:
             return match.group(1).strip()
@@ -227,39 +232,30 @@ def failing_section(line: int) -> str:
 
 
 def readout(output: str) -> tuple[str | None, str | None, str | None]:
-    """(last step passed, failing step section, failing assertion) from a gate run."""
-    last_step = None
-    for text in output.splitlines():
-        match = STEP_LINE.match(text)
-        if match:
-            last_step = f"[{int(match.group(1)):>2}] {match.group(2)}"
-    assertion = None
-    for text in output.splitlines():
-        match = ASSERTION_LINE.match(text)
-        if match:
-            assertion = match.group(1)
-    section = None
+    """(last step passed, failing step's section, failing assertion) of a gate run."""
+    lines = output.splitlines()
+    steps = [f"[{int(m.group(1)):>2}] {m.group(2)}"
+             for m in map(STEP_LINE.match, lines) if m]
+    assertions = [m.group(1) for m in map(ASSERTION_LINE.match, lines) if m]
     frames = GATE_FRAME.findall(output)
-    if frames:
-        section = failing_section(int(frames[-1][1]))
-    return last_step, section, assertion
+    return (steps[-1] if steps else None,
+            failing_section(int(frames[-1][1])) if frames else None,
+            assertions[-1] if assertions else None)
 
 
 def write_pristine(scratch: Path, rel: str) -> None:
     """Restore a file from the real tree and make it newer than the mutant's object."""
-    target = scratch / rel
-    shutil.copyfile(REPO / rel, target)
-    os.utime(target, None)
+    shutil.copyfile(REPO / rel, scratch / rel)
+    os.utime(scratch / rel, None)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Revert each engine path the Tier-B gate pins and report the step that catches it.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Probes: " + ", ".join(p.name for p in PROBES))
+        description="Revert each engine path the Tier-B gate pins and report the step that catches it.")
     parser.add_argument("--only", default="", metavar="NAMES",
                         help="comma-separated probes to run (default: all)")
     parser.add_argument("--list", action="store_true", help="print the probes and exit")
+    parser.add_argument("--dry-run", action="store_true", help="only check each probe's text")
     parser.add_argument("--scratch", metavar="DIR", help="scratch tree to build in (reused if it exists)")
     parser.add_argument("--keep", action="store_true", help="keep the scratch tree")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="build parallelism")
@@ -273,19 +269,24 @@ def main() -> int:
             print(f"{probe.name:<11} {probe.path:<30} {probe.pins}")
         return 0
 
+    probes = {probe.name: probe for probe in PROBES}
     chosen = PROBES
     if args.only:
-        try:
-            chosen = [by_name(name.strip()) for name in args.only.split(",") if name.strip()]
-        except KeyError as missing:
-            print(f"unknown probe {missing}; --list shows them", file=sys.stderr)
+        names = [name.strip() for name in args.only.split(",") if name.strip()]
+        unknown = [name for name in names if name not in probes]
+        if unknown:
+            print(f"unknown probe(s) {', '.join(unknown)}; --list shows them", file=sys.stderr)
             return 2
+        chosen = [probes[name] for name in names]
 
     for probe in chosen:
         if (REPO / probe.path).read_text().count(probe.old) != 1:
             print(f"stale probe `{probe.name}`: its text is not in {probe.path} exactly once",
                   file=sys.stderr)
             return 2
+    if args.dry_run:
+        print(f"{len(chosen)} probe(s) current")
+        return 0
 
     scratch = Path(args.scratch).resolve() if args.scratch else \
         Path(tempfile.mkdtemp(prefix="plusmc-probe-"))
@@ -297,8 +298,7 @@ def main() -> int:
     if not build(scratch, args.jobs, log_dir / "control-build.log"):
         print("the pristine build failed; nothing to probe", file=sys.stderr)
         return 1
-    status, output = gate(scratch, args.timeout)
-    (log_dir / "control-gate.log").write_text(output)
+    status, output = gate(scratch, args.timeout, log_dir / "control-gate.log")
     last_step, _section, assertion = readout(output)
     if status != 0:
         print(f"the gate is not green before any probe (exit {status}); "
@@ -306,31 +306,27 @@ def main() -> int:
         return 1
     print(f"  gate PASS, last step {last_step}")
 
-    results: list[tuple[Probe, str, str, str, str]] = []
-    touched: list[str] = []
+    results: list[tuple[Probe, str, str]] = []   # (probe, verdict, summary detail)
+    touched = {probe.path for probe in chosen}
     for probe in chosen:
         print(f"=== probe {probe.name}: revert {probe.path} ===")
         source = scratch / probe.path
-        original = source.read_text()
-        source.write_text(original.replace(probe.old, probe.new))
-        if probe.path not in touched:
-            touched.append(probe.path)
+        source.write_text(source.read_text().replace(probe.old, probe.new))
 
         if not build(scratch, args.jobs, log_dir / f"{probe.name}-build.log"):
-            results.append((probe, "BUILD-FAILED", "", "", ""))
             write_pristine(scratch, probe.path)
+            results.append((probe, "BUILD-FAILED", "the mutant did not build"))
             continue
 
-        status, output = gate(scratch, args.timeout)
-        (log_dir / f"{probe.name}-gate.log").write_text(output)
-        last_step, section, assertion = readout(output)
+        status, output = gate(scratch, args.timeout, log_dir / f"{probe.name}-gate.log")
         write_pristine(scratch, probe.path)  # before the next probe's build
+        last_step, section, assertion = readout(output)
 
         if status is None:
             verdict = "TIMEOUT"
         elif status == 0:
             verdict = "MISSED"
-        elif assertion and probe.hint in assertion and section and probe.section in section:
+        elif section and probe.section in section and assertion and probe.hint in assertion:
             verdict = "BITES"
         else:
             verdict = "OFF-TARGET"
@@ -338,13 +334,14 @@ def main() -> int:
         print(f"  failing step:     {section}")
         print(f"  assertion:        {assertion}")
         print(f"  verdict:          {verdict} (wants {probe.section!r} + {probe.hint!r})")
-        results.append((probe, verdict, last_step or "", section or "", assertion or ""))
+        results.append((probe, verdict, f"after {last_step} in {section}"))
 
     print("\n=== summary ===")
-    for probe, verdict, last_step, section, _assertion in results:
-        print(f"{probe.name:<11} {verdict:<12} after {last_step:<60} in {section}")
+    for probe, verdict, detail in results:
+        print(f"{probe.name:<11} {verdict:<12} {detail}")
 
-    dirty = [rel for rel in touched if (scratch / rel).read_bytes() != (REPO / rel).read_bytes()]
+    dirty = [rel for rel in sorted(touched)
+             if (scratch / rel).read_bytes() != (REPO / rel).read_bytes()]
     print(f"\nscratch restored: {len(touched) - len(dirty)}/{len(touched)} files byte-identical "
           f"to the real tree" + (f"; DIFFERS: {dirty}" if dirty else ""))
 
@@ -354,8 +351,7 @@ def main() -> int:
     else:
         print(f"kept {scratch} (logs under {log_dir})")
 
-    good = all(verdict == "BITES" for _p, verdict, _l, _s, _a in results) and not dirty
-    return 0 if good else 1
+    return 0 if not dirty and all(verdict == "BITES" for _p, verdict, _d in results) else 1
 
 
 if __name__ == "__main__":
