@@ -26,6 +26,22 @@ earlier step (a mutation with a wider blast radius than the assertion) is
 reported as OFF-TARGET, not as a pass — that distinction is what keeps the sweep
 from proving something weaker than it claims.
 
+Deleting a feature is the easy half, because any assertion catches absence. The
+near misses keep the feature and move its number a few percent — the armour that
+absorbs a little too little, the enchantment one level short, the effect five
+percent short, a mined count of two — and that is what tells a pin on 1.424
+apart from a pin on "some damage was taken". The gate's tolerances are the
+sweep's blind spot: `abs(cost - 1.424) < 0.01` cannot see a cost of 1.430, so
+`armor_near` lands at 1.495 (5% high) on purpose. It is the smallest error that
+pin can see, not the smallest error there is; a near miss closer than its step's
+tolerance would be a probe that proves nothing.
+
+`noop` is the control in the other direction: an edit that is compiled but
+changes nothing (the same toughness arithmetic, written differently) has to
+leave the gate green. Every other verdict rests on the rebuild after a restore
+having really recompiled the pristine file, and a stale object would let a probe
+bite on the previous probe's code.
+
 Usage:
     tools/mutation_probe.py                       # every probe
     tools/mutation_probe.py --only armor,enchant
@@ -77,6 +93,7 @@ class Probe:
     section: str       # a fragment of the gate's `# --- N. step: ...` header
     hint: str          # a fragment of the assertion the revert must trip
     pins: str          # what the gate step asserts, for --list
+    expect: str = "BITES"  # the verdict this probe has to produce (`noop`: MISSED)
 
 
 PROBES = [
@@ -150,6 +167,70 @@ PROBES = [
         hint="must carry one enchantment at level 3",
         old="  entry.level = level;\n",
         new="  entry.level = 1; // MUTATION enchant: the requested level is dropped\n",
+    ),
+    # --- Near misses ---------------------------------------------------------
+    # The probes above delete a feature, and any assertion catches absence.
+    # These keep the feature and move its number, because "1.424 exactly" is
+    # the claim the gate makes and deleting the absorption does not test it.
+    # Each lands outside its step's tolerance on purpose: `abs(cost - 1.424) <
+    # 0.01` still passes at 1.430, so a closer near miss would prove the
+    # opposite of what it is for.
+    Probe(
+        name="armor_near",
+        path="src/world/damage.cpp",
+        pins="armour near miss: a 1.495 cost (7.2/28.5) must fail; the +/-0.01 tolerance cannot see 1.430",
+        section="armor:",
+        hint="costs 1.424",
+        old=("  const float fraction = real_armor / 25.0f;\n"
+             "  return damage * (1.0f - fraction);"),
+        new=("  const float fraction = real_armor / 28.5f; "
+             "// MUTATION armor_near: 0.2526 absorbed\n"
+             "  return damage * (1.0f - fraction);"
+             "   // a 2-point hit against 8 armour costs 1.495"),
+    ),
+    Probe(
+        name="effect_duration",
+        path="src/server/session.cpp",
+        pins="status effects near miss: `/effect give speed 20 1` at 380 ticks must fail",
+        section="status effects:",
+        hint="is amplifier 1 for 400 ticks",
+        old="      duration = effect->instantaneous ? seconds : seconds * 20;",
+        new=("      duration = effect->instantaneous ? seconds : seconds * 19; "
+             "// MUTATION effect_duration: 5% short of 400"),
+    ),
+    Probe(
+        name="stat_count",
+        path="src/server/session.cpp",
+        pins="statistics near miss: one mined block moving mined/dirt to 2 must fail",
+        section="statistics:",
+        hint="the mined count for dirt is 1",
+        old="        award_stat(st.name, mc::world::StatKey{mc::world::kStatMined, mined_block});",
+        new=("        award_stat(st.name, mc::world::StatKey{mc::world::kStatMined, mined_block}, 2); "
+             "// MUTATION stat_count: two for one block"),
+    ),
+    Probe(
+        name="enchant_level",
+        path="src/world/item.cpp",
+        pins="enchantments near miss: `/enchant sharpness 3` writing level 2 must fail",
+        section="enchantments:",
+        hint="must carry one enchantment at level 3",
+        old="  entry.level = level;\n",
+        new="  entry.level = level - 1; // MUTATION enchant_level: one short of the ask\n",
+    ),
+    # The control on the other side. Every other verdict trusts that the rebuild
+    # after a restore really recompiled the pristine file; a stale object would
+    # let a probe bite on the previous probe's code. An edit that is compiled
+    # but changes nothing (2 + t/4 as 2 + 0.25t, exact in floating point) has
+    # to leave the gate green.
+    Probe(
+        name="noop",
+        path="src/world/damage.cpp",
+        expect="MISSED",
+        pins="control: an edit that changes nothing must leave the gate green",
+        section="",
+        hint="",
+        old="  const float toughness_term = 2.0f + toughness / 4.0f;\n",
+        new="  const float toughness_term = 2.0f + 0.25f * toughness; // MUTATION noop: same value\n",
     ),
 ]
 
@@ -266,7 +347,7 @@ def main() -> int:
 
     if args.list:
         for probe in PROBES:
-            print(f"{probe.name:<11} {probe.path:<30} {probe.pins}")
+            print(f"{probe.name:<15} {probe.expect:<7} {probe.path:<26} {probe.pins}")
         return 0
 
     probes = {probe.name: probe for probe in PROBES}
@@ -326,19 +407,24 @@ def main() -> int:
             verdict = "TIMEOUT"
         elif status == 0:
             verdict = "MISSED"
-        elif section and probe.section in section and assertion and probe.hint in assertion:
+        elif (probe.expect == "BITES" and section and probe.section in section
+              and assertion and probe.hint in assertion):
             verdict = "BITES"
         else:
             verdict = "OFF-TARGET"
+        wants = (f"{probe.section!r} + {probe.hint!r}" if probe.expect == "BITES"
+                 else "the gate to stay green")
         print(f"  last step passed: {last_step}")
         print(f"  failing step:     {section}")
         print(f"  assertion:        {assertion}")
-        print(f"  verdict:          {verdict} (wants {probe.section!r} + {probe.hint!r})")
-        results.append((probe, verdict, f"after {last_step} in {section}"))
+        print(f"  verdict:          {verdict} (wants {wants})")
+        results.append((probe, verdict,
+                        f"after {last_step}" + (f" in {section}" if section else "")))
 
     print("\n=== summary ===")
     for probe, verdict, detail in results:
-        print(f"{probe.name:<11} {verdict:<12} {detail}")
+        state = "ok" if verdict == probe.expect else f"wanted {probe.expect}"
+        print(f"{probe.name:<15} {verdict:<12} {state:<6} {detail}")
 
     dirty = [rel for rel in sorted(touched)
              if (scratch / rel).read_bytes() != (REPO / rel).read_bytes()]
@@ -351,7 +437,8 @@ def main() -> int:
     else:
         print(f"kept {scratch} (logs under {log_dir})")
 
-    return 0 if not dirty and all(verdict == "BITES" for _p, verdict, _d in results) else 1
+    return 0 if not dirty and all(verdict == probe.expect
+                                   for probe, verdict, _d in results) else 1
 
 
 if __name__ == "__main__":
