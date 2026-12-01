@@ -17,6 +17,11 @@ The second client places a furnace instead, opens it, clicks coal into the fuel
 slot and cobblestone into the input slot, and waits for container_set_data to
 carry the 1600-tick flame and the 200-tick smelt: the frame then draws them.
 
+The third places another chest and uses the click types that need drag or gather
+state: a right drag puts one stack in each of three slots, a left drag divides
+another between three more and leaves the odd one on the cursor, and a
+double-click gathers every stone in the menu back onto the cursor.
+
 Run: container_stream_test.py <plusmc-client> <plusmc>
 """
 
@@ -107,6 +112,17 @@ def main() -> int:
             furnace_elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             furnace = json.loads(made.stdout)
+
+            # And a third: a chest where one stack is dragged across its slots and
+            # the menu's stone is gathered back onto the cursor.
+            drag_image = root / "drag.ppm"
+            started = time.time()
+            made = run_client(client, ["--world-drag", str(drag_image), "--host", HOST,
+                                       "--port", str(port), "--cache", str(cache),
+                                       "--json"], gone)
+            drag_elapsed = time.time() - started
+            assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
+            drag = json.loads(made.stdout)
         finally:
             if proc is not None:
                 proc.terminate()
@@ -188,6 +204,33 @@ def main() -> int:
               f"after {furnace['furnace_wait_ms']:.0f} ms; screen drew "
               f"{furnace['furnace_screen_flame']} flame px / "
               f"{furnace['furnace_screen_progress']} cooking px (run {furnace_elapsed:.1f} s)")
+
+        # The drag run: three clicks per gesture plus the pick-up and the
+        # gather. Three stone right-dragged over three slots is one each; seven
+        # more left-dragged over three slots is two each with the odd one left on
+        # the cursor; the gather then takes every stone in the menu, the chest's
+        # and the hotbar's, to fifteen.
+        assert drag["ok"] is True, drag
+        assert not drag["world_error"], drag
+        assert drag["container_block"] == "minecraft:chest", drag
+        assert drag["container_opens"] == 1, drag
+        assert drag["container_menu"] == CHEST_MENU, drag
+        assert drag["container_slots"] == CHEST_WINDOW_SLOTS, drag
+        assert drag["container_clicks"] == 13, drag
+        assert (drag["drag_single_a"], drag["drag_single_b"],
+                drag["drag_single_c"]) == (1, 1, 1), drag
+        assert (drag["drag_even_a"], drag["drag_even_b"], drag["drag_even_c"]) == (2, 2, 2), drag
+        assert drag["drag_cursor"] == 1, drag
+        assert drag["drag_gathered"] == 15, drag
+        assert drag["drag_chest_stone"] == 0, drag
+        print(f"  drag window {drag['container_window']} (menu {drag['container_menu']}), "
+              f"{drag['container_slots']} slots; {drag['container_clicks']} clicks: right drag "
+              f"placed {drag['drag_single_a']}/{drag['drag_single_b']}/"
+              f"{drag['drag_single_c']}, left drag spread "
+              f"{drag['drag_even_a']}/{drag['drag_even_b']}/{drag['drag_even_c']} with "
+              f"{drag['drag_cursor']} left on the cursor, gather took "
+              f"{drag['drag_gathered']} and left {drag['drag_chest_stone']} in the chest "
+              f"(run {drag_elapsed:.1f} s)")
 
         width, height, pixels = read_ppm(image)
         assert (width, height) == (640, 360), (width, height)

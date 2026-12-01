@@ -193,10 +193,13 @@ public:
   bool close_container();
 
   // The vanilla ClickType ordinals this client sends. PICKUP takes a slot's
-  // stack onto the cursor; QUICK_MOVE (shift-click) moves it into the player's
-  // inventory. The rest need drag or gather state this client does not keep.
+  // stack onto the cursor, QUICK_MOVE (shift-click) moves it into the player's
+  // inventory, QUICK_CRAFT is one click of a drag and PICKUP_ALL is the
+  // double-click gather.
   static constexpr int kClickPickup = 0;
   static constexpr int kClickQuickMove = 1;
+  static constexpr int kClickQuickCraft = 5;
+  static constexpr int kClickPickupAll = 6;
 
   // container_click for the open window: `slot` is a menu slot (-1 for a click
   // outside the window), `button` 0 is the left button and 1 the right. The
@@ -204,6 +207,20 @@ public:
   // before it, because the server rejects a click from a view it has moved past.
   // False when no window is open or the write fails.
   bool click_container_slot(int slot, int button, int click_type);
+
+  // One drag, in three parts: begin_drag starts it with `kind` (kDragLeft,
+  // kDragRight or kDragMiddle, from inventory.h, where the button is packed), and
+  // the stack being handed out must be on the cursor; drag_over sweeps a menu
+  // slot; end_drag hands out what it swept. The server answers the end with the
+  // slots it changed and the cursor, so a caller waits on those. False when no
+  // window is open, the write fails, or there is no drag to sweep or end.
+  bool begin_drag(int kind);
+  bool drag_over(int slot);
+  bool end_drag();
+
+  // PICKUP_ALL: the double-click gather, which tops the cursor up with this
+  // slot's item from the whole menu.
+  bool gather_from_slot(int slot);
   int packets_sent_blocks() const { return next_sequence_ - 1; }
   int ignored_packets() const { return ignored_packets_; }
   const Spawn& spawn() const { return spawn_; }
@@ -234,6 +251,10 @@ private:
   EntityStore entities_;
   PlayerInventory inventory_;
   ContainerWindow container_;
+  // The kind a drag in progress started with, or -1: QUICK_CRAFT's sweep and end
+  // clicks carry it in their button too, but taking it from here keeps the
+  // gesture consistent if a caller mixes the calls up.
+  int drag_kind_ = -1;
   int windows_opened_ = 0;
   int windows_closed_ = 0;
   int entity_spawns_ = 0;

@@ -337,20 +337,25 @@ a centred titled panel, the window's own 9-wide grid, then the player's main row
 and hotbar, every stack's icon from the prepared-cache atlas. `LiveSession`
 counts the opens and closes and sends the serverbound `container_close` on
 Escape. A click inside the window is a serverbound `container_click` carrying the
-window's state id and pre-click cursor (`write_container_click`, PICKUP and
-QUICK_MOVE), and `set_cursor_item` keeps that cursor current after a click.
+window's state id and pre-click cursor (`write_container_click`: PICKUP,
+QUICK_MOVE, the three clicks of a QUICK_CRAFT drag and PICKUP_ALL), and
+`set_cursor_item` keeps that cursor current after a click.
 `--world-container` is the end-to-end run: a chest is placed through the real
 click path, right-clicked, and the frame drawn is the server's window; it also
 picks seven stone out of the window's hotbar slot 57 and then puts it back with a
 second click — the pair that only works when the cursor packet was decoded. A
 `--world-furnace` run places a furnace, feeds it coal and cobblestone through
 menu clicks, and draws the four `container_set_data` timers as a flame meter and
-a cooking meter under the furnace's three slots. `ctest -R client-container` (the packet layouts
-including the click body, the store, the screen's pixels) and `ctest -R
+a cooking meter under the furnace's three slots. A `--world-drag` run opens a
+chest and uses the click types that need state: a right drag places three stone
+one per slot, a left drag divides seven more over three slots as 2/2/2 with the
+odd one left on the cursor, and a double-click gathers every stone in the menu
+onto the cursor. `ctest -R client-container` (the packet layouts including the
+click, drag and gather bodies, the store, the screen's pixels) and `ctest -R
 container-stream` (window 1 'Chest', menu 2, 63 slots, a click answered, 63
-frames, >60k screen pixels, plus the furnace band) are the tests. The click types
-that need drag or gather state, and server-authoritative physics, are the next
-slice. A window's
+frames, >60k screen pixels, plus the furnace band and the drag's 2/2/2 and
+15-stone gather) are the tests.
+Server-authoritative physics is the next slice. A window's
 content or slot packet touches the window's own state id and slots, never the
 player menu's. Details: `docs/PHASE14.md` §2k.
 

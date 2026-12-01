@@ -1288,8 +1288,10 @@ bool LiveSession::click_container_slot(int slot, int button, int click_type) {
   // then ignores in favour of its own result: PICKUP takes the slot's stack onto
   // an empty cursor, or puts the cursor's stack into an empty slot, and
   // QUICK_MOVE empties the slot. A merge of two non-empty stacks is not
-  // predicted. The cursor itself is checked by the server, so it is the stack
-  // the window's content or cursor packet last gave.
+  // predicted, and neither is anything a drag or a gather will do — what those
+  // leave behind is the server's answer, which its slot updates state. The
+  // cursor itself is checked by the server, so it is the stack the window's
+  // content or cursor packet last gave.
   const ItemStack carried = container_.carried;
   std::vector<std::pair<int, ItemStack>> changed;
   if (slot >= 0 && slot < static_cast<int>(container_.slots.size())) {
@@ -1313,6 +1315,36 @@ bool LiveSession::click_container_slot(int slot, int button, int click_type) {
     return false;
   }
   return true;
+}
+
+bool LiveSession::begin_drag(int kind) {
+  drag_kind_ = -1;
+  if (kind != kDragLeft && kind != kDragRight && kind != kDragMiddle)
+    return false;
+  // The start and the end name no slot (vanilla sends -999 for them); only a
+  // sweep names the slot it swept.
+  if (!click_container_slot(-999, drag_button(kind, kDragStart), kClickQuickCraft))
+    return false;
+  drag_kind_ = kind;
+  return true;
+}
+
+bool LiveSession::drag_over(int slot) {
+  if (drag_kind_ < 0)
+    return false;
+  return click_container_slot(slot, drag_button(drag_kind_, kDragSweep), kClickQuickCraft);
+}
+
+bool LiveSession::end_drag() {
+  if (drag_kind_ < 0)
+    return false;
+  const int kind = drag_kind_;
+  drag_kind_ = -1;
+  return click_container_slot(-999, drag_button(kind, kDragEnd), kClickQuickCraft);
+}
+
+bool LiveSession::gather_from_slot(int slot) {
+  return click_container_slot(slot, 0, kClickPickupAll);
 }
 
 bool LiveSession::set_held_slot(int hotbar_slot) {

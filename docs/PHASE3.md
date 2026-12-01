@@ -224,10 +224,25 @@ applies the click to the server's own inventory and cursor:
     item's max stack size.
   - `THROW` (4) — one (button 0) or the whole stack (button 1) is dropped at the
     player's feet; a `slot` of -999 throws off the cursor.
-  - `QUICK_CRAFT` (5, drag) and `PICKUP_ALL` (6, double-click gather) need drag
-    state and a whole-menu gather that are not tracked yet: they are answered
-    with a full `container_set_content`, which replaces the client's optimistic
-    view with the server's rather than guessing.
+  - `QUICK_CRAFT` (5, drag) — one gesture in three clicks. The button packs the
+    header in its low two bits (0 start, 1 sweep a slot, 2 end) and the drag's
+    kind above them (0 left, 1 right, 2 middle); the gesture's state (its kind and
+    the slots swept so far) lives on the menu, in `PlayState::quick_craft_kind`
+    and `quick_craft_slots`. A sweep is only taken when the cursor could be placed
+    in that slot, the slot has room for one more, and the drag still has fewer
+    slots than the cursor has items. The end hands out what was swept the way
+    vanilla's `getQuickCraftPlaceCount` does — the share is taken once, from the
+    count the drag started with: a left drag divides the stack between the slots
+    and floors it, so the remainder stays on the cursor (seven across three slots
+    is two each and one left), a right drag puts one in each, and a creative
+    middle drag fills each slot to the item's stack limit. A share a slot cannot
+    take stays on the cursor. A close or a resync drops a drag in progress
+    (`reset_quick_craft`).
+  - `PICKUP_ALL` (6, double-click gather) — with a stack on the cursor and an
+    empty clicked slot (a double-click's first click has already taken a filled
+    one), tops the cursor up with every stack of that item in the menu, in menu
+    order, up to the item's own limit. A menu's derived result slot is skipped, so
+    a craft's output cannot be collected as well as taken.
 - **Staleness is handled, not ignored.** The client echoes the revision it acted
   against; a click whose `state_id` differs from ours, or whose cursor disagrees
   with ours in item *or* count, triggers a full resync instead of being applied
@@ -251,7 +266,6 @@ applies the click to the server's own inventory and cursor:
   slot are backed, and a crafting table is a real `CraftingMenu`.
 - `container_set_data` (0x13) and `container_button_click` (0x11) arrive with
   furnaces and the enchant/anvil screens.
-- Drag state for `QUICK_CRAFT` so dragging distributes instead of resyncing.
 
 ## Milestone C — block containers + block entities (done)
 
@@ -594,8 +608,9 @@ parser with `menu type 25 is past the end of the 25-entry menu registry`.
   variant (placing against the *side* of a chest to join it in the neighbour's
   orientation) is not modelled — a chest placed while sneaking takes its facing
   from the player's look like any other placement.
-- `QUICK_CRAFT` (drag) and `PICKUP_ALL` (double-click gather) still answer with
-  a full resync rather than modelling the drag state.
+- A middle-button drag (`QUICK_CRAFT` kind 2) clones in creative like the game,
+  but the drag only models the three kinds' end-of-gesture distribution; vanilla's
+  per-slot `canDragTo` ordering beyond the swept-slot list is not modelled.
 - `MemoryWorld` (the void/flat mode) keeps containers in its own live map: they
   work for the process lifetime but are not written anywhere, which is correct
   for a world that has no backing store.

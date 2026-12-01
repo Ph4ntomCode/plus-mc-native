@@ -805,9 +805,10 @@ all, so the client could not know a chest had been opened.
   window's content gave it, because the server refuses a click whose state or
   cursor disagrees with its own and resyncs instead; the changed-slot list is the
   client's prediction (the clicked slot, emptied) and the server parses and then
-  recomputes it from its own state. Only PICKUP and QUICK_MOVE are sent by the
-  smoke — the other click types need drag or gather state this client does not
-  keep — and a click with no window open is refused before it reaches the wire. A
+  recomputes it from its own state. The client sends PICKUP, QUICK_MOVE,
+  QUICK_CRAFT and PICKUP_ALL; a drag or a gather predicts nothing, because what
+  those leave behind is the server's distribution and its slot updates are what
+  state it. A click with no window open is refused before it reaches the wire. A
   hashed stack is `[u8 present]` plus, when present, the item, the count and
   empty added/removed component lists: the client keeps no per-component hashes,
   and the server compares only the item and count. `set_cursor_item` is decoded
@@ -828,6 +829,25 @@ all, so the client could not know a chest had been opened.
   for a furnace, blast furnace and smoker, which report the same four. A menu with
   no data slots draws no band, and an unlit furnace draws the tracks empty rather
   than hiding them.
+- **The drag and the gather** (`begin_drag`/`drag_over`/`end_drag`,
+  `gather_from_slot`, and the server's `apply_window_click` cases 5 and 6).
+  `QUICK_CRAFT` is one gesture in three clicks whose button packs the header (0
+  start, 1 sweep a slot, 2 end) in its low two bits and the drag's kind (0 left, 1
+  right, 2 middle) above it; start and end name no slot and the client sends
+  -999 for them. The server keeps the gesture on the menu — its kind and the
+  slots swept so far — because the three clicks arrive separately. The end hands
+  out the stack the way vanilla's `getQuickCraftPlaceCount` does: the share is
+  taken once, from the count the drag started with, and a left drag's is a floor
+  — seven across three is two each and the odd one stays on the cursor — while a
+  right drag puts one in each and a creative middle drag fills each to the item's
+  limit. Whatever a slot cannot take stays on the cursor too, and a close or a
+  resync drops the drag instead of letting the next click finish it.
+  `PICKUP_ALL` tops a held stack up with every stack of that item in the menu, in
+  menu order, skipping a menu's derived result slot; the click itself has to be on
+  an empty slot, because a double-click's first click has already taken a filled
+  one onto the cursor. The client's drag buttons are the wire layer's
+  (`client/inventory.h` packs them), and `LiveSession` remembers the kind between
+  the gesture's clicks.
 - **The smoke and the test.** `--world-container <ppm>` is the end-to-end path:
   the creative seed gains a chest in slot 5 and seven stone in hotbar slot 3, the
   client breaks the block under its feet, places the chest into the hole from the
@@ -847,7 +867,13 @@ all, so the client could not know a chest had been opened.
   same click path, and waits for the server's `container_set_data` to report a
   non-zero flame and at least two cooking ticks before the frame draws the band —
   1600 of 1600 coal ticks and 3 of 200 smelt ticks in the run quoted below, drawn
-  as 136 flame pixels and 8 cooking-meter pixels.
+  as 136 flame pixels and 8 cooking-meter pixels. A third (`--world-drag`) opens
+  another chest and uses the click types that need drag or gather state: three
+  stone are picked onto the cursor and right-dragged over three chest slots, one
+  each, and seven more are left-dragged over three more — the server divides them
+  2, 2, 2 and leaves the odd one on the cursor. A double-click on an empty slot
+  then gathers every stone in the menu — the chest's and the hotbar's — onto the
+  cursor, fifteen in all, with the chest left empty.
 
 ```
 $ ./build-fresh/plusmc-client-container-test
@@ -859,6 +885,8 @@ client container: all checks passed
   click: the body in the server's field order, a predicted slot, the cursor
   cursor: a stack sets it, an empty stack clears it, truncation refused
   data: four slots kept, another window dropped, a bad slot refused
+  drag: the start names no slot, a sweep names its own, a gather names the
+    clicked one; none of them predicts a slot, and the cursor travels whole
   furnaces: the meters fill to their ratio, an unlit furnace keeps the track,
     a chest draws no band; cards and close still draw what they did
 
@@ -870,6 +898,9 @@ $ python3 tests/container_stream_test.py build-fresh/plusmc-client build-fresh/s
   furnace window 1 'Furnace' (menu 14), 39 slots; 4 feeding clicks; timers
     1598/1600 fuel and 3/200 cooking after 51 ms; screen drew 136 flame px /
     8 cooking px (run 0.6 s)
+  drag window 1 (menu 2), 63 slots; 13 clicks: right drag placed 1/1/1, left
+    drag spread 2/2/2 with 1 left on the cursor, gather took 15 and left 0 in
+    the chest (run 0.5 s)
   frame: 9460 panel pixels, 5238 slot-edge pixels, 66 title pixels
   furnace frame: 136 flame pixels, 8 cooking-meter pixels
 container stream: all checks passed
@@ -885,12 +916,13 @@ A click while the screen is open is a menu click, not a dig or a placement for
 the crosshair behind it: the chest the window shows cannot be broken by clicking
 through the panel.
 
-What is *not* claimed: the click types that need per-slot drag state or a gather
-over the whole menu (QUICK_CRAFT, PICKUP_ALL) are not sent, and CLONE is not
-either — a click of those types would be answered by a server resync. The
-stonecutter's selected-recipe data slot is decoded into the window but has no
-drawing yet, and brewing's two data slots likewise; only the furnace family's
-four have a bar. Nor does this slice revisit the custom-name component's NBT
+What is *not* claimed: CLONE (creative middle-click) is not sent, and a drag's
+kind 2 — the creative middle drag — is modelled on the server but the client
+never starts one. A menu's *buttons* (`container_button_click`, the enchanting
+table's costs) are not sent either. The stonecutter's selected-recipe data slot is
+decoded into the window but has no drawing yet, and brewing's two data slots
+likewise; only the furnace family's four have a bar. Nor does this slice revisit
+the custom-name component's NBT
 walker that 14C-3 left in place; the component reader here reads its own NBT
 strings at `DataOutput.writeUTF`'s u16 length, which is what the server's
 component writer emits.

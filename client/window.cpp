@@ -1211,6 +1211,91 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     }
   }
 
+  // The drag smoke (`ctest container-stream`, 14C's click types): a chest window
+  // where a stack is dragged across slots twice — a right drag that puts one in
+  // each, a left drag that divides one between them — and then gathered back onto
+  // the cursor with a double-click. Each of those used to be answered with a
+  // resync, so the counts read back here are the server's own distribution, not
+  // the client's guess.
+  if (have_world && options.world_drag) {
+    const auto chest_item = mc::world::ItemRegistry::instance().id_of("minecraft:chest");
+    const auto stone_item = mc::world::ItemRegistry::instance().id_of("minecraft:stone");
+    if (!chest_item || !stone_item) {
+      out.world_error = "the item registry has no chest or stone";
+    } else if (!session.set_creative_slot(4, *chest_item, 1) ||
+               !session.set_creative_slot(3, *stone_item, 7) ||
+               !session.set_creative_slot(5, *stone_item, 5) ||
+               !session.set_creative_slot(7, *stone_item, 3)) {
+      out.world_error = "the drag smoke could not seed a chest and three stone stacks";
+    } else {
+      session.set_held_slot(4);
+      if (open_block_window("minecraft:chest", "drag")) {
+        const int hotbar = static_cast<int>(session.container().slots.size()) - kHotbarSlots;
+        const auto slot_count = [&](int slot) {
+          const ContainerWindow& window = session.container();
+          return slot >= 0 && slot < static_cast<int>(window.slots.size())
+                     ? window.slots[static_cast<std::size_t>(slot)].count
+                     : 0;
+        };
+        const auto carried = [&] { return session.container().carried.count; };
+        const auto settle = [&](const std::function<bool()>& done) {
+          pump_until(done, static_cast<double>(options.container_wait_ms), nullptr);
+          return done();
+        };
+        const auto click = [&](int slot, int button, int type, const std::function<bool()>& done) {
+          if (!session.click_container_slot(slot, button, type))
+            return false;
+          ++out.container_clicks;
+          return settle(done);
+        };
+        // One whole gesture: the start, the sweep of `slots`, then the end.
+        const auto drag = [&](int kind, const std::vector<int>& slots) {
+          bool sent = session.begin_drag(kind);
+          for (const int slot : slots)
+            sent = sent && session.drag_over(slot);
+          sent = sent && session.end_drag();
+          if (sent)
+            out.container_clicks += 2 + static_cast<int>(slots.size());
+          return sent;
+        };
+        bool okay = hotbar >= 0;
+        // Three stone onto the cursor, swept right over three empty chest slots:
+        // one in each, nothing left.
+        okay = okay && click(hotbar + 7, 0, LiveSession::kClickPickup,
+                             [&] { return carried() == 3; });
+        okay = okay && drag(kDragRight, {5, 6, 7});
+        okay = okay && settle([&] {
+                 return slot_count(5) == 1 && slot_count(6) == 1 && slot_count(7) == 1 &&
+                        carried() == 0;
+               });
+        out.drag_single_a = slot_count(5);
+        out.drag_single_b = slot_count(6);
+        out.drag_single_c = slot_count(7);
+        // Seven more swept left over three more slots: the server divides them
+        // between the slots and leaves the odd one on the cursor.
+        okay = okay && click(hotbar + 3, 0, LiveSession::kClickPickup,
+                             [&] { return carried() == 7; });
+        okay = okay && drag(kDragLeft, {0, 1, 2});
+        okay = okay && settle([&] {
+                 return slot_count(0) == 2 && slot_count(1) == 2 && slot_count(2) == 2 &&
+                        carried() == 1;
+               });
+        out.drag_even_a = slot_count(0);
+        out.drag_even_b = slot_count(1);
+        out.drag_even_c = slot_count(2);
+        out.drag_cursor = carried();
+        // The double-click gather from an empty slot: the cursor's one plus every
+        // stone in the menu (two, two, two and one, one, one in the chest, five in
+        // the hotbar) comes to fifteen, and the chest is left without stone.
+        okay = okay && click(4, 0, LiveSession::kClickPickupAll, [&] { return carried() == 15; });
+        out.drag_gathered = carried();
+        out.drag_chest_stone = slot_count(0) + slot_count(1) + slot_count(2) + slot_count(5) +
+                               slot_count(6) + slot_count(7);
+        out.drag_ok = okay;
+      }
+    }
+  }
+
   bool mouse_captured = false;
   bool ignore_motion_this_frame = false;
   BlockPick dig_target;

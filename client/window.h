@@ -83,6 +83,10 @@ struct WindowOptions {
   // container_set_data to fill in the flame and the cooking meter.
   // `--world-furnace` sets it.
   bool world_furnace = false;
+  // Drag smoke run (14C's click types): place a chest, then drag one stack
+  // across its slots with a right drag and another with a left drag, and gather
+  // the lot back onto the cursor with a double-click. `--world-drag` sets it.
+  bool world_drag = false;
   // How long the container and furnace smokes wait for the server to answer.
   int container_wait_ms = 10000;
   // Where the post-removal frame goes. When set, the run draws two frames: the
@@ -253,6 +257,15 @@ struct WindowSummary {
   int furnace_screen_progress = 0;
   double furnace_wait_ms = 0;
   bool furnace_fed = false;
+  // The drag smoke: the counts a right drag put in three chest slots and a left
+  // drag spread over three more, the cursor's remainder, the double-click
+  // gather's total, and the stone left in the menu afterwards.
+  int drag_even_a = 0, drag_even_b = 0, drag_even_c = 0;
+  int drag_single_a = 0, drag_single_b = 0, drag_single_c = 0;
+  int drag_cursor = 0;
+  int drag_gathered = 0;
+  int drag_chest_stone = 0;
+  bool drag_ok = false;
   // The blocks the smoke broke and placed to make the window: the block under
   // the player's feet, then the chest, as the client's own store names them.
   std::string container_broken;

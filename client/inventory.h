@@ -165,4 +165,16 @@ std::vector<std::uint8_t> write_container_click(
     int window, int state_id, int slot, int button, int click_type, const ItemStack& carried,
     const std::vector<std::pair<int, ItemStack>>& changed);
 
+// QUICK_CRAFT is one gesture in three clicks, and vanilla packs each one's button
+// with two fields: the header in the low two bits (start, sweep a slot, end) and
+// the drag's kind above them (0 left, 1 right, 2 middle). Both the start and the
+// end name no slot on the wire — only a sweep does.
+constexpr int kDragStart = 0;
+constexpr int kDragSweep = 1;
+constexpr int kDragEnd = 2;
+constexpr int kDragLeft = 0;
+constexpr int kDragRight = 1;
+constexpr int kDragMiddle = 2;
+constexpr int drag_button(int kind, int header) { return (kind << 2) | header; }
+
 } // namespace mc::client

@@ -1955,6 +1955,13 @@ struct PlayState {
     return state_id->load(std::memory_order_relaxed);
   }
   mc::world::ItemStack cursor;
+  // QUICK_CRAFT's drag (vanilla's quickcraftStatus, quickcraftType and
+  // quickcraftSlots): the kind the gesture started with (0 left, 1 right, 2
+  // middle) or -1 for no drag, and the menu slots it has swept so far. A drag
+  // is three separate clicks, so what it has collected has to live on the menu
+  // between them.
+  int quick_craft_kind = -1;
+  std::vector<int> quick_craft_slots;
 
   // ---- open container window (Phase 3 milestone C) ----
   // Window id 0 is the player inventory and is always conceptually open; any
@@ -4548,9 +4555,18 @@ const char* menu_block_name(PlayState::MenuKind kind) {
 void return_merchant_payments(PlayState& st);
 void stop_merchant_trading(PlayState& st);
 
+// Drops a QUICK_CRAFT gesture in progress. The drag lives on the menu, so a
+// close or a resync — both of which replace what its swept slots mean — must not
+// let the next click finish the old gesture.
+void reset_quick_craft(PlayState& st) {
+  st.quick_craft_kind = -1;
+  st.quick_craft_slots.clear();
+}
+
 void close_open_window(PlayState& st, bool notify_client) {
   if (!st.block_menu())
     return;
+  reset_quick_craft(st);
   touch_container(st);
   registry_set_open_window(st, nullptr, 0);
   const int closed_id = st.open.id;
@@ -13057,10 +13073,154 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
     touch_ref(here);
     return;
   }
+  case 5: { // QUICK_CRAFT: one click of a drag
+    // The button carries two fields, as vanilla packs them: the header in its
+    // low two bits (0 start, 1 sweep a slot, 2 end) and the drag's kind above
+    // them (0 left, 1 right, 2 middle). The kind is only on the wire, so the
+    // gesture has to remember it from its first click to its last.
+    const int header = button & 3;
+    const int kind = (button >> 2) & 3;
+    if (header == 0) { // start: a held stack and a kind this menu can perform
+      reset_quick_craft(st);
+      if (st.cursor.empty() || kind > 2 || (kind == 2 && !creative))
+        return;
+      st.quick_craft_kind = kind;
+      return;
+    }
+    if (header == 1) { // sweep a slot
+      if (st.quick_craft_kind < 0 || kind != st.quick_craft_kind || !here.valid())
+        return;
+      const mc::world::ItemStack stack = here.inv->get(here.index);
+      if (!menu_slot_accepts(st, here, st.cursor))
+        return;
+      if (!stack.empty() && !stack.can_merge_with(st.cursor))
+        return;
+      if (stack.count >= menu_slot_capacity(st, here, stack.item))
+        return; // that slot has no room for one more
+      // Vanilla's `getCarried().getCount() > quickcraftSlots.size()`: a left or
+      // right drag never sweeps more slots than there are items, so every one can
+      // get a share. A creative middle drag clones instead, so it has no such
+      // limit.
+      if (st.quick_craft_kind != 2 &&
+          st.quick_craft_slots.size() >= static_cast<std::size_t>(st.cursor.count))
+        return;
+      if (std::find(st.quick_craft_slots.begin(), st.quick_craft_slots.end(), slot) !=
+          st.quick_craft_slots.end())
+        return; // sweeping the same slot twice does not count twice
+      st.quick_craft_slots.push_back(slot);
+      return;
+    }
+    // End: hand out what the drag swept. Every slot is checked again, because a
+    // resync between the gesture's clicks may have replaced the menu under it.
+    const int finished = st.quick_craft_kind;
+    const std::vector<int> swept = std::move(st.quick_craft_slots);
+    reset_quick_craft(st);
+    if (finished < 0 || swept.empty() || st.cursor.empty())
+      return;
+    if (finished == 2) { // creative middle drag: clone into every swept slot
+      for (const int swept_slot : swept) {
+        const SlotRef ref = resolve_menu_slot(st, swept_slot);
+        if (!ref.valid() || !menu_slot_accepts(st, ref, st.cursor))
+          continue;
+        mc::world::ItemStack stack = ref.inv->get(ref.index);
+        if (!stack.empty() && !stack.can_merge_with(st.cursor))
+          continue;
+        const int cap = menu_slot_capacity(st, ref, st.cursor.item);
+        if (stack.count >= cap)
+          continue;
+        if (stack.empty())
+          stack = st.cursor;
+        stack.count = cap;
+        ref.inv->set(ref.index, stack);
+        touch_ref(ref);
+      }
+      return;
+    }
+    // A left drag divides the cursor's stack between the swept slots and a right
+    // drag puts one in each. Vanilla's `getQuickCraftPlaceCount` takes the share
+    // once, from the count the drag started with, and it is a floor: a stack that
+    // does not divide evenly leaves the remainder on the cursor (seven across
+    // three is two each and one left). What does not fit — a slot that refuses
+    // the item, one already at its cap, or a share larger than the room it has —
+    // stays on the cursor too.
+    int budget = st.cursor.count;
+    const int count = static_cast<int>(swept.size());
+    const int share = finished == 1 ? 1 : budget / count;
+    for (int i = 0; i < count && budget > 0; ++i) {
+      const SlotRef ref = resolve_menu_slot(st, swept[static_cast<std::size_t>(i)]);
+      if (!ref.valid() || !menu_slot_accepts(st, ref, st.cursor))
+        continue;
+      mc::world::ItemStack stack = ref.inv->get(ref.index);
+      if (!stack.empty() && !stack.can_merge_with(st.cursor))
+        continue;
+      const int room = menu_slot_capacity(st, ref, st.cursor.item) - stack.count;
+      if (room <= 0)
+        continue;
+      const int placed_count = std::min({share, room, budget});
+      if (placed_count <= 0)
+        continue;
+      if (stack.empty()) {
+        // The slot takes the cursor's item, but only the share of it — the
+        // cursor's count is what is being handed out, not a starting point.
+        stack = st.cursor;
+        stack.count = 0;
+      }
+      stack.count += placed_count;
+      ref.inv->set(ref.index, stack);
+      budget -= placed_count;
+      touch_ref(ref);
+    }
+    st.cursor.count = budget;
+    if (st.cursor.count <= 0)
+      st.cursor.clear();
+    return;
+  }
+  case 6: { // PICKUP_ALL: the double-click gather
+    // With a stack on the cursor, a double-click sweeps the whole menu and tops
+    // the cursor up with every stack of that item, up to the item's own limit.
+    // Vanilla's `!slot.hasItem() || !slot.mayPickup(player)` keeps a click on a
+    // filled slot out: that stack was the gesture's first click and is already on
+    // the cursor. The gather then walks the menu in order, skipping a derived
+    // result slot — a craft's output is not lying in a slot to be collected a
+    // second time.
+    if (!here.valid() || st.cursor.empty() || !here.inv->get(here.index).empty())
+      return;
+    const int limit = mc::world::ItemRegistry::instance().max_stack_size(st.cursor.item);
+    if (st.cursor.count >= limit)
+      return;
+    const int result_slot = menu_has_result(st) ? menu_result_slot(st) : -1;
+    int budget = limit - st.cursor.count;
+    bool moved = false;
+    const int count = static_cast<int>(current_menu_slots(st).size());
+    for (int menu_slot = 0; menu_slot < count && budget > 0; ++menu_slot) {
+      if (menu_slot == result_slot)
+        continue;
+      const SlotRef ref = resolve_menu_slot(st, menu_slot);
+      if (!ref.valid())
+        continue;
+      const mc::world::ItemStack stack = ref.inv->get(ref.index);
+      if (stack.empty() || !stack.can_merge_with(st.cursor))
+        continue;
+      const int taken = std::min(budget, stack.count);
+      budget -= taken;
+      if (taken >= stack.count) {
+        ref.inv->set_empty(ref.index);
+      } else {
+        mc::world::ItemStack rest = stack;
+        rest.count = stack.count - taken;
+        ref.inv->set(ref.index, rest);
+      }
+      moved = true;
+      touch_ref(ref);
+    }
+    if (moved)
+      st.cursor.count = limit - budget;
+    return;
+  }
   default:
-    // QUICK_CRAFT (drag) needs per-slot drag state and PICKUP_ALL needs a
-    // gather over the whole menu; neither is tracked yet. Re-syncing is the
-    // safe answer: the client's optimistic view is replaced by the server's.
+    // A click type this server does not model (a recipe-book or a client-only
+    // one): re-syncing is the safe answer, because the client's optimistic view
+    // is replaced by the server's rather than guessed at.
     *full_resync = true;
     return;
   }
@@ -13110,6 +13270,7 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
       carried.count != st.cursor.count) {
     log::debug("window: stale click from ", st.name, " (state ", state_id, " vs ",
                st.state_id_value(), ") — resyncing");
+    reset_quick_craft(st);
     bump_state_id(st);
     send_container_content(st);
     send_cursor_item(st);

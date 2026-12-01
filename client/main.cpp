@@ -64,6 +64,7 @@ void usage(const char* program) {
             << "  --world-inventory <ppm>\n"
             << "  --world-container <ppm> [--container-wait-ms <ms>]\n"
             << "  --world-furnace <ppm>\n"
+            << "  --world-drag <ppm>\n"
             << "                      Place a chest, open it and draw the container screen\n"
             << "                      the server opens, then write one frame as a PPM\n"
             << "                      Join, break the block under the player and place a\n"
@@ -374,6 +375,19 @@ int main(int argc, char** argv) {
       window_options.width = 640;
       window_options.height = 360;
       window_options.screenshot.assign(value);
+    } else if (arg == "--world-drag") {
+      const std::string_view value = next("--world-drag");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-drag needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_drag = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
     } else if (arg == "--container-wait-ms") {
       const std::string_view value = next("--container-wait-ms");
       if (value.empty()) {
@@ -627,6 +641,16 @@ int main(int argc, char** argv) {
                 << ",\"furnace_wait_ms\":" << window_summary.furnace_wait_ms
                 << ",\"furnace_screen_flame\":" << window_summary.furnace_screen_flame
                 << ",\"furnace_screen_progress\":" << window_summary.furnace_screen_progress
+                << ",\"drag_ok\":" << (window_summary.drag_ok ? "true" : "false")
+                << ",\"drag_even_a\":" << window_summary.drag_even_a
+                << ",\"drag_even_b\":" << window_summary.drag_even_b
+                << ",\"drag_even_c\":" << window_summary.drag_even_c
+                << ",\"drag_single_a\":" << window_summary.drag_single_a
+                << ",\"drag_single_b\":" << window_summary.drag_single_b
+                << ",\"drag_single_c\":" << window_summary.drag_single_c
+                << ",\"drag_cursor\":" << window_summary.drag_cursor
+                << ",\"drag_gathered\":" << window_summary.drag_gathered
+                << ",\"drag_chest_stone\":" << window_summary.drag_chest_stone
                 << ",\"container_broken\":\""
                 << json_escape(window_summary.container_broken) << "\""
                 << ",\"container_block\":\""

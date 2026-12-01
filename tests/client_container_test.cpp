@@ -368,6 +368,94 @@ void test_click_body() {
   }
 }
 
+// The drag and the gather, as the server reads them: QUICK_CRAFT packs the
+// header into the button's low two bits and the kind above them, its start and
+// end name no slot, and neither a drag click nor a gather predicts a slot.
+void test_drag_and_gather_body() {
+  const int stone = item("minecraft:stone");
+  ItemStack carried;
+  carried.item = stone;
+  carried.count = 7;
+
+  check(mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragStart) == 0,
+        "a left drag starts with button 0");
+  check(mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragSweep) == 1,
+        "a left drag sweeps with button 1");
+  check(mc::client::drag_button(mc::client::kDragRight, mc::client::kDragSweep) == 5,
+        "a right drag names its kind above the header");
+  check(mc::client::drag_button(mc::client::kDragMiddle, mc::client::kDragEnd) == 10,
+        "a creative middle drag ends with button 10");
+
+  // The drag's start: no slot on the wire, the left kind, nothing predicted.
+  {
+    const std::vector<std::uint8_t> body = mc::client::write_container_click(
+        1, 4, -999,
+        mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragStart),
+        5 /*QUICK_CRAFT*/, carried, {});
+    mc::net::Reader r(body);
+    std::uint32_t w = 0, s = 0, t = 0, changed = 0;
+    std::uint16_t raw_slot = 0;
+    std::uint8_t button = 0;
+    check(r.varint(&w) && r.varint(&s) && r.u16(&raw_slot) && r.u8(&button) && r.varint(&t) &&
+              r.varint(&changed),
+          "a drag start parses in the server's field order");
+    check(w == 1 && s == 4, "the drag names the open window and its state id");
+    check(static_cast<std::int16_t>(raw_slot) == -999,
+          "a drag start names no slot: -999, as vanilla sends it");
+    check(button == 0 && t == 5, "a drag start is button 0 and QUICK_CRAFT");
+    check(changed == 0, "a drag start predicts nothing");
+    std::uint8_t present = 0;
+    std::uint32_t item_id = 0, count = 0, added = 0, removed = 0;
+    check(r.u8(&present) && present == 1 && r.varint(&item_id) && r.varint(&count) &&
+              r.varint(&added) && r.varint(&removed),
+          "the drag start carries the cursor");
+    check(item_id == static_cast<std::uint32_t>(stone) && count == 7,
+          "the drag start carries the stack it is about to place");
+    check(r.position() == body.size(), "the drag start's body ends after the cursor");
+  }
+
+  // A sweep names the slot it swept and still predicts nothing.
+  {
+    const std::vector<std::uint8_t> body = mc::client::write_container_click(
+        1, 4, 2, mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragSweep),
+        5 /*QUICK_CRAFT*/, carried, {});
+    mc::net::Reader r(body);
+    std::uint32_t w = 0, s = 0, t = 0, changed = 0;
+    std::uint16_t slot = 0;
+    std::uint8_t button = 0;
+    check(r.varint(&w) && r.varint(&s) && r.u16(&slot) && r.u8(&button) && r.varint(&t) &&
+              r.varint(&changed),
+          "a drag sweep parses");
+    check(slot == 2 && button == 1 && t == 5,
+          "a sweep names its menu slot, button 1 and QUICK_CRAFT");
+    check(changed == 0, "a sweep predicts nothing: the server's answer is the distribution");
+  }
+
+  // The gather: PICKUP_ALL on a slot, the left button, and the cursor whole.
+  {
+    const std::vector<std::uint8_t> body = mc::client::write_container_click(
+        1, 9, 0, 0, 6 /*PICKUP_ALL*/, carried, {});
+    mc::net::Reader r(body);
+    std::uint32_t w = 0, s = 0, t = 0, changed = 0;
+    std::uint16_t slot = 0;
+    std::uint8_t button = 0;
+    check(r.varint(&w) && r.varint(&s) && r.u16(&slot) && r.u8(&button) && r.varint(&t) &&
+              r.varint(&changed),
+          "a gather parses");
+    check(slot == 0 && button == 0 && t == 6,
+          "a gather names the clicked slot, the left button and PICKUP_ALL");
+    check(changed == 0, "a gather predicts nothing: what it sweeps up is the server's answer");
+    std::uint8_t present = 0;
+    std::uint32_t item_id = 0, count = 0, added = 0, removed = 0;
+    check(r.u8(&present) && present == 1 && r.varint(&item_id) && r.varint(&count) &&
+              r.varint(&added) && r.varint(&removed),
+          "the gather carries the cursor the server tops up");
+    check(item_id == static_cast<std::uint32_t>(stone) && count == 7,
+          "the gather's cursor is the stack it adds to");
+    check(r.position() == body.size(), "the gather's body ends after the cursor");
+  }
+}
+
 // The cursor packet (set_cursor_item): one clientbound ItemStack, no window id.
 void test_cursor_item() {
   const int stone = item("minecraft:stone");
@@ -605,6 +693,7 @@ int main() {
   test_container_close();
   test_content_and_slots();
   test_click_body();
+  test_drag_and_gather_body();
   test_cursor_item();
   test_container_data();
   test_furnace_band();
