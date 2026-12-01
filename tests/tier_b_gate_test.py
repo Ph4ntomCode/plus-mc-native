@@ -124,6 +124,19 @@ CREATIVE_HOTBAR0 = 36
 MENU_MERCHANT = 19
 PLAYER_MENU_SIZE = 46
 
+# --- ids the strengthened steps read back ------------------------------------
+# The mob-effect table index is the protocol id (src/world/effect_table.h).
+EFFECT_SPEED = 0
+EFFECT_INSTANT_HEALTH = 5
+EFFECT_INSTANT_DAMAGE = 6
+# StatType ids and the `Block` registry ids a stat's value half needs
+# (src/world/stats.h: air 0, stone 1, dirt 9).
+STAT_MINED = 0
+BLOCK_STONE = 1
+BLOCK_DIRT = 9
+ITEM_DIAMOND_PICKAXE = 1052
+ADV_MINE_STONE = "minecraft:story/mine_stone"
+
 BOT_NAME = "TBot"
 # An empty world has no floor; steps that need ground lay this layer and stand
 # on top of it.
@@ -475,23 +488,132 @@ def main():
         command(bot, "/damage " + BOT_NAME + " 6")
         def hurt(packets):
             return any(read_set_health(b)[0] < 20.0 for b in bodies(packets, CB_SET_HEALTH))
-        ok, _ = poll(bot, hurt)
+        ok, hurt_packets = poll(bot, hurt)
         assert ok, "taking 6 damage must lower the player's set_health"
-        step("damage: 6 damage to the player lowered set_health")
+        # The *number*: `/damage`'s default type is `generic`, which the pack
+        # puts in `#minecraft:bypasses_armor`, so nothing stands between the
+        # argument and the bar and 20 - 6 has to be 14 exactly.
+        landed = read_set_health(bodies(hurt_packets, CB_SET_HEALTH)[-1])[0]
+        assert abs(landed - 14.0) < 0.01, f"6 damage from full health is 14.0, got {landed}"
+        step(f"damage: 6 damage took the bar to {landed}")
 
-        # --- 4. armor: a chestplate equips ------------------------------------
-        # A creative slot write is gated on `abilities.instabuild`, so the mode
-        # has to be creative (step 3 left it in survival).
+        # --- 3b. an instantaneous effect moves the bar -------------------------
+        # `damageSources().magic()`: Instant Damage I is 6 points and Instant
+        # Health I gives 4 back. Both are read off the bar rather than off the
+        # effect list, so an engine that stores an effect without applying it
+        # fails here. This runs before the armour step and at full health, and
+        # the damage poll sends no survival ticks (the hit is immediate), so the
+        # regeneration a full food bar runs cannot blur the number — measured
+        # through the tick it folds in and reports 4.
+        def lost_health_from(start):
+            """A poll predicate: true once a set_health below `start` arrives."""
+            return lambda p: any(read_set_health(b)[0] < start
+                                 for b in bodies(p, CB_SET_HEALTH))
+
+        # The hit above left ten ticks of invulnerability, and this clock only
+        # advances one tick per packet, so the effect arrives into an i-frame
+        # window and is refused outright unless they are spent first.
+        for _ in range(12):
+            bot.send(SB_FLYING, bytes([1]))
+        relaxed = drain(bot, 0.4)
+        health = [read_set_health(bodies(relaxed, CB_SET_HEALTH)[-1])[0]
+                  if bodies(relaxed, CB_SET_HEALTH) else landed]
+        command(bot, "/effect give " + BOT_NAME + " minecraft:instant_damage 1 0")
+        ok, poisoned = poll(bot, lost_health_from(health[0]))
+        assert ok, ("instant damage must take health off the bar: "
+                    f"{[read_set_health(b) for b in bodies(poisoned, CB_SET_HEALTH)]}")
+        damaged = next(v for v in (read_set_health(b)[0] for b in
+                                   bodies(poisoned, CB_SET_HEALTH)) if v < health[0])
+        assert abs((health[0] - damaged) - 6.0) < 0.01, (
+            f"Instant Damage I is 6 points: {health[0]} -> {damaged}")
+        command(bot, "/effect give " + BOT_NAME + " minecraft:instant_health 1 0")
+        ok, cured = poll(bot, lambda p: any(
+            abs(read_set_health(b)[0] - (damaged + 4.0)) < 0.01
+            for b in bodies(p, CB_SET_HEALTH)), tick=True)
+        assert ok, ("Instant Health I must give 4 back: "
+                    f"{[read_set_health(b) for b in bodies(cured, CB_SET_HEALTH)]}")
+        health[0] = damaged + 4.0
+        step(f"status effects: instant damage took 6 ({damaged:.2f}) and instant "
+             f"health gave 4 back ({health[0]:.2f})")
+
+        # --- 4. armor: the attribute, and the hit it absorbs -------------------
+        # This step used to accept any of set_equipment / set_entity_data /
+        # container_set_slot / container_set_content, so the `give` above it
+        # satisfied its own precondition: delete armour from the engine and it
+        # still passed. (set_equipment cannot even fire here — `session.cpp`
+        # skips the owner, "vanilla does not send a player its own equipment".)
+        # What must be true instead: `minecraft:armor` reads 8, and the same
+        # 2-point hit costs exactly the 1.424 CombatRules.getDamageAfterAbsorb
+        # produces for that piece.
+        def ticked(ticks):
+            """Sends `ticks` `flying` packets — the survival clock is packet-
+            driven, so that is what expires the ten i-frames the last hit left —
+            and returns what the following drain carried."""
+            for _ in range(ticks):
+                bot.send(SB_FLYING, bytes([1]))
+            return drain(bot, 0.4)
+
+        command(bot, "/gamemode survival")
+        flushed = ticked(15)
+        # The bare arm measures a *loss*: a full food bar regenerates 1 HP every
+        # 10 ticks on the world clock, so the number this drain carried (if any)
+        # is the one the next hit actually starts from. (The armoured arm below
+        # does not need this — it heals to exactly 20 first.)
+        if bodies(flushed, CB_SET_HEALTH):
+            health[0] = read_set_health(bodies(flushed, CB_SET_HEALTH)[-1])[0]
+        before = health[0]
+        # The type is named on purpose: `/damage` defaults to `minecraft:generic`,
+        # and the pack puts `generic` in `#minecraft:bypasses_armor`, so the
+        # default can never show absorption. `mob_attack` is absorbed.
+        command(bot, "/damage " + BOT_NAME + " 2 minecraft:mob_attack")
+        ok, bare = poll(bot, lost_health_from(before))
+        assert ok, "2 damage with no armour must lower the bar"
+        unarmored = next(read_set_health(b)[0] for b in bodies(bare, CB_SET_HEALTH)
+                         if read_set_health(b)[0] < before)
+        assert abs((before - unarmored) - 2.0) < 0.01, (
+            f"no armour absorbs nothing: {before} -> {unarmored}")
+
+        # A creative slot write is gated on `abilities.instabuild`.
         command(bot, "/gamemode creative")
         give(bot, PM_ARMOR_CHEST, ITEM_DIAMOND_CHESTPLATE, 1)
-        ok, packets = poll(bot, lambda p: (has(p, CB_SET_EQUIPMENT)
-                           or has(p, CB_SET_ENTITY_DATA)
-                           or has(p, CB_CONTAINER_SET_SLOT)
-                           or has(p, CB_CONTAINER_SET_CONTENT)))
-        assert ok, ("a chestplate in the armour slot must sync "
-                    f"(set_equipment / entity_data / slot): "
-                    f"{[hex(p) for p, _ in packets]}")
-        step("armor: a diamond chestplate equipped into the armour slot")
+        points, packets = poll(bot, ct.armor_points)
+        assert points == 8.0, (
+            "a diamond chestplate must put 8 on `minecraft:armor` (attribute 1), "
+            f"got {points}; ids: {[hex(p) for p, _ in packets][-8:]}")
+
+        command(bot, "/gamemode survival")
+        # The armoured arm starts from *exactly* max health. Natural
+        # regeneration runs on the world clock, so a baseline sampled mid-heal —
+        # this step used to read `mid` = 19.666 — makes the same hit look like
+        # 1.09 rather than 1.424. `/effect give instant_health 1 10` heals
+        # 4 * 2^10 clamped to max, which is the deterministic way back to a full
+        # bar.
+        ticked(20)
+        command(bot, "/effect give " + BOT_NAME + " minecraft:instant_health 1 10")
+        ok, healed = poll(bot, lambda p: any(
+            abs(read_set_health(b)[0] - 20.0) < 0.01
+            for b in bodies(p, CB_SET_HEALTH)))
+        assert ok, ("the instant-health burst must restore the bar to 20.0: "
+                    f"{[read_set_health(b) for b in bodies(healed, CB_SET_HEALTH)]}")
+        command(bot, "/damage " + BOT_NAME + " 2 minecraft:mob_attack")
+        ok, armed = poll(bot, lost_health_from(20.0))
+        assert ok, "the armoured hit must land"
+        armored = next(read_set_health(b)[0] for b in bodies(armed, CB_SET_HEALTH)
+                       if read_set_health(b)[0] < 20.0)
+        cost = 20.0 - armored
+        # The exact number, not a property: CombatRules.getDamageAfterAbsorb(2,
+        # 8, 2) with a diamond chestplate's 8 armour points and 2 toughness
+        # (item_registry.h) is
+        #   f = 2 + 2/4 = 2.5,  clamp(8 - 2/2.5, 1.6, 20) = 7.2,
+        #   2 * (1 - 7.2/25) = 1.424
+        # "less than the bare 2.0" also passes on any partial absorption and
+        # cannot tell 1.424 from 1.9; pinning the constant is what catches a
+        # half-applied armour step.
+        assert abs(cost - 1.424) < 0.01, (
+            "a 2-point mob_attack against 8 armour / 2 toughness costs 1.424, "
+            f"got {cost:.3f} (20.0 -> {armored})")
+        step("armor: chestplate put 8 on the armour attribute and cut the 2-point "
+             "hit to 1.42")
 
         # --- 5. hunger: the hunger effect drains the food bar -----------------
         # Survival: a creative player's food does not drain, and the hunger
@@ -514,16 +636,26 @@ def main():
                          f"feedback: {feedback_text(reply)}")
         step("hunger: the hunger effect drained the food bar")
 
-        # --- 6. status effects: give, then clear ------------------------------
+        # --- 6. status effects: the values, and removal -----------------------
+        # The effect's *numbers* are the assertion: `/effect give speed 20 1` is
+        # amplifier 1 for 400 ticks, and the old check took any update_mob_effect
+        # at all. (The instantaneous pair is step 3b's: it has to be measured
+        # where the health and food bars are pristine.)
         command(bot, "/effect clear " + BOT_NAME)
         drain(bot, 0.4)
         command(bot, "/effect give " + BOT_NAME + " minecraft:speed 20 1")
-        ok, _ = poll(bot, lambda p: has(p, CB_UPDATE_MOB_EFFECT))
+        ok, packets = poll(bot, lambda p: ct.effect_values(p).get(EFFECT_SPEED))
         assert ok, "an effect must send update_mob_effect"
+        amplifier, duration = ct.effect_values(packets)[EFFECT_SPEED]
+        assert (amplifier, duration) == (1, 400), (
+            "`/effect give speed 20 1` is amplifier 1 for 400 ticks, got "
+            f"({amplifier}, {duration})")
         command(bot, "/effect clear " + BOT_NAME)
         ok, _ = poll(bot, lambda p: has(p, CB_REMOVE_MOB_EFFECT))
         assert ok, "clearing an effect must send remove_mob_effect"
-        step("status effects: give -> update_mob_effect, clear -> remove_mob_effect")
+
+        step("status effects: speed 20 1 was amplifier 1 for 400 ticks, and "
+             "clearing it sent remove_mob_effect")
 
         # --- 7. enchantments: /enchant writes the held item -------------------
         command(bot, "/gamemode creative")   # the creative write needs instabuild
@@ -533,9 +665,16 @@ def main():
         said = feedback_text(first)
         assert any("sharpness" in t.lower() for t in said), \
             f"/enchant must answer with its feedback: {said}"
-        ok, _ = poll(bot, lambda p: has(p, CB_CONTAINER_SET_SLOT), initial=first)
-        assert ok, "enchanting must re-sync the held slot"
-        step("enchantments: /enchant sharpness 3 enchanted the held sword")
+        # The resync alone is not the claim — any slot write satisfies it. The
+        # enchantment has to be *on the stack*: `minecraft:enchantments` is
+        # component 13 and its value is the (enchantment id, level) list.
+        ok, packets = poll(bot, lambda p: ct.enchantment_levels(p).get(CREATIVE_HOTBAR0),
+                           initial=first)
+        levels = ct.enchantment_levels(packets).get(CREATIVE_HOTBAR0)
+        assert ok and levels and len(levels) == 1 and levels[0][1] == 3, (
+            "the held sword must carry one enchantment at level 3, got "
+            f"{levels}; ids: {[hex(p) for p, _ in packets][-8:]}")
+        step(f"enchantments: /enchant sharpness 3 put {levels} on the held sword")
 
         # --- 8. redstone: a source lights a lamp ------------------------------
         lamp = (6, GROUND_Y, 0)
@@ -858,25 +997,65 @@ def main():
         drain(bot, 0.5)
         step(f"villagers/trading: a farmer opened the merchant screen (menu {menu_id})")
 
-        # --- 16. advancements: an inventory_changed trigger completes one -----
-        # `story/mine_stone`'s criterion is the `#stone_tool_materials` tag, and
-        # cobblestone is in it (plain stone is not) — the advancement test's own
-        # note. So cobblestone is what completes it.
-        reply = command(bot, "/give " + BOT_NAME + " minecraft:cobblestone 1", timeout=1.0)
-        def advance(packets):
-            return any(b"minecraft:story/mine_stone" in b
-                       for b in bodies(packets, CB_UPDATE_ADVANCEMENTS))
-        # The flush rides the survival tick, which is packet-driven here.
-        ok, packets = poll(bot, advance, tick=True, initial=reply)
-        assert ok, ("being given a stone must complete story/mine_stone; "
-                    f"feedback: {feedback_text(reply)}; "
-                    f"update_advancements: "
-                    f"{[b[:40] for b in bodies(packets, CB_UPDATE_ADVANCEMENTS)]}")
-        step("advancements: /give stone completed story/mine_stone")
-
-        # --- 17. statistics: mining a block awards a stat ---------------------
+        # --- 16. advancements: mining the block completes it ------------------
+        # `/give cobblestone` used to stand in for the trigger, which proved the
+        # listener and nothing about play: delete block drops and it still
+        # passed. `story/mine_stone` wants a `#stone_tool_materials` item in the
+        # inventory, so this mines stone with a pickaxe and collects the drop.
+        # The criteria map is asserted *obtained* — update_advancements carries
+        # pending criteria too, which is why the old substring match proved only
+        # that the id was mentioned somewhere in the packet.
+        command(bot, "/gamemode creative")
+        give(bot, CREATIVE_HOTBAR0, ITEM_DIAMOND_PICKAXE, 1)
+        select_hotbar(bot, 0)
         command(bot, "/gamemode survival")
-        command(bot, f"/setblock 9 {GROUND_Y} 0 minecraft:stone", timeout=0.0)
+        # Back over the floor: the trade step followed a pacing villager away
+        # from it, and both the setblock's own update and the break are reach-
+        # and-tracking-dependent.
+        bot.move_to(*STAND)
+        drain(bot, 0.4)
+        # One block *above* the floor: a drop from a floor cell falls through
+        # the hole it made and out of the world, which is the trap tier_a's
+        # comment describes, and the pickup never happens.
+        # (1, 4, 1) is not a cell an earlier step wrote: the fluid basin's walls
+        # took (0, +-1) and (1, 0), and stone over stone would send no update, so
+        # `setblock` would sit on its own poll until it timed out.
+        command(bot, f"/setblock 1 {GROUND_Y + 1} 1 minecraft:air", timeout=0.0)
+        setblock(bot, 1, GROUND_Y + 1, 1, "minecraft:stone")
+        pre = drain(bot, 0.3)
+        seen = ct.advancement_criteria(pre, ADV_MINE_STONE)
+        assert not (seen and seen.get("get_stone")), \
+            "story/mine_stone's `get_stone` was already obtained before the mine"
+        bot.send(SB_PLAYER_ACTION, ct.varint(ACTION_STOP_DESTROY)
+                 + ct.position(1, GROUND_Y + 1, 1)
+                 + ct.varint(0) + ct.varint(2))
+        broke, heard = poll(bot, lambda p: block_updates(p).get((1, GROUND_Y + 1, 1)) == 0)
+        assert broke, "the stone must break"
+        # The criterion is `inventory_changed`, so the drop has to be collected.
+        # The touch is reported on the *world* clock, not this packet-driven one,
+        # so the wait is wall time — tier_a's 30 s pickup bound.
+        bot.move_to(1.5, float(GROUND_Y + 1), 1.5)
+        criteria = None
+        deadline = time.time() + 30.0
+        while time.time() < deadline and not (criteria and criteria.get("get_stone")):
+            bot.send(SB_FLYING, bytes([1]))
+            heard += drain(bot, 0.2)
+            criteria = ct.advancement_criteria(heard, ADV_MINE_STONE)
+        # `story/mine_stone`'s one criterion is `get_stone` (inventory changed
+        # with a `#stone_tool_materials` item; src/world/advancement_table.h).
+        assert criteria and criteria.get("get_stone"), (
+            "mining stone must complete story/mine_stone's `get_stone` "
+            f"criterion, got {criteria}; feedback: {feedback_text(heard)[-4:]}")
+        step("advancements: mining stone with a pickaxe completed story/mine_stone")
+
+        # --- 17. statistics: mining a block awards that block's stat ----------
+        # The old check took the *arrival* of award_stats, which any counter
+        # satisfies. The packet is [varint count] then per stat [varint type]
+        # [varint value][varint count], so the pair that has to be there is
+        # (mined 0, block 9 = dirt) with a count of 1 — dirt, because step 16
+        # has already mined the one stone this session.
+        command(bot, "/gamemode survival")
+        command(bot, f"/setblock 9 {GROUND_Y} 0 minecraft:dirt", timeout=0.0)
         command(bot, f"/setblock 8 {GROUND_Y} 0 minecraft:stone", timeout=1.0)
         bot.move_to(8.5, GROUND_Y + 1.0, 0.5)   # stand within reach of (9, 3, 0)
         drain(bot, 0.4)
@@ -887,9 +1066,13 @@ def main():
         # The stats screen is answered to a REQUEST_STATS client command (the
         # scoreboard test's own path); mining itself only marks the counter dirty.
         bot.send(SB_CLIENT_COMMAND, ct.varint(CLIENT_COMMAND_REQUEST_STATS))
-        ok, _ = poll(bot, lambda p: has(p, CB_AWARD_STATS))
-        assert ok, "mining a block must award_stat (REQUEST_STATS must answer it)"
-        step("statistics: mining a block awarded a statistic")
+        ok, packets = poll(bot, lambda p: (STAT_MINED, BLOCK_DIRT) in ct.stat_entries(p),
+                           initial=packets)
+        assert ok, ("mining dirt must award mined/dirt, got "
+                    f"{ct.stat_entries(packets)}")
+        assert ct.stat_entries(packets)[(STAT_MINED, BLOCK_DIRT)] == 1, (
+            f"the mined count for dirt is 1, got {ct.stat_entries(packets)}")
+        step("statistics: mining dirt awarded mined/dirt = 1")
 
         # --- 18. scoreboards: an objective and a score ------------------------
         # `objectives add` alone is silent — an objective no display slot shows

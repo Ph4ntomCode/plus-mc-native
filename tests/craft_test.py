@@ -112,6 +112,11 @@ TRIM_PATTERNS = [
 EXCLUSIVE_TRIM_PATTERNS = ["rib", "silence", "snout", "spire",
                            "tide", "vex", "ward", "wayfinder"]
 COMPONENT_TRIM = 58
+# `minecraft:enchantments` is data-component type 13 (rd_component_patch).
+COMPONENT_ENCHANTMENTS = 13
+# `minecraft:armor` is attribute 1 (src/world/attribute_table.h); its value is
+# base + the equipped pieces' modifiers.
+ATTRIBUTE_ARMOR = 1
 ADV_ANY_TRIM = "minecraft:adventure/trim_with_any_armor_pattern"
 ADV_ALL_TRIMS = "minecraft:adventure/trim_with_all_exclusive_armor_patterns"
 
@@ -129,7 +134,10 @@ CB_CONTAINER_SET_SLOT = 0x14
 CB_OPEN_SCREEN = 0x3C
 CB_SET_CURSOR_ITEM = 0x62
 CB_KEEP_ALIVE = 0x2D
+CB_AWARD_STATS = 0x03
 CB_UPDATE_ADVANCEMENTS = 0x85
+CB_UPDATE_ATTRIBUTES = 0x86
+CB_UPDATE_MOB_EFFECT = 0x87
 
 # MenuType.crafting = 12, MenuType.smithing = 21 (SmithingMenu). The registry
 # has 25 entries, so an id past 24 makes the client's open_screen decode throw.
@@ -350,41 +358,148 @@ def decode_content(body):
     return window, state, stacks, cursor, components
 
 
+# A criterion name is a resource location's path, or a trim's
+# `armor_trimmed_<pattern>:<material>`: letters, digits and `_ . : / -`. The
+# shape is what tells a real criteria map from NBT that merely follows an id.
+CRITERION_NAME = re.compile(r"[A-Za-z0-9_.:/-]+")
+
+
+def _criteria_at(body, pos):
+    """The criteria map that starts at `pos`, or None when those bytes are not
+    one: [varint count]{[string name][u8 obtained][Instant if obtained]}."""
+    count, i = rd_varint(body, pos)
+    if count is None or not 0 < count <= 256:
+        return None
+    criteria = {}
+    for _ in range(count):
+        name, i = rd_string(body, i)
+        obtained = body[i]
+        if obtained > 1 or not CRITERION_NAME.fullmatch(name):
+            return None
+        criteria[name] = bool(obtained)
+        i += 1 + 8 * obtained  # the obtained Instant (writeInstant)
+    return criteria
+
+
 def advancement_criteria(packets, advancement_id):
     """The criteria map of `advancement_id` in the update_advancements packet
     that carries it, as {name: obtained flag}, or None.
 
     make_update_advancements writes *every* requirement criterion of an
     advancement whose progress changed — obtained or not — so a bare substring
-    match cannot tell a granted criterion from a pending one. The progress entry
-    is the advancement id followed by its criteria map, and it comes after the
-    added definitions (which also name their ids and parents), so the *last*
-    occurrence of the id is the progress entry."""
+    match cannot tell a granted criterion from a pending one.
+
+    `[reset][added count]{id, definition, x, y}[removed count]{id}[progress
+    count]{id, progress}[show]` (src/server/advancement_packets.h) names an id in
+    up to four places, so every occurrence is tried from the right — the
+    progress entry is the last of them — and the first that parses wins. No
+    id-specific filter: a criterion map is recognised by its own shape, so this
+    works for any advancement (the trim advances' 18 patterns, `story/
+    mine_stone`'s `get_stone`, ...).
+    """
     needle = advancement_id.encode()
     for p, body in packets:
         if p != CB_UPDATE_ADVANCEMENTS:
             continue
-        pos = body.rfind(needle)
-        if pos < 0:
-            continue
-        i = pos + len(needle)
-        count, i = rd_varint(body, i)
-        if count is None or count > 256:
-            continue
-        criteria = {}
-        try:
-            for _ in range(count):
-                name, i = rd_string(body, i)
-                obtained = body[i]
-                i += 1
-                if obtained:
-                    i += 8  # the obtained Instant (FriendlyByteBuf.writeInstant)
-                criteria[name] = obtained
-        except (IndexError, TypeError, UnicodeDecodeError):
-            continue  # not a criteria map after all: keep looking
-        if criteria and all("armor_trimmed_minecraft:" in n for n in criteria):
-            return criteria
+        start = len(body)
+        while True:
+            pos = body.rfind(needle, 0, start)
+            if pos < 0:
+                break
+            start = pos
+            # A resource location is written with a UTF length prefix, so the
+            # byte before a real occurrence is exactly len(needle) (every id
+            # here is under 128, so that prefix is one byte); anything else is
+            # the tail of a longer id's string (`writeResourceLocation`).
+            if pos and body[pos - 1] == len(needle):
+                try:
+                    criteria = _criteria_at(body, pos + len(needle))
+                except (IndexError, TypeError, UnicodeDecodeError):
+                    criteria = None  # truncated or not UTF-8: not a map
+                if criteria:
+                    return criteria
     return None
+
+
+def armor_points(packets):
+    """The `minecraft:armor` value in the last update_attributes, or None.
+
+    update_attributes (0x86): [varint entity id][varint count] then per entry
+    [varint attribute id][f64 base][varint modifier count], and per modifier
+    [string id][f64 amount][varint operation]. `AttributeInstance.getValue` is
+    base + the modifiers, which is the number the client's armour bar draws —
+    so this is an attribute assertion and not a promise that the armour slot was
+    written.
+    """
+    for p, body in reversed(packets):
+        if p != CB_UPDATE_ATTRIBUTES:
+            continue
+        total = None
+        _eid, i = rd_varint(body, 0)
+        count, i = rd_varint(body, i)
+        for _ in range(count):
+            attr, i = rd_varint(body, i)
+            value = struct.unpack(">d", body[i:i + 8])[0]
+            i += 8
+            modifiers, i = rd_varint(body, i)
+            for _ in range(modifiers):
+                _id, i = rd_string(body, i)
+                value += struct.unpack(">d", body[i:i + 8])[0]
+                i += 8
+                _operation, i = rd_varint(body, i)
+            if attr == ATTRIBUTE_ARMOR:
+                total = value
+        if total is not None:
+            return total
+    return None
+
+
+def effect_values(packets):
+    """{effect id: (amplifier, duration)} from update_mob_effect (0x87):
+    [varint eid][varint effect][varint amplifier][varint duration][u8 flags]."""
+    out = {}
+    for p, body in packets:
+        if p != CB_UPDATE_MOB_EFFECT:
+            continue
+        _eid, i = rd_varint(body, 0)
+        effect, i = rd_varint(body, i)
+        amplifier, i = rd_varint(body, i)
+        duration, i = rd_varint(body, i)
+        out[effect] = (amplifier, duration)
+    return out
+
+
+def enchantment_levels(packets):
+    """{player-menu slot: [(enchantment id, level)]} from container_set_slot
+    writes whose stack carries a `minecraft:enchantments` component."""
+    out = {}
+    for p, body in packets:
+        if p != CB_CONTAINER_SET_SLOT:
+            continue
+        window, i = rd_varint(body, 0)
+        _state, i = rd_varint(body, i)
+        slot = struct.unpack(">h", body[i:i + 2])[0]
+        i += 2
+        stack, components, _ = read_stack(body, i)
+        if window == 0 and stack[1] and COMPONENT_ENCHANTMENTS in components:
+            out[slot] = components[COMPONENT_ENCHANTMENTS]
+    return out
+
+
+def stat_entries(packets):
+    """{(type, value): count} from award_stats (0x03): [varint count] then per
+    stat [varint type][varint value][varint count] (src/server/scoreboard_packets.h)."""
+    out = {}
+    for p, body in packets:
+        if p != CB_AWARD_STATS:
+            continue
+        n, i = rd_varint(body, 0)
+        for _ in range(n):
+            stat_type, i = rd_varint(body, i)
+            value, i = rd_varint(body, i)
+            count, i = rd_varint(body, i)
+            out[(stat_type, value)] = count
+    return out
 
 
 class Bot:
