@@ -20,6 +20,7 @@
 //     above the player's main rows and hotbar, an item's icon from the atlas,
 //     and nothing at all once the window has closed.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -41,6 +42,7 @@ using mc::client::ItemStack;
 using mc::client::PlayerInventory;
 using mc::client::read_container_close;
 using mc::client::read_container_content;
+using mc::client::read_container_data;
 using mc::client::read_container_slot;
 using mc::client::read_open_screen;
 using mc::net::Writer;
@@ -116,6 +118,15 @@ std::vector<std::uint8_t> content_body(int window, int state, const std::vector<
   for (const Slot& slot : slots)
     write_stack(w, slot);
   write_stack(w, carried);
+  return std::move(w).take();
+}
+
+// container_set_data: [varint window][i16 data slot][i16 value] — two shorts.
+std::vector<std::uint8_t> data_body(int window, int data_slot, int value) {
+  Writer w;
+  w.varint(static_cast<std::uint32_t>(window));
+  w.u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(data_slot)));
+  w.u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(value)));
   return std::move(w).take();
 }
 
@@ -413,6 +424,105 @@ void test_cursor_item() {
   }
 }
 
+void test_container_data() {
+  std::string error;
+  ContainerWindow window;
+  PlayerInventory inventory;
+  check(read_open_screen(open_screen_literal(1, 2, "Chest"), &window, &error),
+        "the data test opens a chest window");
+  const int values[] = {1600, 1600, 40, 200};
+  for (int slot = 0; slot < 4; ++slot) {
+    check(read_container_data(data_body(1, slot, values[slot]), &window, &error),
+          "a data packet decodes");
+    check(window.data[static_cast<std::size_t>(slot)] == values[slot],
+          "the data slot keeps the value it was sent");
+  }
+  check(window.data.size() == 4, "four data slots make a four-slot band");
+
+  // Another window's data, and data with no window open, are decoded and
+  // dropped.
+  check(read_container_data(data_body(3, 0, 5), &window, &error),
+        "another window's data packet decodes");
+  check(window.data[0] == 1600, "another window's data leaves the open window's band alone");
+
+  error.clear();
+  check(!read_container_data(data_body(1, -1, 5), &window, &error),
+        "a negative data slot is refused");
+  error.clear();
+  check(!read_container_data(data_body(1, 99, 5), &window, &error),
+        "a data slot past every menu is refused");
+  error.clear();
+  check(!read_container_data(std::vector<std::uint8_t>{0x01}, &window, &error),
+        "a truncated data packet is refused");
+
+  window.clear();
+  check(window.data.empty(), "closing the window clears its data slots");
+}
+
+void test_furnace_band() {
+  const int stone = item("minecraft:stone");
+  const BlockAtlas atlas = make_atlas({"block/stone"});
+  std::string error;
+  ContainerWindow window;
+  PlayerInventory inventory;
+  // MenuType.FURNACE is 14 in the static registry order.
+  check(read_open_screen(open_screen_literal(3, 14, "Furnace"), &window, &error),
+        "a furnace window opens");
+  std::vector<Slot> slots(39);
+  slots[0] = Slot{stone, 3};
+  slots[1] = Slot{stone, 1};
+  check(read_container_content(content_body(3, 1, slots), &inventory, &error, &window),
+        "the furnace's content fills its 39 slots");
+
+  const int width = 640, height = 360;
+  std::vector<std::uint32_t> frame(static_cast<std::size_t>(width) * height, 0);
+  ContainerScreenStats stats;
+  draw_container_screen(frame.data(), width, height, window, atlas, &stats);
+  check(stats.data_slots == 0 && stats.flame_pixels == 0 && stats.progress_pixels == 0,
+        "a furnace that has sent no data draws no band");
+
+  // A lit furnace halfway through a smelt: 1600 of 1600 fuel ticks left is a full
+  // flame; 100 of 200 cooking ticks is half the meter.
+  read_container_data(data_body(3, 0, 1600), &window, &error);
+  read_container_data(data_body(3, 1, 1600), &window, &error);
+  read_container_data(data_body(3, 2, 100), &window, &error);
+  read_container_data(data_body(3, 3, 200), &window, &error);
+  std::fill(frame.begin(), frame.end(), 0u);
+  draw_container_screen(frame.data(), width, height, window, atlas, &stats);
+  check(stats.data_slots == 4, "the furnace's four data slots are reported");
+  check(stats.flame_pixels == 18 * 8, "a full flame fills the flame meter");
+  check(stats.progress_pixels == 50 * 8, "half a smelt fills half the cooking meter");
+  int track = 0;
+  for (const std::uint32_t pixel : frame) {
+    if (pixel == 0xFF5A5A5Au)
+      ++track;
+  }
+  check(track > 0, "the meters keep their track visible around the fill");
+
+  // An unlit furnace reports a total but no fuel left: the track alone.
+  read_container_data(data_body(3, 0, 0), &window, &error);
+  std::fill(frame.begin(), frame.end(), 0u);
+  draw_container_screen(frame.data(), width, height, window, atlas, &stats);
+  check(stats.flame_pixels == 0 && stats.progress_pixels == 50 * 8,
+        "an unlit furnace draws no flame but keeps the cooking meter");
+
+  // A chest has no band even if something sent it four data slots.
+  ContainerWindow chest;
+  check(read_open_screen(open_screen_literal(4, 2, "Chest"), &chest, &error),
+        "a chest window opens next to the furnace");
+  std::vector<Slot> chest_slots(63);
+  check(read_container_content(content_body(4, 1, chest_slots), &inventory, &error, &chest),
+        "the chest's content fills it");
+  read_container_data(data_body(4, 0, 1), &chest, &error);
+  read_container_data(data_body(4, 1, 2), &chest, &error);
+  read_container_data(data_body(4, 2, 3), &chest, &error);
+  read_container_data(data_body(4, 3, 4), &chest, &error);
+  std::fill(frame.begin(), frame.end(), 0u);
+  draw_container_screen(frame.data(), width, height, chest, atlas, &stats);
+  check(stats.data_slots == 0 && stats.flame_pixels == 0 && stats.progress_pixels == 0,
+        "a chest draws no furnace band even with four data slots");
+}
+
 void test_screen() {
   const int stone = item("minecraft:stone");
   const int dirt = item("minecraft:dirt");
@@ -496,6 +606,8 @@ int main() {
   test_content_and_slots();
   test_click_body();
   test_cursor_item();
+  test_container_data();
+  test_furnace_band();
   test_screen();
   if (failures != 0) {
     std::printf("client container: %d check(s) failed\n", failures);

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The container screens off the wire (14C, the container-screen slice).
 
-14C-3 decoded a chest's window and dropped it. This slice keeps it:
+14C-3 decoded a chest's window and dropped it. This slice keeps it, and the
+same run also feeds a furnace so its data slots reach the screen:
 
   * the client places a chest through the real click path (break the block under
     its feet, place the chest stack into the hole) and right-clicks it;
@@ -11,6 +12,10 @@
     the player's 36, which is 63;
   * the client keeps the window, and the one frame the run draws is that screen:
     a titled panel, the chest's own grid and the player's inventory below it.
+
+The second client places a furnace instead, opens it, clicks coal into the fuel
+slot and cobblestone into the input slot, and waits for container_set_data to
+carry the 1600-tick flame and the 200-tick smelt: the frame then draws them.
 
 Run: container_stream_test.py <plusmc-client> <plusmc>
 """
@@ -35,9 +40,17 @@ VIEW_DISTANCE = 3
 # (world/container.cpp pins it there for minecraft:chest).
 CHEST_MENU = 2
 CHEST_WINDOW_SLOTS = 63  # 27 chest slots + 27 main + 9 hotbar
+# MenuType.FURNACE is 14 in the same registry, and its window is the three block
+# slots then the player's 36. Coal burns 1600 ticks; cobblestone smelts in 200.
+FURNACE_MENU = 14
+FURNACE_WINDOW_SLOTS = 39
+COAL_BURN_TICKS = 1600
+SMELT_TICKS = 200
 PANEL_FILL = (0xC6, 0xC6, 0xC6)
 SLOT_EDGE = (0x37, 0x37, 0x37)
 TITLE_COLOUR = (0x3F, 0x3F, 0x3F)
+FLAME_FILL = (0xFF, 0x9A, 0x20)
+COOKING_FILL = (0xF0, 0xF0, 0xF0)
 
 
 def main() -> int:
@@ -82,6 +95,18 @@ def main() -> int:
             elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             report = json.loads(made.stdout)
+
+            # The same server, a second client: a furnace placed, opened, fed coal
+            # and cobblestone through real menu clicks, and its four timers read
+            # off container_set_data and drawn as the flame and cooking meters.
+            furnace_image = root / "furnace.ppm"
+            started = time.time()
+            made = run_client(client, ["--world-furnace", str(furnace_image), "--host", HOST,
+                                       "--port", str(port), "--cache", str(cache),
+                                       "--json"], gone)
+            furnace_elapsed = time.time() - started
+            assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
+            furnace = json.loads(made.stdout)
         finally:
             if proc is not None:
                 proc.terminate()
@@ -132,6 +157,38 @@ def main() -> int:
               f"{report['container_click_restored_ms']:.0f} ms (put back), "
               f"{report['container_updates']} slot updates (run {elapsed:.1f} s)")
 
+        # The furnace run: the serverside fuel is 1600 ticks of coal and a 200
+        # tick cobblestone smelt, so the totals are what the client must have
+        # read out of the data packets; the flame and the meter are pixels the
+        # screen drew from them.
+        assert furnace["ok"] is True, furnace
+        assert not furnace["world_error"], furnace
+        assert furnace["container_block"] == "minecraft:furnace", furnace
+        assert furnace["container_opens"] == 1, furnace
+        assert furnace["container_menu"] == FURNACE_MENU, furnace
+        assert furnace["container_title"] == "Furnace", furnace
+        assert furnace["container_slots"] == FURNACE_WINDOW_SLOTS, furnace
+        assert furnace["furnace_fed"] is True, furnace
+        assert furnace["container_clicks"] == 4, furnace
+        assert furnace["furnace_data_slots"] == 4, furnace
+        assert furnace["furnace_lit"] > 0, furnace
+        assert furnace["furnace_lit_total"] == COAL_BURN_TICKS, furnace
+        assert furnace["furnace_cooking"] >= 2, furnace
+        assert furnace["furnace_cooking_total"] == SMELT_TICKS, furnace
+        assert 0.0 <= furnace["furnace_wait_ms"] < 10000.0, furnace
+        # A full-ish flame is 18 columns of 8 rows; the meter is 100 columns and
+        # at least two cooking ticks are on it (100 * 2 / 200 = 1 column).
+        assert 0 < furnace["furnace_screen_flame"] <= 18 * 8, furnace
+        assert 8 <= furnace["furnace_screen_progress"] <= 100 * 8, furnace
+        print(f"  furnace window {furnace['container_window']} '{furnace['container_title']}' "
+              f"(menu {furnace['container_menu']}), {furnace['container_slots']} slots; "
+              f"{furnace['container_clicks']} feeding clicks; timers "
+              f"{furnace['furnace_lit']}/{furnace['furnace_lit_total']} fuel and "
+              f"{furnace['furnace_cooking']}/{furnace['furnace_cooking_total']} cooking "
+              f"after {furnace['furnace_wait_ms']:.0f} ms; screen drew "
+              f"{furnace['furnace_screen_flame']} flame px / "
+              f"{furnace['furnace_screen_progress']} cooking px (run {furnace_elapsed:.1f} s)")
+
         width, height, pixels = read_ppm(image)
         assert (width, height) == (640, 360), (width, height)
 
@@ -153,6 +210,18 @@ def main() -> int:
         assert pixel(width // 2, 4) != PANEL_FILL
         print(f"  frame: {panel} panel pixels, {edges} slot-edge pixels, "
               f"{title} title pixels")
+
+        # The furnace frame's own pixels: the flame and the cooking meter came
+        # from the server's data slots, so their colours are proof the band drew.
+        width, height, pixels = read_ppm(furnace_image)
+        assert (width, height) == (640, 360), (width, height)
+        flame = sum(1 for i in range(0, len(pixels), 3)
+                    if tuple(pixels[i:i + 3]) == FLAME_FILL)
+        cooking = sum(1 for i in range(0, len(pixels), 3)
+                      if tuple(pixels[i:i + 3]) == COOKING_FILL)
+        assert flame > 0, flame
+        assert cooking > 0, cooking
+        print(f"  furnace frame: {flame} flame pixels, {cooking} cooking-meter pixels")
 
     print("container stream: all checks passed")
     return 0

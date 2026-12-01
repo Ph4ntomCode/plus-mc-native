@@ -78,7 +78,12 @@ struct WindowOptions {
   // open it, wait for the server's open_screen and the content packet that fills
   // it, then let the one frame draw that screen. `--world-container` sets it.
   bool world_container = false;
-  // How long the container smoke waits for the server to answer the open.
+  // Furnace smoke run (14C's data slots): place a furnace, open it, feed it coal
+  // and cobblestone through real menu clicks, and wait for the server's
+  // container_set_data to fill in the flame and the cooking meter.
+  // `--world-furnace` sets it.
+  bool world_furnace = false;
+  // How long the container and furnace smokes wait for the server to answer.
   int container_wait_ms = 10000;
   // Where the post-removal frame goes. When set, the run draws two frames: the
   // first with the entity, then — after the server removes it — one without, so
@@ -237,6 +242,17 @@ struct WindowSummary {
   // current (a stale one makes the server resync instead).
   bool container_click_restored = false;
   double container_click_restored_ms = 0;
+  // The furnace smoke: the data slots the window holds (the furnace's four
+  // timers), what the screen drew from them, and whether the clicks landed.
+  int furnace_data_slots = 0;
+  int furnace_lit = 0;
+  int furnace_lit_total = 0;
+  int furnace_cooking = 0;
+  int furnace_cooking_total = 0;
+  int furnace_screen_flame = 0;
+  int furnace_screen_progress = 0;
+  double furnace_wait_ms = 0;
+  bool furnace_fed = false;
   // The blocks the smoke broke and placed to make the window: the block under
   // the player's feet, then the chest, as the client's own store names them.
   std::string container_broken;

@@ -342,11 +342,15 @@ QUICK_MOVE), and `set_cursor_item` keeps that cursor current after a click.
 `--world-container` is the end-to-end run: a chest is placed through the real
 click path, right-clicked, and the frame drawn is the server's window; it also
 picks seven stone out of the window's hotbar slot 57 and then puts it back with a
-second click — the pair that only works when the cursor packet was decoded. `ctest -R client-container` (the packet layouts
+second click — the pair that only works when the cursor packet was decoded. A
+`--world-furnace` run places a furnace, feeds it coal and cobblestone through
+menu clicks, and draws the four `container_set_data` timers as a flame meter and
+a cooking meter under the furnace's three slots. `ctest -R client-container` (the packet layouts
 including the click body, the store, the screen's pixels) and `ctest -R
 container-stream` (window 1 'Chest', menu 2, 63 slots, a click answered, 63
-frames, >60k screen pixels) are the tests. The menus' own data slots, and the
-click types that need drag or gather state, are the next slice. A window's
+frames, >60k screen pixels, plus the furnace band) are the tests. The click types
+that need drag or gather state, and server-authoritative physics, are the next
+slice. A window's
 content or slot packet touches the window's own state id and slots, never the
 player menu's. Details: `docs/PHASE14.md` §2k.
 

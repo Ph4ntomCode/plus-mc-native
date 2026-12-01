@@ -1007,6 +1007,58 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     sync_inventory(session);
   }
 
+  // Both container smokes make their window the same way: break the block under
+  // the player's feet, place the block into that hole from the block below it,
+  // and right-click the placed block with nothing to place. The server turns that
+  // into open_screen plus the window's content, which is what the frame draws.
+  // `label` names the smoke in its errors.
+  const auto open_block_window = [&](const char* block_name, const char* label) {
+    const double eye_y = player.y + kPlayerEyeHeight;
+    const BlockPick under = pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+    if (!under.hit) {
+      out.world_error = std::string("the ") + label + " smoke found no block under the player";
+      return false;
+    }
+    const int broken_state = world_store.id_at(under.x, under.y, under.z);
+    out.container_broken = block_name_of(broken_state);
+    const int ack_after_break = session.acks() + 1;
+    session.dig(LiveSession::kDigStart, under.x, under.y, under.z, under.face);
+    pump_until(
+        [&] {
+          return session.acks() >= ack_after_break &&
+                 world_store.id_at(under.x, under.y, under.z) != broken_state;
+        },
+        5000.0, nullptr);
+    const BlockPick hole = pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+    int tx = 0, ty = 0, tz = 0;
+    if (!hole.hit || !placement_cell(hole, &tx, &ty, &tz)) {
+      out.world_error = std::string("the ") + label + " smoke found no cell for " + block_name;
+      return false;
+    }
+    session.place_block(hole.x, hole.y, hole.z, hole.face, hole.cursor);
+    pump_until([&] { return block_name_of(world_store.id_at(tx, ty, tz)) == block_name; }, 5000.0,
+               nullptr);
+    out.container_block = block_name_of(world_store.id_at(tx, ty, tz));
+    // The pick now reaches the placed block, and use_item_on on it is what the
+    // server answers with open_screen and the window's content.
+    const BlockPick target = pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+    if (!target.hit ||
+        block_name_of(world_store.id_at(target.x, target.y, target.z)) != block_name) {
+      out.world_error =
+          std::string("the ") + label + " smoke could not pick the placed " + block_name;
+      return false;
+    }
+    session.place_block(target.x, target.y, target.z, target.face, target.cursor);
+    ++out.container_opens;
+    pump_until(
+        [&] {
+          const ContainerWindow& window = session.container();
+          return window.open() && window.slots_reported > 0;
+        },
+        static_cast<double>(options.container_wait_ms), &out.container_wait_ms);
+    return session.container().open();
+  };
+
   // The container-screen smoke run (`ctest container-stream`, 14C): place a chest
   // through the real click path, open it, and wait for the server's open_screen
   // and the content packet that fills the window. What the frame then draws is
@@ -1026,113 +1078,134 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       out.world_error = "the container smoke could not seed a stack to click";
     } else {
       session.set_held_slot(4);
-      const double eye_y = player.y + kPlayerEyeHeight;
-      const BlockPick under =
-          pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
-      if (!under.hit) {
-        out.world_error = "the container smoke found no block under the player";
-      } else {
-        const int broken_state = world_store.id_at(under.x, under.y, under.z);
-        out.container_broken = block_name_of(broken_state);
-        const int ack_after_break = session.acks() + 1;
-        session.dig(LiveSession::kDigStart, under.x, under.y, under.z, under.face);
-        pump_until(
-            [&] {
-              return session.acks() >= ack_after_break &&
-                     world_store.id_at(under.x, under.y, under.z) != broken_state;
-            },
-            5000.0, nullptr);
-        // The chest is placed into that hole, from the block below it, with the
-        // chest stack the seed put in the held slot.
-        const BlockPick hole =
-            pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
-        int tx = 0, ty = 0, tz = 0;
-        if (!hole.hit || !placement_cell(hole, &tx, &ty, &tz)) {
-          out.world_error = "the container smoke found no cell for the chest";
-        } else {
-          session.place_block(hole.x, hole.y, hole.z, hole.face, hole.cursor);
+      if (open_block_window("minecraft:chest", "container")) {
+        // A real click into the open window: PICKUP the stone from the player's
+        // hotbar slot 3, which the server numbers at the end of the window (its
+        // own slots, then 27 main rows, then the 9 hotbar ones). The answer is a
+        // container_set_slot for this window, so the window is what proves the
+        // click landed.
+        const int click_slot =
+            static_cast<int>(session.container().slots.size()) - kHotbarSlots + 3;
+        const int updates_before = session.container().updates;
+        out.container_click_slot = click_slot;
+        if (click_slot >= 0 &&
+            static_cast<std::size_t>(click_slot) < session.container().slots.size() &&
+            session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
+          ++out.container_clicks;
+          // The pick-up empties the slot and leaves the stone on the
+          // cursor; the slot update and the cursor packet are separate, so
+          // the wait asks for both before the next click is built.
+          const auto slot_empty = [&] {
+            const ContainerWindow& window = session.container();
+            return window.open() && click_slot < static_cast<int>(window.slots.size()) &&
+                   window.slots[static_cast<std::size_t>(click_slot)].empty();
+          };
           pump_until(
-              [&] { return block_name_of(world_store.id_at(tx, ty, tz)) == "minecraft:chest"; },
-              5000.0, nullptr);
-          out.container_block = block_name_of(world_store.id_at(tx, ty, tz));
-          // Opening is the right click a player makes with nothing to place:
-          // the pick now reaches the chest, and use_item_on on it is what the
-          // server turns into open_screen plus the window's content.
-          const BlockPick chest =
-              pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
-          if (chest.hit && block_name_of(world_store.id_at(chest.x, chest.y, chest.z)) ==
-                               "minecraft:chest") {
-            session.place_block(chest.x, chest.y, chest.z, chest.face, chest.cursor);
-            ++out.container_opens;
+              [&] {
+                return slot_empty() && session.container().updates > updates_before &&
+                       !session.container().carried.empty();
+              },
+              static_cast<double>(options.container_wait_ms),
+              &out.container_click_wait_ms);
+          out.container_click_taken =
+              slot_empty() && session.container().updates > updates_before &&
+              !session.container().carried.empty();
+          // The second click puts the cursor's stone back into the slot it
+          // came from. It is only applied if the carried stack the packet
+          // names matches the server's cursor — a stale one makes the
+          // server resync instead, which leaves the slot empty and the
+          // update count where the first click left it.
+          const int updates_after_first = session.container().updates;
+          if (out.container_click_taken && session.container().carried.item == *stone_item &&
+              session.container().carried.count == 7 &&
+              session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
+            ++out.container_clicks;
             pump_until(
                 [&] {
                   const ContainerWindow& window = session.container();
-                  return window.open() && window.slots_reported > 0;
+                  return window.open() && window.updates > updates_after_first &&
+                         click_slot < static_cast<int>(window.slots.size()) &&
+                         !window.slots[static_cast<std::size_t>(click_slot)].empty();
                 },
-                static_cast<double>(options.container_wait_ms), &out.container_wait_ms);
-            // A real click into the open window: PICKUP the stone from the
-            // player's hotbar slot 3, which the server numbers at the end of the
-            // window (its own slots, then 27 main rows, then the 9 hotbar ones).
-            // The answer is a container_set_slot for this window, so the window
-            // is what proves the click landed.
-            if (session.container().open()) {
-              const int click_slot =
-                  static_cast<int>(session.container().slots.size()) - kHotbarSlots + 3;
-              const int updates_before = session.container().updates;
-              out.container_click_slot = click_slot;
-              if (click_slot >= 0 &&
-                  static_cast<std::size_t>(click_slot) < session.container().slots.size() &&
-                  session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
-                ++out.container_clicks;
-                // The pick-up empties the slot and leaves the stone on the
-                // cursor; the slot update and the cursor packet are separate, so
-                // the wait asks for both before the next click is built.
-                const auto slot_empty = [&] {
-                  const ContainerWindow& window = session.container();
-                  return window.open() && click_slot < static_cast<int>(window.slots.size()) &&
-                         window.slots[static_cast<std::size_t>(click_slot)].empty();
-                };
-                pump_until(
-                    [&] {
-                      return slot_empty() && session.container().updates > updates_before &&
-                             !session.container().carried.empty();
-                    },
-                    static_cast<double>(options.container_wait_ms),
-                    &out.container_click_wait_ms);
-                out.container_click_taken =
-                    slot_empty() && session.container().updates > updates_before &&
-                    !session.container().carried.empty();
-                // The second click puts the cursor's stone back into the slot it
-                // came from. It is only applied if the carried stack the packet
-                // names matches the server's cursor — a stale one makes the
-                // server resync instead, which leaves the slot empty and the
-                // update count where the first click left it.
-                const int updates_after_first = session.container().updates;
-                if (out.container_click_taken && session.container().carried.item == *stone_item &&
-                    session.container().carried.count == 7 &&
-                    session.click_container_slot(click_slot, 0, LiveSession::kClickPickup)) {
-                  ++out.container_clicks;
-                  pump_until(
-                      [&] {
-                        const ContainerWindow& window = session.container();
-                        return window.open() && window.updates > updates_after_first &&
-                               click_slot < static_cast<int>(window.slots.size()) &&
-                               !window.slots[static_cast<std::size_t>(click_slot)].empty();
-                      },
-                      static_cast<double>(options.container_wait_ms),
-                      &out.container_click_restored_ms);
-                  const ContainerWindow& window = session.container();
-                  out.container_click_restored =
-                      window.open() && window.updates > updates_after_first &&
-                      click_slot < static_cast<int>(window.slots.size()) &&
-                      window.slots[static_cast<std::size_t>(click_slot)].item == *stone_item &&
-                      window.slots[static_cast<std::size_t>(click_slot)].count == 7;
-                }
-              }
-            }
-          } else {
-            out.world_error = "the container smoke could not pick the placed chest";
+                static_cast<double>(options.container_wait_ms),
+                &out.container_click_restored_ms);
+            const ContainerWindow& window = session.container();
+            out.container_click_restored =
+                window.open() && window.updates > updates_after_first &&
+                click_slot < static_cast<int>(window.slots.size()) &&
+                window.slots[static_cast<std::size_t>(click_slot)].item == *stone_item &&
+                window.slots[static_cast<std::size_t>(click_slot)].count == 7;
           }
+        }
+      }
+    }
+  }
+
+  // The furnace smoke (`ctest container-stream`, 14C's data-slot half): the same
+  // window, but fed through real menu clicks — coal into the fuel slot,
+  // cobblestone into the input slot — so the server's container_set_data fills in
+  // the flame and the cooking meter the frame draws.
+  if (have_world && options.world_furnace) {
+    const auto furnace_item = mc::world::ItemRegistry::instance().id_of("minecraft:furnace");
+    const auto coal_item = mc::world::ItemRegistry::instance().id_of("minecraft:coal");
+    const auto cobble_item = mc::world::ItemRegistry::instance().id_of("minecraft:cobblestone");
+    if (!furnace_item || !coal_item || !cobble_item) {
+      out.world_error = "the item registry has no furnace, coal or cobblestone";
+    } else if (!session.set_creative_slot(4, *furnace_item, 1) ||
+               !session.set_creative_slot(3, *coal_item, 1) ||
+               !session.set_creative_slot(5, *cobble_item, 1)) {
+      out.world_error = "the furnace smoke could not seed the furnace, coal and cobblestone";
+    } else {
+      session.set_held_slot(4);
+      if (open_block_window("minecraft:furnace", "furnace")) {
+        // A furnace window is 3 own slots then the player's 36, so the
+        // hotbar's slot i is `hotbar_first + i`; the furnace's input and fuel
+        // slots are 0 and 1.
+        const int hotbar_first =
+            static_cast<int>(session.container().slots.size()) - kHotbarSlots;
+        const int coal_slot = hotbar_first + 3;
+        const int cobble_slot = hotbar_first + 5;
+        const auto pending = [&](int slot) -> const ItemStack& {
+          return session.container().slots[static_cast<std::size_t>(slot)];
+        };
+        const auto click = [&](int slot, const std::function<bool()>& done) {
+          if (!session.click_container_slot(slot, 0, LiveSession::kClickPickup))
+            return false;
+          ++out.container_clicks;
+          pump_until(done, static_cast<double>(options.container_wait_ms), nullptr);
+          return done();
+        };
+        bool fed = hotbar_first >= 0;
+        fed = fed && click(coal_slot, [&] {
+          return pending(coal_slot).empty() && !session.container().carried.empty();
+        });
+        fed = fed && click(1, [&] {
+          return pending(1).count > 0 && session.container().carried.empty();
+        });
+        fed = fed && click(cobble_slot, [&] {
+          return pending(cobble_slot).empty() && !session.container().carried.empty();
+        });
+        fed = fed && click(0, [&] {
+          return pending(0).count > 0 && session.container().carried.empty();
+        });
+        out.furnace_fed = fed;
+        // The timers: the fuel's ticks left and total, then the smelt's
+        // progress and total. They arrive as container_set_data, so waiting
+        // for a non-zero total is waiting for the decode.
+        pump_until(
+            [&] {
+              const ContainerWindow& w = session.container();
+              return w.open() && w.data.size() >= 4 && w.data[1] > 0 && w.data[3] > 0 &&
+                     w.data[2] >= 2;
+            },
+            static_cast<double>(options.container_wait_ms), &out.furnace_wait_ms);
+        const ContainerWindow& fed_window = session.container();
+        out.furnace_data_slots = static_cast<int>(fed_window.data.size());
+        if (fed_window.data.size() >= 4) {
+          out.furnace_lit = fed_window.data[0];
+          out.furnace_lit_total = fed_window.data[1];
+          out.furnace_cooking = fed_window.data[2];
+          out.furnace_cooking_total = fed_window.data[3];
         }
       }
     }
@@ -1268,6 +1341,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         out.container_screen_slots = screen.slots;
         out.container_screen_icons = screen.icons;
         out.container_screen_pixels = screen.pixels;
+        out.furnace_screen_flame = screen.flame_pixels;
+        out.furnace_screen_progress = screen.progress_pixels;
       }
       if (out.frames == 0) {
         first_frame.assign(frame, frame + pixels);

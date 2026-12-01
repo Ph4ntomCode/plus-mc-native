@@ -82,6 +82,7 @@ constexpr int kCbPlayContainerSlot = client_packet(State::Play, "container_set_s
 constexpr int kCbPlayOpenScreen = client_packet(State::Play, "open_screen");
 constexpr int kCbPlayContainerClose = client_packet(State::Play, "container_close");
 constexpr int kCbPlayCursorItem = client_packet(State::Play, "set_cursor_item");
+constexpr int kCbPlayContainerData = client_packet(State::Play, "container_set_data");
 constexpr int kSbPlayCloseWindow = serverbound(State::Play, "container_close");
 constexpr int kSbPlayContainerClick = serverbound(State::Play, "container_click");
 constexpr int kCbPlayDisconnect = client_packet(State::Play, "disconnect");
@@ -1115,6 +1116,16 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       }
     } else if (packet.id == kCbPlayContainerSlot) {
       if (!read_container_slot(packet.body, &inventory_, &read_error, &container_)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.inventory_packets;
+    } else if (packet.id == kCbPlayContainerData) {
+      // The menu's data slots: the furnace family's four timers, brewing's two,
+      // the stonecutter's selection. No stacks are involved, so a refused slot
+      // number is the only way this can fail.
+      if (!read_container_data(packet.body, &container_, &read_error)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;

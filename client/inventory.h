@@ -92,6 +92,11 @@ struct ContainerWindow {
   // cursor before applying anything — a mismatch means the client is working
   // from a view the server has already moved past.
   ItemStack carried;
+  // The menu's data slots (container_set_data), indexed by the wire's data-slot
+  // number: the furnace family's four timers, the brewing stand's two, the
+  // stonecutter's selected recipe. A slot the menu has not sent stays 0, which is
+  // what an unlit furnace reports anyway.
+  std::vector<int> data;
   int slots_reported = 0;
   int updates = 0;
 
@@ -127,6 +132,17 @@ bool read_container_content(const std::vector<std::uint8_t>& body, PlayerInvento
 // mutates the chest's window and leaves the player menu's state id alone.
 bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory* out,
                          std::string* error, ContainerWindow* window = nullptr);
+
+// The data slots a single menu can have: the furnace family's four, the
+// enchanting table's five and a few one-off menus below that. A packet naming a
+// slot past this is refused rather than resizing the store.
+constexpr int kMaxWindowDataSlots = 16;
+
+// container_set_data: [varint window][i16 data slot][i16 value] — the two shorts
+// are the odd ones out among the window packets, which use varints for their
+// ids. Writes the open window's data slot and drops another window's.
+bool read_container_data(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                         std::string* error);
 
 // set_cursor_item: one clientbound ItemStack and nothing else — the menu's
 // cursor, which has no window id because there is one cursor for the player. It

@@ -815,6 +815,19 @@ all, so the client could not know a chest had been opened.
   with no window id), so after a pick-up the client holds the stack the server's
   cursor holds and a second click from that cursor is applied instead of
   resynced.
+- **The data slots** (`read_container_data`). `container_set_data` is
+  `[varint window][i16 data slot][i16 value]` — two shorts, the odd one out among
+  the window packets — and its values are not stacks at all: the furnace family's
+  four timers (flame ticks left, flame total, cooking ticks spent, cooking total,
+  in the block entity's ContainerData order), the brewing stand's brew and fuel,
+  the stonecutter's selected recipe. The client keeps them by data-slot number on
+  the open window and drops another window's. The screen draws the furnace
+  family's four as a band between its three slots and the player's rows: an
+  orange flame meter (lit left over lit total) and a white cooking meter (spent
+  over total), each a flat track with its left portion filled — the same drawing
+  for a furnace, blast furnace and smoker, which report the same four. A menu with
+  no data slots draws no band, and an unlit furnace draws the tracks empty rather
+  than hiding them.
 - **The smoke and the test.** `--world-container <ppm>` is the end-to-end path:
   the creative seed gains a chest in slot 5 and seven stone in hotbar slot 3, the
   client breaks the block under its feet, places the chest into the hole from the
@@ -828,7 +841,13 @@ all, so the client could not know a chest had been opened.
   The second click is the cursor test: with a stale carried stack the server
   resyncs instead, which leaves the slot empty and the window's update count at
   one, so the slot refilling as the second update is proof the cursor packet was
-  decoded. Both are checked before the one frame is drawn.
+  decoded. Both are checked before the one frame is drawn. A second client then
+  runs the furnace smoke (`--world-furnace`): it places a furnace, opens it,
+  clicks coal into the fuel slot and cobblestone into the input slot through the
+  same click path, and waits for the server's `container_set_data` to report a
+  non-zero flame and at least two cooking ticks before the frame draws the band —
+  1600 of 1600 coal ticks and 3 of 200 smelt ticks in the run quoted below, drawn
+  as 136 flame pixels and 8 cooking-meter pixels.
 
 ```
 $ ./build-fresh/plusmc-client-container-test
@@ -837,12 +856,22 @@ client container: all checks passed
   content: 63 slots, the player menu untouched, another window dropped
   slots: an update applied, one outside the window refused
   close: only the named window; the screen: 27+36 frames, icons, title, pixels
+  click: the body in the server's field order, a predicted slot, the cursor
+  cursor: a stack sets it, an empty stack clears it, truncation refused
+  data: four slots kept, another window dropped, a bad slot refused
+  furnaces: the meters fill to their ratio, an unlit furnace keeps the track,
+    a chest draws no band; cards and close still draw what they did
 
 $ python3 tests/container_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
-  server listening on 61630
-  window 1 'Chest' (menu 2), 63 slots, 5 stacks, screen drew 63 slots / 2 icons /
-    60974 pixels after 0 ms (run 2.6 s)
-  frame: 9460 panel pixels, 5236 slot-edge pixels, 66 title pixels
+  server listening on 55772
+  window 1 'Chest' (menu 2), 63 slots, 5 stacks, screen drew 63 slots / 3 icons /
+    61706 pixels after 0 ms; clicks on slot 57 answered in 0 ms (taken) and
+    0 ms (put back), 2 slot updates (run 3.1 s)
+  furnace window 1 'Furnace' (menu 14), 39 slots; 4 feeding clicks; timers
+    1598/1600 fuel and 3/200 cooking after 51 ms; screen drew 136 flame px /
+    8 cooking px (run 0.6 s)
+  frame: 9460 panel pixels, 5238 slot-edge pixels, 66 title pixels
+  furnace frame: 136 flame pixels, 8 cooking-meter pixels
 container stream: all checks passed
 ```
 
@@ -852,19 +881,19 @@ The five stacks are the creative seeds in the player's half of the window; the
 chest itself is empty, and two of the five have a block texture in the synthetic
 cache, which is what the icon count reports.
 
-A click while the screen is open goes nowhere at all: it is not a dig or a
-placement for the crosshair behind it (which is what keeps a click from breaking
-the chest the window shows), and it is not yet a menu click either.
+A click while the screen is open is a menu click, not a dig or a placement for
+the crosshair behind it: the chest the window shows cannot be broken by clicking
+through the panel.
 
-What is *not* claimed: **a click inside the window is not sent.** The screen
-shows the server's window and an Escape sends the close, but taking a stack out
-of a chest needs `container_click`'s changed-slot list, button and click type,
-and the state id the server validates against — that, and the furnace family's
-data slots (fuel, progress, the stonecutter's recipe index), are the next slice.
-Nor does this slice revisit the custom-name component's NBT walker that 14C-3
-left in place; the component reader here reads its own NBT strings at
-`DataOutput.writeUTF`'s u16 length, which is what the server's component writer
-emits.
+What is *not* claimed: the click types that need per-slot drag state or a gather
+over the whole menu (QUICK_CRAFT, PICKUP_ALL) are not sent, and CLONE is not
+either — a click of those types would be answered by a server resync. The
+stonecutter's selected-recipe data slot is decoded into the window but has no
+drawing yet, and brewing's two data slots likewise; only the furnace family's
+four have a bar. Nor does this slice revisit the custom-name component's NBT
+walker that 14C-3 left in place; the component reader here reads its own NBT
+strings at `DataOutput.writeUTF`'s u16 length, which is what the server's
+component writer emits.
 
 ## 3. Evidence
 

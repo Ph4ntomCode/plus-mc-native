@@ -682,6 +682,7 @@ void ContainerWindow::clear() {
   title.clear();
   slots.clear();
   carried = ItemStack{};
+  data.clear();
   slots_reported = 0;
   updates = 0;
 }
@@ -833,6 +834,29 @@ void write_hashed_stack(mc::net::Writer& writer, const ItemStack& stack) {
 }
 
 } // namespace
+
+bool read_container_data(const std::vector<std::uint8_t>& body, ContainerWindow* out,
+                         std::string* error) {
+  mc::net::Reader reader(body);
+  std::uint32_t window = 0;
+  std::uint16_t data_slot = 0, raw_value = 0;
+  if (!reader.varint(&window) || !reader.u16(&data_slot) || !reader.u16(&raw_value)) {
+    *error = "Set Container Data is truncated";
+    return false;
+  }
+  if (out->window != static_cast<int>(window))
+    return true; // another window's data, or none open: decoded and dropped
+  const int slot = static_cast<std::int16_t>(data_slot);
+  if (slot < 0 || slot >= kMaxWindowDataSlots) {
+    *error = "Set Container Data names data slot " + std::to_string(slot) +
+             ", which no menu has";
+    return false;
+  }
+  if (static_cast<std::size_t>(slot) >= out->data.size())
+    out->data.resize(static_cast<std::size_t>(slot) + 1, 0);
+  out->data[static_cast<std::size_t>(slot)] = static_cast<std::int16_t>(raw_value);
+  return true;
+}
 
 bool read_cursor_item(const std::vector<std::uint8_t>& body, ContainerWindow* out,
                       std::string* error) {

@@ -63,6 +63,7 @@ void usage(const char* program) {
             << "  --world-entities <ppm> [--entity-removed <ppm>] [--entity-wait-ms <ms>]\n"
             << "  --world-inventory <ppm>\n"
             << "  --world-container <ppm> [--container-wait-ms <ms>]\n"
+            << "  --world-furnace <ppm>\n"
             << "                      Place a chest, open it and draw the container screen\n"
             << "                      the server opens, then write one frame as a PPM\n"
             << "                      Join, break the block under the player and place a\n"
@@ -360,6 +361,19 @@ int main(int argc, char** argv) {
       window_options.width = 640;
       window_options.height = 360;
       window_options.screenshot.assign(value);
+    } else if (arg == "--world-furnace") {
+      const std::string_view value = next("--world-furnace");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-furnace needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_furnace = true;
+      window_options.frames = 1;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
     } else if (arg == "--container-wait-ms") {
       const std::string_view value = next("--container-wait-ms");
       if (value.empty()) {
@@ -604,6 +618,15 @@ int main(int argc, char** argv) {
                 << (window_summary.container_click_restored ? "true" : "false")
                 << ",\"container_click_restored_ms\":"
                 << window_summary.container_click_restored_ms
+                << ",\"furnace_data_slots\":" << window_summary.furnace_data_slots
+                << ",\"furnace_lit\":" << window_summary.furnace_lit
+                << ",\"furnace_lit_total\":" << window_summary.furnace_lit_total
+                << ",\"furnace_cooking\":" << window_summary.furnace_cooking
+                << ",\"furnace_cooking_total\":" << window_summary.furnace_cooking_total
+                << ",\"furnace_fed\":" << (window_summary.furnace_fed ? "true" : "false")
+                << ",\"furnace_wait_ms\":" << window_summary.furnace_wait_ms
+                << ",\"furnace_screen_flame\":" << window_summary.furnace_screen_flame
+                << ",\"furnace_screen_progress\":" << window_summary.furnace_screen_progress
                 << ",\"container_broken\":\""
                 << json_escape(window_summary.container_broken) << "\""
                 << ",\"container_block\":\""

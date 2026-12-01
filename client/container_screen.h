@@ -32,7 +32,10 @@ struct ContainerScreenStats {
   int slots = 0;        // slot frames actually drawn
   int items = 0;        // slots that held a stack
   int icons = 0;        // stacks that drew a block texture
-  long long pixels = 0; // pixels written
+  int data_slots = 0;      // data slots the window holds (the furnace's four)
+  int flame_pixels = 0;    // the furnace band's flame, filled
+  int progress_pixels = 0; // the furnace band's cooking meter, filled
+  long long pixels = 0;    // pixels written
   std::string title;
 };
 
