@@ -19,6 +19,15 @@ to the real one, so the 2.2 GB vanilla tree is not copied. The real tree is neve
 built from and never written to: every mutation is applied to the copy, and the
 copy is thrown away unless `--keep`/`--scratch` says otherwise.
 
+What "pristine" means for a run is fixed once, before the control build: the
+bytes of every file a probe touches are read at the start, and both the restore
+after each mutant and the closing byte-identical check work from those bytes.
+This tree is edited while a sweep runs (another session, usually), and a restore
+that re-read the live file would hand the next probe a baseline that is not the
+one the staleness check approved — and would report an honest restore as DIFFERS
+because the original changed underneath it. A file that moves during the run is
+named at the end instead, since the verdicts still belong to the snapshot.
+
 A probe only counts as a bite when the gate exits non-zero *and* the failure is
 the intended one: the assertion must contain the probe's `hint` and the traceback
 line must fall in the probe's `section` of the gate. A revert that trips an
@@ -324,10 +333,15 @@ def readout(output: str) -> tuple[str | None, str | None, str | None]:
             assertions[-1] if assertions else None)
 
 
-def write_pristine(scratch: Path, rel: str) -> None:
-    """Restore a file from the real tree and make it newer than the mutant's object."""
-    shutil.copyfile(REPO / rel, scratch / rel)
+def write_pristine(scratch: Path, rel: str, pristine: dict[str, bytes]) -> None:
+    """Restore a file from the snapshot and make it newer than the mutant's object."""
+    (scratch / rel).write_bytes(pristine[rel])
     os.utime(scratch / rel, None)
+
+
+def moved_files(touched: set[str], pristine: dict[str, bytes]) -> list[str]:
+    """The files edited under REPO while the sweep ran, for which the snapshot is stale."""
+    return [rel for rel in sorted(touched) if (REPO / rel).read_bytes() != pristine[rel]]
 
 
 def main() -> int:
@@ -360,8 +374,14 @@ def main() -> int:
             return 2
         chosen = [probes[name] for name in names]
 
+    # The run's baseline, read once: what the staleness check approves is what the
+    # restores put back and what the closing check compares against, so a later edit
+    # to this tree cannot move either one.
+    pristine: dict[str, bytes] = {}
     for probe in chosen:
-        if (REPO / probe.path).read_text().count(probe.old) != 1:
+        if probe.path not in pristine:
+            pristine[probe.path] = (REPO / probe.path).read_bytes()
+        if pristine[probe.path].decode().count(probe.old) != 1:
             print(f"stale probe `{probe.name}`: its text is not in {probe.path} exactly once",
                   file=sys.stderr)
             return 2
@@ -374,6 +394,14 @@ def main() -> int:
     prepare_scratch(scratch)
     log_dir = scratch / "probe-logs"
     log_dir.mkdir(exist_ok=True)
+
+    # A reused scratch can hold an earlier run's mutant, or a copy taken before the
+    # snapshot; the control build has to compile the snapshot, not whatever is there.
+    for rel in pristine:
+        if (scratch / rel).read_bytes() != pristine[rel]:
+            write_pristine(scratch, rel, pristine)
+            print(f"  reverted {rel} in the scratch to the start-of-run snapshot")
+    print(f"pristine: {len(pristine)} file(s) as read at the start")
 
     print(f"=== control: pristine {scratch} ===")
     if not build(scratch, args.jobs, log_dir / "control-build.log"):
@@ -395,12 +423,12 @@ def main() -> int:
         source.write_text(source.read_text().replace(probe.old, probe.new))
 
         if not build(scratch, args.jobs, log_dir / f"{probe.name}-build.log"):
-            write_pristine(scratch, probe.path)
+            write_pristine(scratch, probe.path, pristine)
             results.append((probe, "BUILD-FAILED", "the mutant did not build"))
             continue
 
         status, output = gate(scratch, args.timeout, log_dir / f"{probe.name}-gate.log")
-        write_pristine(scratch, probe.path)  # before the next probe's build
+        write_pristine(scratch, probe.path, pristine)  # before the next probe's build
         last_step, section, assertion = readout(output)
 
         if status is None:
@@ -427,9 +455,13 @@ def main() -> int:
         print(f"{probe.name:<15} {verdict:<12} {state:<6} {detail}")
 
     dirty = [rel for rel in sorted(touched)
-             if (scratch / rel).read_bytes() != (REPO / rel).read_bytes()]
+             if (scratch / rel).read_bytes() != pristine[rel]]
     print(f"\nscratch restored: {len(touched) - len(dirty)}/{len(touched)} files byte-identical "
-          f"to the real tree" + (f"; DIFFERS: {dirty}" if dirty else ""))
+          f"to the start-of-run snapshot" + (f"; DIFFERS: {dirty}" if dirty else ""))
+    moved = moved_files(touched, pristine)
+    if moved:
+        print(f"note: this tree changed while the sweep ran ({', '.join(moved)}); "
+              "the verdicts above are against the snapshot, not the current file")
 
     if not args.keep and not args.scratch:
         shutil.rmtree(scratch)
