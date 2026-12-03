@@ -312,16 +312,16 @@ def gate(scratch: Path, timeout: float, log: Path) -> tuple[int | None, str]:
     return status, output
 
 
-def failing_section(line: int) -> str:
+def failing_section(line: int, gate_lines: list[str]) -> str:
     """The gate's `# --- N. step: ...` header above `line`, as the step's name."""
-    for text in reversed((REPO / GATE).read_text().splitlines()[:line]):
+    for text in reversed(gate_lines[:line]):
         match = SECTION_HEADER.match(text.strip())
         if match:
             return match.group(1).strip()
     return "(no section header)"
 
 
-def readout(output: str) -> tuple[str | None, str | None, str | None]:
+def readout(output: str, gate_lines: list[str]) -> tuple[str | None, str | None, str | None]:
     """(last step passed, failing step's section, failing assertion) of a gate run."""
     lines = output.splitlines()
     steps = [f"[{int(m.group(1)):>2}] {m.group(2)}"
@@ -329,7 +329,7 @@ def readout(output: str) -> tuple[str | None, str | None, str | None]:
     assertions = [m.group(1) for m in map(ASSERTION_LINE.match, lines) if m]
     frames = GATE_FRAME.findall(output)
     return (steps[-1] if steps else None,
-            failing_section(int(frames[-1][1])) if frames else None,
+            failing_section(int(frames[-1][1]), gate_lines) if frames else None,
             assertions[-1] if assertions else None)
 
 
@@ -389,6 +389,11 @@ def main() -> int:
         print(f"{len(chosen)} probe(s) current")
         return 0
 
+    # The gate's lines come from the same start-of-run read as the sources above: a
+    # concurrent edit to the test file would otherwise put a failing line under a
+    # different `# --- N.` header than the one the probe's section names.
+    gate_lines = (REPO / GATE).read_text().splitlines()
+
     scratch = Path(args.scratch).resolve() if args.scratch else \
         Path(tempfile.mkdtemp(prefix="plusmc-probe-"))
     prepare_scratch(scratch)
@@ -408,7 +413,7 @@ def main() -> int:
         print("the pristine build failed; nothing to probe", file=sys.stderr)
         return 1
     status, output = gate(scratch, args.timeout, log_dir / "control-gate.log")
-    last_step, _section, assertion = readout(output)
+    last_step, _section, assertion = readout(output, gate_lines)
     if status != 0:
         print(f"the gate is not green before any probe (exit {status}); "
               f"this sweep would prove nothing: {assertion}", file=sys.stderr)
@@ -429,7 +434,7 @@ def main() -> int:
 
         status, output = gate(scratch, args.timeout, log_dir / f"{probe.name}-gate.log")
         write_pristine(scratch, probe.path, pristine)  # before the next probe's build
-        last_step, section, assertion = readout(output)
+        last_step, section, assertion = readout(output, gate_lines)
 
         if status is None:
             verdict = "TIMEOUT"
