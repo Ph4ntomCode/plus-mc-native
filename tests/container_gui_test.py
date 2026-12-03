@@ -29,6 +29,10 @@ damaged and trimmed piece and a potion with a custom effect that hides another
 go into the chest and have to come back out of the reloaded region file with
 every one of them (`read_stack_full` decodes, `write_stack_components` writes
 the delimited form the creative slot carries).
+
+The two click types that keep state between clicks get their guards pinned here
+too: a PICKUP_ALL (double-click) on a *filled* slot must move nothing, and a
+QUICK_CRAFT drag in progress must not survive closing the window.
 """
 import os, socket, struct, sys, time, zlib, pathlib, shutil, signal, subprocess, re, tempfile
 import wire_client
@@ -481,11 +485,56 @@ def decode_content(body):
             (cursor.get("item", 0), cursor.get("count", 0)))
 
 
-def click(window, state, slot, button, mode):
+def hashed_stack(item, count):
+    """A HashedStack, the form container_click carries the cursor in: [u8
+    present][varint item][varint count][varint added][varint removed]. The
+    server compares the item and count against its own cursor and resyncs on a
+    mismatch, so a bot that always claimed an empty cursor could never click
+    twice in a row with something in hand.
+    """
+    if count <= 0:
+        return b"\x00"
+    return bytes([1]) + varint(item) + varint(count) + varint(0) + varint(0)
+
+
+def click(window, state, slot, button, mode, carried=(0, 0)):
     body = (varint(window) + varint(state) + struct.pack(">h", slot) + bytes([button])
             + varint(mode) + varint(0)          # changed slots: none
-            + b"\x00")                          # cursor: absent
+            + hashed_stack(*carried))           # the cursor the client believes it holds
     return body
+
+
+# QUICK_CRAFT packs its header in the low two bits and the drag's kind above them
+# (0 left, 1 right, 2 middle). These two guards only need a left drag.
+DRAG_START = 0
+DRAG_SWEEP_LEFT = 1
+DRAG_END_LEFT = 2
+
+
+def reply_state(packets, fallback):
+    """The window revision a click's reply carries, once the server has moved
+    slot contents (set_slot / a full content resync bump it; a cursor-only or
+    no-op reply does not).
+    """
+    for pid, body in packets:
+        if pid in (CB_CONTAINER_SET_SLOT, CB_CONTAINER_SET_CONTENT):
+            _, i = rd_varint(body, 0)           # window id
+            state, _ = rd_varint(body, i)
+            return state
+    return fallback
+
+
+def set_slots(packets):
+    """{menu slot: (item id, count)} for the slot updates a reply carries."""
+    out = {}
+    for pid, body in packets:
+        if pid != CB_CONTAINER_SET_SLOT:
+            continue
+        _, i = rd_varint(body, 0)
+        _, i = rd_varint(body, i)
+        slot = struct.unpack(">h", body[i:i + 2])[0]
+        out[slot] = read_stack(body, i + 2)[0]
+    return out
 
 
 def place(bot, x, y, z, face, seq):
@@ -813,6 +862,131 @@ def main():
         assert slots[3].get("potion_contents") is not None, (
             f"chest slot 3 must hold the potion, got {slots[3]}")
         print("  shift-click moved the potion into chest slot 3")
+
+        # --- PICKUP_ALL on a filled slot is a no-op ---------------------------
+        # A double-click is a second click on the slot the first one took:
+        # vanilla's `!slot.hasItem() || !slot.mayPickup(player)` keeps that filled
+        # slot out, so the gather cannot re-take the stack already on the cursor.
+        # Two stone stacks in the hotbar make the difference visible — a gather
+        # that ignored the guard would sweep the other one onto the cursor, and
+        # the click that puts the cursor down would carry both.
+        print("-> a double-click on a filled slot must move nothing")
+        give(bot, 36, ITEM_STONE, 5)
+        drain(bot, 1.0)
+        give(bot, 37, ITEM_STONE, 10)
+        drain(bot, 1.0)
+        place(bot, 0, CHEST_Y, 0, 1, 11)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen for the gather"
+        window, _, _ = parse_open_screen(opened)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, slots, _ = decode_content(content)
+        assert slots[54] == (ITEM_STONE, 5), f"hotbar 0 should hold 5 stone, got {slots[54]}"
+        assert slots[55] == (ITEM_STONE, 10), f"hotbar 1 should hold 10 stone, got {slots[55]}"
+        # Take the first stack in hand, then double-click the *other* stack.
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 0))
+        packets = drain(bot, 2.0)
+        state = reply_state(packets, state)
+        cursor = find(packets, CB_SET_CURSOR_ITEM)
+        assert cursor is not None and read_stack(cursor, 0)[0] == (ITEM_STONE, 5), (
+            f"the pickup must put 5 stone on the cursor: {cursor}")
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 55, 0, 6, (ITEM_STONE, 5)))
+        packets = drain(bot, 1.0)
+        assert find(packets, CB_CONTAINER_SET_CONTENT) is None and \
+            find(packets, CB_CONTAINER_SET_SLOT) is None, (
+                "a gather on a filled slot must move nothing: "
+                f"{[(hex(p)) for p, _ in packets]}")
+        cursor = find(packets, CB_SET_CURSOR_ITEM)
+        assert cursor is not None and read_stack(cursor, 0)[0] == (ITEM_STONE, 5), (
+            f"the cursor must still hold only its own 5 stone: {cursor}")
+        # Put it down in a free chest slot: five, not fifteen, and the second
+        # hotbar stack untouched.
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 5, 0, 0, (ITEM_STONE, 5)))
+        packets = drain(bot, 2.0)
+        state = reply_state(packets, state)
+        moved = set_slots(packets)
+        assert moved.get(5) == (ITEM_STONE, 5), f"chest slot 5 should take the 5 stone, got {moved}"
+        assert moved.get(55) is None and moved.get(54) is None, (
+            f"nothing but slot 5 may move on that click: {moved}")
+        print("  OK the double-click moved nothing; the cursor kept its own 5 stone")
+
+        # --- a drag in progress must not survive the window -------------------
+        # QUICK_CRAFT's gesture lives on the *menu*, so a close — which replaces
+        # the menu and hands the carried stack back to the inventory — has to drop
+        # it (`reset_quick_craft`). The sweep and the end below go to the reopened
+        # window with a current revision and a real carried stack, so the only
+        # thing that can stop them is the gesture having been forgotten. If it
+        # survived, the end would divide three stone over the two swept chest
+        # slots (one each, one left on the cursor) and the click that puts the
+        # cursor down would carry one instead of three.
+        # The drag's stack is dirt, not stone: closing hands the carried stack
+        # back through `Inventory.add`, which merges into a matching stack first,
+        # so its return to hotbar 0 is only readable while nothing else holds dirt.
+        print("-> closing the window must drop a drag in progress")
+        give(bot, 36, ITEM_DIRT, 3)
+        drain(bot, 1.0)
+        place(bot, 0, CHEST_Y, 0, 1, 12)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen for the drag"
+        window, _, _ = parse_open_screen(opened)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, slots, _ = decode_content(content)
+        assert slots[54] == (ITEM_DIRT, 3), f"hotbar 0 should hold 3 dirt, got {slots[54]}"
+        assert slots[55] == (ITEM_STONE, 10), f"hotbar 1 must be untouched, got {slots[55]}"
+        assert slots[5] == (ITEM_STONE, 5), f"the gather's stone must stay in slot 5, got {slots[5]}"
+        # Take the three dirt in hand, start a left drag and sweep chest slot 6.
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 0))
+        packets = drain(bot, 2.0)
+        state = reply_state(packets, state)
+        bot.send(SB_CONTAINER_CLICK, click(window, state, -999, DRAG_START, 5,
+                                           (ITEM_DIRT, 3)))
+        drain(bot, 0.6)
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 6, DRAG_SWEEP_LEFT, 5,
+                                           (ITEM_DIRT, 3)))
+        drain(bot, 0.6)
+        # Close it mid-drag: the carried stack goes back to the inventory.
+        bot.send(SB_CLOSE_WINDOW, varint(window))
+        drain(bot, 1.0)
+        place(bot, 0, CHEST_Y, 0, 1, 13)
+        packets = drain_reply(bot, CB_OPEN_SCREEN)
+        opened = find(packets, CB_OPEN_SCREEN)
+        assert opened is not None, "the chest must reopen after the interrupted drag"
+        window, _, _ = parse_open_screen(opened)
+        content = find(packets, CB_CONTAINER_SET_CONTENT)
+        assert content is not None, "reopening the chest produced no content"
+        _, state, slots, _ = decode_content(content)
+        assert slots[54] == (ITEM_DIRT, 3), (
+            f"closing must hand the drag's stack back to hotbar 0, got {slots[54]}")
+        assert slots[6] == (0, 0), f"the swept slot must have taken nothing, got {slots[6]}"
+        # Take it in hand again and finish the gesture the client never ended.
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 0))
+        packets = drain(bot, 2.0)
+        state = reply_state(packets, state)
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 7, DRAG_SWEEP_LEFT, 5,
+                                           (ITEM_DIRT, 3)))
+        packets = drain(bot, 1.0)
+        assert find(packets, CB_CONTAINER_SET_SLOT) is None, (
+            f"a sweep with no drag behind it must not name a slot: {packets}")
+        bot.send(SB_CONTAINER_CLICK, click(window, state, -999, DRAG_END_LEFT, 5,
+                                           (ITEM_DIRT, 3)))
+        packets = drain(bot, 1.0)
+        assert find(packets, CB_CONTAINER_SET_SLOT) is None and \
+            find(packets, CB_CONTAINER_SET_CONTENT) is None, (
+                "an end with no drag behind it must move nothing: "
+                f"{[(hex(p)) for p, _ in packets]}")
+        # Put the three dirt down: three, not one, and the swept slots empty.
+        bot.send(SB_CONTAINER_CLICK, click(window, state, 8, 0, 0, (ITEM_DIRT, 3)))
+        packets = drain(bot, 2.0)
+        moved = set_slots(packets)
+        assert moved.get(8) == (ITEM_DIRT, 3), (
+            f"chest slot 8 should take all 3 dirt, got {moved} — the drag survived the close")
+        assert moved.get(6) is None and moved.get(7) is None, (
+            f"the swept slots must still be empty: {moved}")
+        print("  OK the closed window forgot the drag; the next clicks moved only their own stack")
 
         # --- AbstractContainerMenu.stillValid --------------------------------
         # A menu is a *place*, and vanilla re-checks it on every player tick:
