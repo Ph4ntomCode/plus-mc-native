@@ -393,3 +393,11 @@ jobs:
         run: |
           python3 tools/check_plugin_abi.py
           python3 tests/plugin_abi_test.py
+
+  mutation-probe:
+    name: mutation sweep's own tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the mid-run-change note and the start-of-run restore
+        run: python3 tests/mutation_probe_test.py
