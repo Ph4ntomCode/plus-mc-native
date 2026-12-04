@@ -18,6 +18,7 @@ Run: tests/mutation_probe_test.py
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import shutil
 import sys
@@ -31,6 +32,29 @@ import mutation_probe as probe  # noqa: E402  (patched per case below)
 
 FILE = "src/world/damage.cpp"          # the probe's file: `--only armor`
 GATE = "tests/tier_b_gate_test.py"     # carries the failing line's section
+
+# The names the cases below patch on the module, and the arguments each takes.
+# The stubs replace `build` and `gate`, so a rename or signature change here
+# would otherwise run the real build (or gate) inside a case, or leave `REPO`
+# unpatched and have the stub edit another tree — an attribute error at best,
+# a coffee break at worst.
+SEAM = {"main": 0, "REPO": None, "prepare_scratch": 1, "build": 3, "gate": 3}
+
+
+def check_seam() -> None:
+    """Stop with a readable message when `mutation_probe`'s seam has moved."""
+    problems = [f"{name} is gone" for name in SEAM if not hasattr(probe, name)]
+    for name, arity in SEAM.items():
+        if arity is not None and hasattr(probe, name):
+            got = len(inspect.signature(getattr(probe, name)).parameters)
+            if got != arity:
+                problems.append(f"{name} takes {got} argument(s), not {arity}")
+    if problems:
+        raise SystemExit(f"mutation_probe's seam moved ({'; '.join(problems)}); "
+                         "this test stubs it, so change both together")
+
+
+check_seam()   # at import, before any case pays for a sweep
 
 
 def gate_output(frame: int) -> str:
