@@ -18,7 +18,6 @@ Run: tests/mutation_probe_test.py
 from __future__ import annotations
 
 import contextlib
-import inspect
 import io
 import shutil
 import sys
@@ -33,30 +32,20 @@ import mutation_probe as probe  # noqa: E402  (patched per case below)
 FILE = "src/world/damage.cpp"          # the probe's file: `--only armor`
 GATE = "tests/tier_b_gate_test.py"     # carries the failing line's section
 
-# The names the cases below patch on the module, and the arguments each takes.
-# The stubs replace `build` and `gate`, so a rename or signature change here
-# would otherwise run the real build (or gate) inside a case, or leave `REPO`
-# unpatched and have the stub edit another tree — an attribute error at best,
-# a coffee break at worst.
-SEAM = {"main": 0, "REPO": None, "prepare_scratch": 1, "build": 3, "gate": 3}
+# The names the cases patch on the module, and how many positional arguments the
+# sweep's `main` passes each helper. A renamed helper would be silently shadowed
+# by the stub — the real build would run, or `REPO` would go unpatched and the
+# stub would edit another tree — so the names are checked once, at import.
+PATCHED = ("main", "REPO", "prepare_scratch", "build", "gate")
+ARGS = {"prepare_scratch": 1, "build": 3, "gate": 3}
 
 
 def check_seam() -> None:
-    """Stop with a readable message when `mutation_probe`'s seam has moved."""
-    problems = [f"{name} is gone" for name in SEAM if not hasattr(probe, name)]
-    for name, arity in SEAM.items():
-        if arity is None or not hasattr(probe, name):
-            continue
-        try:
-            got = len(inspect.signature(getattr(probe, name)).parameters)
-        except (TypeError, ValueError):   # not callable, or no signature to read
-            problems.append(f"{name} cannot be introspected")
-            continue
-        if got != arity:
-            problems.append(f"{name} takes {got} argument(s), not {arity}")
-    if problems:
-        raise SystemExit(f"mutation_probe's seam moved ({'; '.join(problems)}); "
-                         "this test stubs it, so change both together")
+    """Stop with one sentence when a name the cases patch has gone."""
+    gone = [name for name in PATCHED if not hasattr(probe, name)]
+    if gone:
+        raise SystemExit(f"mutation_probe no longer defines {', '.join(gone)}; "
+                         "this test patches them, so change both together")
 
 
 check_seam()   # at import, before any case pays for a sweep
@@ -65,18 +54,18 @@ check_seam()   # at import, before any case pays for a sweep
 def seam_call(name: str, stub):
     """A stub that names a call `main()` makes with a shape it cannot take.
 
-    The import-time guard only sees the definitions, so a call site that grows
-    an argument or a keyword would otherwise end inside the sweep as a bare
+    The import-time check only sees the names, so a call site that grows an
+    argument or a keyword would otherwise end inside the sweep as a bare
     TypeError from the stub's own signature.
     """
     def called(*args: object, **kwargs: object) -> object:
-        if len(args) == SEAM[name] and not kwargs:
+        if len(args) == ARGS[name] and not kwargs:
             return stub(*args)
         shape = f"{len(args)} argument(s)"
         if kwargs:
             shape += f" and keyword(s) {', '.join(sorted(kwargs))}"
         raise SystemExit(f"mutation_probe.main calls {name} with {shape}, "
-                         f"not {SEAM[name]} positional; change the stub with it")
+                         f"not {ARGS[name]} positional; change the stub with it")
 
     return called
 
