@@ -45,10 +45,15 @@ def check_seam() -> None:
     """Stop with a readable message when `mutation_probe`'s seam has moved."""
     problems = [f"{name} is gone" for name in SEAM if not hasattr(probe, name)]
     for name, arity in SEAM.items():
-        if arity is not None and hasattr(probe, name):
+        if arity is None or not hasattr(probe, name):
+            continue
+        try:
             got = len(inspect.signature(getattr(probe, name)).parameters)
-            if got != arity:
-                problems.append(f"{name} takes {got} argument(s), not {arity}")
+        except (TypeError, ValueError):   # not callable, or no signature to read
+            problems.append(f"{name} cannot be introspected")
+            continue
+        if got != arity:
+            problems.append(f"{name} takes {got} argument(s), not {arity}")
     if problems:
         raise SystemExit(f"mutation_probe's seam moved ({'; '.join(problems)}); "
                          "this test stubs it, so change both together")
