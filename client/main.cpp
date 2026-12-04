@@ -59,6 +59,11 @@ void usage(const char* program) {
             << "                      Join, walk that many blocks (default 40) so the server\n"
             << "                      streams new chunks, wait for the final square, draw one\n"
             << "                      frame and write it as a PPM, then exit\n"
+            << "  --world-reconcile <ppm>\n"
+            << "                      Drive the frame loop itself on a fixed 1/60 s walk\n"
+            << "                      while the server teleports the player mid-play, and\n"
+            << "                      report the folded packet, the replayed input and the\n"
+            << "                      snap that drops its carried velocity\n"
             << "  --world-interact <ppm>\n"
             << "  --world-entities <ppm> [--entity-removed <ppm>] [--entity-wait-ms <ms>]\n"
             << "  --world-inventory <ppm>\n"
@@ -310,6 +315,21 @@ int main(int argc, char** argv) {
       window_options.screenshot.assign(value);
       if (window_options.world_walk_blocks <= 0)
         window_options.world_walk_blocks = 40.0;
+    } else if (arg == "--world-reconcile") {
+      const std::string_view value = next("--world-reconcile");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-reconcile needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_reconcile = true;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+      // The run quits itself once both corrections have landed; this is only the
+      // cap for a server that never sends one.
+      window_options.frames = 4000;
     } else if (arg == "--world-interact") {
       const std::string_view value = next("--world-interact");
       if (value.empty()) {
@@ -602,6 +622,29 @@ int main(int argc, char** argv) {
                 << ",\"stream_wait_ms\":" << window_summary.stream_wait_ms
                 << ",\"stream_mesh_matches_rebuild\":"
                 << (window_summary.stream_mesh_matches_rebuild ? "true" : "false")
+                << ",\"reconcile_packets\":" << window_summary.reconcile_packets
+                << ",\"reconcile_relative_bits\":"
+                << window_summary.reconcile_relative_bits
+                << ",\"reconcile_packet\":[" << window_summary.reconcile_packet[0]
+                << "," << window_summary.reconcile_packet[1] << ","
+                << window_summary.reconcile_packet[2] << "]"
+                << ",\"reconcile_folded\":[" << window_summary.reconcile_folded[0]
+                << "," << window_summary.reconcile_folded[1] << ","
+                << window_summary.reconcile_folded[2] << "]"
+                << ",\"reconcile_before\":[" << window_summary.reconcile_before[0]
+                << "," << window_summary.reconcile_before[1] << ","
+                << window_summary.reconcile_before[2] << "]"
+                << ",\"reconcile_after\":[" << window_summary.reconcile_after[0]
+                << "," << window_summary.reconcile_after[1] << ","
+                << window_summary.reconcile_after[2] << "]"
+                << ",\"reconcile_replayed\":" << window_summary.reconcile_replayed
+                << ",\"reconcile_snapped\":" << window_summary.reconcile_snapped
+                << ",\"reconcile_velocity_before\":"
+                << window_summary.reconcile_velocity_before
+                << ",\"reconcile_velocity_after\":"
+                << window_summary.reconcile_velocity_after
+                << ",\"reconcile_final\":"
+                << (window_summary.reconcile_final ? "true" : "false")
                 << ",\"hotbar_seeded\":" << window_summary.hotbar_seeded
                 << ",\"inventory_slots\":" << window_summary.inventory_slots
                 << ",\"inventory_updates\":" << window_summary.inventory_updates
@@ -749,6 +792,12 @@ int main(int argc, char** argv) {
                                   std::to_string(window_summary.stream_walk_blocks) + " blocks"
                             : std::string())
                     << "\n";
+        if (window_summary.reconcile_packets > 0)
+          std::cout << "reconci: " << window_summary.reconcile_packets
+                    << " position packet(s), " << window_summary.reconcile_replayed
+                    << " replayed, " << window_summary.reconcile_snapped << " snapped, "
+                    << "velocity " << window_summary.reconcile_velocity_before
+                    << " -> " << window_summary.reconcile_velocity_after << "\n";
       }
       if (window_summary.interact_picks > 0)
         std::cout << "blocks: " << window_summary.interact_picks << " picks, "

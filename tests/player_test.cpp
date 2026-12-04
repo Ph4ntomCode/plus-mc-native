@@ -84,6 +84,116 @@ void check_decoded_chunks() {
   check(!mc::client::block_solid_at({air_chunk}, 0, 0, 0), "an air cell is not solid");
 }
 
+void check_reconciliation() {
+  const mc::client::SolidQuery floor = [](int, int y, int) { return y <= 63; };
+  mc::client::PlayerInput forward;
+  forward.forward = true;
+
+  // Twenty ticks of walking from tick 100, recording each tick's state before
+  // its input — the state a replay has to start from.
+  struct Walked {
+    mc::client::PositionHistory history;
+    std::vector<mc::client::PlayerState> before;
+    mc::client::PlayerState end;
+  };
+  const auto walk = [&floor, &forward]() {
+    Walked walked;
+    mc::client::PlayerState local = on_floor();
+    for (int tick = 100; tick < 120; ++tick) {
+      walked.before.push_back(local);
+      mc::client::record_tick(&walked.history, tick, local, forward, 1.0 / 20.0);
+      mc::client::step_player(&local, forward, 1.0 / 20.0, floor);
+    }
+    walked.end = local;
+    return walked;
+  };
+
+  // A packet carrying the position the client predicted at its tick agrees:
+  // the replay reproduces the local state, so it is kept rather than snapped.
+  Walked agreeing = walk();
+  mc::client::PlayerState local = agreeing.end;
+  mc::client::ServerPosition server;
+  server.tick = 110;
+  server.x = agreeing.before[10].x;
+  server.y = agreeing.before[10].y;
+  server.z = agreeing.before[10].z;
+  server.yaw = local.yaw;
+  server.pitch = local.pitch;
+  server.on_ground = true;
+  mc::client::ReconcileStats stats;
+  mc::client::apply_server_position(&local, server, floor, &agreeing.history, &stats);
+  check(stats.applied == 1 && stats.replayed == 0 && stats.snapped == 0,
+        "an agreeing packet is applied, not replayed");
+  check_near(local.z, agreeing.end.z, 1e-9,
+             "an agreeing packet leaves the local position alone");
+  check(!agreeing.history.holds(110) && agreeing.history.holds(119),
+        "the applied tick is trimmed, the ones after it kept");
+
+  // The same tick a block further along: the client rewinds to the server's
+  // state and replays its own ten ticks from there, so the prediction keeps
+  // the server's correction and its own input after it.
+  Walked walked = walk();
+  local = walked.end;
+  mc::client::PlayerState expected = walked.before[10];
+  expected.z += 1.0;
+  for (int tick = 110; tick < 120; ++tick)
+    mc::client::step_player(&expected, forward, 1.0 / 20.0, floor);
+  server.z = walked.before[10].z + 1.0;
+  stats = {};
+  mc::client::apply_server_position(&local, server, floor, &walked.history, &stats);
+  check(stats.replayed == 1 && stats.applied == 0,
+        "a disagreeing packet is replayed over");
+  check_near(local.z, expected.z, 1e-6,
+             "the replay lands where the server's state plus the input does");
+  check(local.z > walked.end.z, "the replay took the server's correction");
+  check(stats.worst_error > mc::client::kPositionTolerance,
+        "the disagreement is past the tolerance");
+
+  // A tick the history does not hold (a long frame, or a resync) snaps to the
+  // server's state, forgets the inputs it could no longer replay, and drops the
+  // velocity the client carried into the correction.
+  Walked stale = walk();
+  local = stale.end;
+  local.vx = 3.0;
+  local.vy = -8.0;
+  local.vz = 1.5;
+  server.tick = 60;
+  server.z = 12.5;
+  stats = {};
+  mc::client::apply_server_position(&local, server, floor, &stale.history, &stats);
+  check(stats.snapped == 1, "a tick older than the history snaps instead of replaying");
+  check_near(local.z, 12.5, 1e-9, "the snap takes the server's position");
+  check(local.vx == 0.0 && local.vy == 0.0 && local.vz == 0.0,
+        "a snap drops the velocity carried into it");
+  check(stale.history.newest < 0, "a snap forgets the history");
+
+  // A relative packet carries deltas: the fold adds those fields to the local
+  // state and keeps the absolute ones as they arrived.
+  mc::client::PlayerState local_fold = on_floor();
+  local_fold.yaw = 20.0f;
+  mc::client::ServerPosition packet;
+  packet.x = 0.25;
+  packet.y = 0.5;
+  packet.z = -1.5;
+  packet.yaw = 5.0f;
+  packet.pitch = -4.0f;
+  packet.on_ground = true;
+  const mc::client::ServerPosition folded = mc::client::fold_relative_position(
+      packet,
+      mc::client::kRelativeX | mc::client::kRelativeZ | mc::client::kRelativeYaw,
+      local_fold);
+  check_near(folded.x, local_fold.x + 0.25, 1e-9, "a relative x is added to the local x");
+  check_near(folded.y, 0.5, 1e-9, "an absolute y replaces the local y");
+  check_near(folded.z, local_fold.z - 1.5, 1e-9, "a relative z is added to the local z");
+  check_near(folded.yaw, 25.0, 1e-6, "a relative yaw is added to the local yaw");
+  check_near(folded.pitch, -4.0, 1e-6, "an absolute pitch replaces the local pitch");
+  check(folded.on_ground, "the fold keeps the ground flag the caller set");
+
+  std::printf("  reconcile: an agreeing packet kept the local state, a disagreeing"
+              " one replayed over it, an old one snapped its velocity away, the"
+              " relatives folded\n");
+}
+
 } // namespace
 
 int main() {
@@ -161,6 +271,7 @@ int main() {
   check_near(jumper.y, 64.0, 1e-4, "the jump lands back on the floor");
   check(jumper.on_ground, "the landing is grounded");
 
+  check_reconciliation();
   check_decoded_chunks();
 
   if (failures == 0) {

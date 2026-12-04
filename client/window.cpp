@@ -301,6 +301,13 @@ bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width,
 
 #endif // PLUSMC_HAVE_SDL3
 
+// The player's speed. The reconcile smoke records it around a snap, which must
+// leave none of the velocity the client carried into the correction.
+double speed_of(const PlayerState& player) {
+  return std::sqrt(player.vx * player.vx + player.vy * player.vy +
+                   player.vz * player.vz);
+}
+
 // Snapshot the held set into a summary count and its type ids: one pass, one
 // order (the store's, by id), so the two fields can never disagree.
 void record_held(const EntityStore& store, int* held, std::vector<int>* types) {
@@ -1302,6 +1309,25 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   Uint64 last_ticks = SDL_GetTicks();
   // Position reports to the server: 20 Hz, the tick a vanilla client moves on.
   Uint64 next_move_ns = 0;
+  // Server-authoritative position (14C-5): every interactive frame records the
+  // state it started from and the input it applied, and a `player_position`
+  // packet reconciles against the tick the last report described. A packet
+  // carries no tick in 777, so `last_sent_tick` is the newest tick the server
+  // could have seen.
+  PositionHistory position_history;
+  ReconcileStats reconcile_stats;
+  int client_tick = 0;
+  int last_sent_tick = -1;
+  // The server-reconcile smoke (`--world-reconcile`): the frame loop below with a
+  // fixed 1/60 s step and the forward key held, so the client always has input
+  // after the tick a report described. The server's own /tp command moves the
+  // player mid-play, which is the only way this path ever runs: a normal session
+  // sees just the join teleport, and that lands before the loop starts.
+  const bool scripted = options.world_reconcile && window == nullptr;
+  int reconcile_tick = 0;        // ticks the scripted loop has run
+  int reconcile_seen = 0;        // position packets it has reconciled
+  int reconcile_quiet_from = -1; // tick the reports stopped for the snap
+  int reconcile_settled = 0;     // frames drawn after the second correction
   // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
   // frame lands late by the timer's own overshoot and quietly costs frames.
   Uint64 next_frame = SDL_GetTicksNS() + kFrameNanoseconds;
@@ -1323,14 +1349,62 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                                          window != nullptr ? 2.0 : 100.0, 512);
       count_streamed(streamed);
       if (streamed.teleported) {
-        // A server teleport is the world's own position; local physics restarts
-        // from it with no carried velocity.
-        player.x = spawn.x;
-        player.y = spawn.y;
-        player.z = spawn.z;
-        player.yaw = spawn.yaw;
-        player.pitch = spawn.pitch;
-        player.vx = player.vy = player.vz = 0.0;
+        // The server's own position: fold the packet's relative fields into the
+        // local state, then reconcile against the tick the last report described.
+        // The replay keeps the client's own input after that tick, so a small
+        // disagreement is predicted over rather than snapped away.
+        const PositionSnapshot& packet = session.last_position();
+        ServerPosition server;
+        // The packet describes the position *after* the tick the last report
+        // carried, so the replay resumes at the tick that follows it. With no
+        // report yet (the join's own teleport) that is tick 0.
+        server.tick = last_sent_tick + 1;
+        server.x = packet.x;
+        server.y = packet.y;
+        server.z = packet.z;
+        server.yaw = packet.yaw;
+        server.pitch = packet.pitch;
+        // 777 has no on-ground field: the client's own prediction is the only
+        // answer, and the server's next position report does not overrule it.
+        server.on_ground = player.on_ground;
+        const ServerPosition absolute =
+            fold_relative_position(server, packet.relatives, player);
+        const ReconcileStats before_stats = reconcile_stats;
+        if (scripted) {
+          if (reconcile_seen == 0) {
+            // The first packet: what the wire carried and what the fold made of
+            // it, so the check can compare the two and see the correction. The
+            // local state it replaced is the first's too: the second packet
+            // would otherwise report itself against the first's target.
+            out.reconcile_before[0] = player.x;
+            out.reconcile_before[1] = player.y;
+            out.reconcile_before[2] = player.z;
+            out.reconcile_relative_bits = packet.relatives;
+            out.reconcile_packet[0] = packet.x;
+            out.reconcile_packet[1] = packet.y;
+            out.reconcile_packet[2] = packet.z;
+            out.reconcile_folded[0] = absolute.x;
+            out.reconcile_folded[1] = absolute.y;
+            out.reconcile_folded[2] = absolute.z;
+          } else if (reconcile_seen == 1) {
+            // The second: the velocity the snap has to drop.
+            out.reconcile_velocity_before = speed_of(player);
+          }
+        }
+        apply_server_position(&player, absolute, solid_query, &position_history,
+                              &reconcile_stats);
+        if (scripted) {
+          ++reconcile_seen;
+          if (reconcile_seen == 1) {
+            out.reconcile_replayed = reconcile_stats.replayed - before_stats.replayed;
+            out.reconcile_after[0] = player.x;
+            out.reconcile_after[1] = player.y;
+            out.reconcile_after[2] = player.z;
+          } else {
+            out.reconcile_snapped = reconcile_stats.snapped - before_stats.snapped;
+            out.reconcile_velocity_after = speed_of(player);
+          }
+        }
       }
       if (world_mesh != nullptr && !dirty_columns.empty()) {
         const auto mesh_start = std::chrono::steady_clock::now();
@@ -1357,19 +1431,33 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         billboards.push_back(billboard);
       }
     }
-    if (have_world && window != nullptr) {
-      SDL_PumpEvents();
-      const bool* keys = SDL_GetKeyboardState(nullptr);
+    if (have_world && (window != nullptr || scripted)) {
       PlayerInput input;
-      if (keys != nullptr) {
-        input.forward = keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
-        input.back = keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
-        input.left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
-        input.right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
-        input.jump = keys[SDL_SCANCODE_SPACE];
-        input.sprint = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+      if (window != nullptr) {
+        SDL_PumpEvents();
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        if (keys != nullptr) {
+          input.forward = keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP];
+          input.back = keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN];
+          input.left = keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT];
+          input.right = keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT];
+          input.jump = keys[SDL_SCANCODE_SPACE];
+          input.sprint = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
+        }
+      } else {
+        // The reconcile smoke holds the forward key throughout: a replay is
+        // only interesting when the client has input the server has not seen.
+        input.forward = true;
       }
-      step_player(&player, input, dt, solid_query);
+      // A scripted run steps at a fixed 1/60 s — ticks, not the wall clock, so
+      // the snapshot a packet reconciles against is always inside the history
+      // rather than hundreds of frames old on a fast offscreen loop.
+      const double step_dt = window != nullptr ? dt : 1.0 / 60.0;
+      // Record the state this frame starts from before stepping, the way a
+      // replay needs it: `position_history` is what a server packet rewinds to.
+      record_tick(&position_history, client_tick, player, input, step_dt);
+      step_player(&player, input, step_dt, solid_query);
+      ++client_tick;
       world_camera.x = player.x;
       world_camera.y = player.y + kPlayerEyeHeight;
       world_camera.z = player.z;
@@ -1377,9 +1465,56 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       world_camera.pitch = player.pitch;
       // Tell the server where we are; its chunk centre follows, and the new
       // square streams in. Movement itself stays local until 14C.
-      if (session.alive() && SDL_GetTicksNS() >= next_move_ns) {
-        session.send_position(player.x, player.y, player.z, player.on_ground);
-        next_move_ns = SDL_GetTicksNS() + 50000000ull;
+      if (session.alive()) {
+        bool report = window != nullptr && SDL_GetTicksNS() >= next_move_ns;
+        if (scripted) {
+          // 20 Hz, and withheld from the moment the first correction lands: the
+          // second teleport must arrive when the tick the last report described
+          // has already fallen out of the 64-tick history, which is the only
+          // way the snap path can be reached on the wire.
+          const bool quiet = reconcile_quiet_from >= 0 && reconcile_seen < 2;
+          report = !quiet && reconcile_tick % 3 == 0;
+        }
+        if (report) {
+          session.send_position(player.x, player.y, player.z, player.on_ground);
+          last_sent_tick = client_tick - 1;
+          next_move_ns = SDL_GetTicksNS() + 50000000ull;
+        }
+      }
+      if (scripted) {
+        // Reports stop a moment before the first teleport. The packet has to
+        // arrive after the client has recorded input *past* the tick its last
+        // report carried, or the history has nothing to replay and the
+        // correction snaps — a one-frame delay between the report and the
+        // packet left exactly that gap.
+        if (reconcile_tick == 48)
+          reconcile_quiet_from = reconcile_tick;
+        // The first teleport while strolling: the packet arrives with the loop
+        // running, the history full of the client's own input, and the two
+        // corrections far enough apart to reach both paths.
+        if (reconcile_tick == 68) {
+          char command[96];
+          std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f", spawn.x + 40.5,
+                        spawn.y + 120.0, spawn.z + 0.5);
+          session.send_chat(command);
+        }
+        // The second one 150 ticks later: the tick the last report described has
+        // fallen out of the 64-tick history by then, so this one must snap — and
+        // the player is still falling from the first, which is the velocity the
+        // snap has to drop.
+        if (reconcile_tick == reconcile_quiet_from + 150) {
+          char command[96];
+          std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f", spawn.x + 0.5,
+                        spawn.y + 4.0, spawn.z + 80.5);
+          session.send_chat(command);
+        }
+        ++reconcile_tick;
+        // A few frames after the second correction, so the summary is filled
+        // from a loop that really ended rather than one cut off mid-step.
+        if (reconcile_seen >= 2 && ++reconcile_settled > 20) {
+          out.reconcile_final = true;
+          quit = true;
+        }
       }
     }
     if (have_world) {
@@ -1632,8 +1767,13 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     sync_world_summary();
     sync_inventory(session);
     sync_container(session);
+    out.stream_positions_sent = session.positions_sent();
+    out.reconcile_packets = reconcile_seen;
     if (!session.alive() && out.world_error.empty())
       out.world_error = session.error();
+    if (scripted && reconcile_seen < 2 && out.world_error.empty())
+      out.world_error = "the reconcile smoke waited for two teleports and saw " +
+                        std::to_string(reconcile_seen);
   }
 
   // The entity smoke already wrote the frame it kept (before waiting for the

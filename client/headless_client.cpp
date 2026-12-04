@@ -219,21 +219,24 @@ bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
   return true;
 }
 
-bool parse_position(const std::vector<uint8_t>& body, uint32_t* teleport_id,
-                    double* x, double* y, double* z, float* yaw, float* pitch,
+bool parse_position(const std::vector<uint8_t>& body, PositionSnapshot* out,
                     std::string* error) {
   Reader reader(body);
-  if (!reader.varint(teleport_id) || !reader.f64(x) || !reader.f64(y) || !reader.f64(z)) {
+  if (!reader.varint(&out->teleport_id) || !reader.f64(&out->x) || !reader.f64(&out->y) ||
+      !reader.f64(&out->z)) {
     *error = "Synchronize Player Position is truncated";
     return false;
   }
-  // yaw and pitch are the next two floats (the flags byte follows them). A body
-  // that stops after the position still counts as a spawn: the camera then looks
-  // south, which is the packet's own default.
-  if (reader.f32(yaw) && reader.f32(pitch))
+  // 777 puts the velocity delta between the position and the look:
+  // [varint id][f64 x][f64 y][f64 z][f64 dx][f64 dy][f64 dz][f32 yaw][f32 pitch]
+  // [u32 relative flags]. A body that stops after the absolute position still
+  // counts — the camera then looks south, the packet's own default — because a
+  // peer that fills in fewer fields is not a reason to drop the spawn.
+  if (!reader.f64(&out->dx) || !reader.f64(&out->dy) || !reader.f64(&out->dz))
     return true;
-  *yaw = 0.0f;
-  *pitch = 0.0f;
+  if (!reader.f32(&out->yaw) || !reader.f32(&out->pitch))
+    return true;
+  reader.u32(&out->relatives);
   return true;
 }
 
@@ -484,16 +487,20 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
       if (!parse_join(packet.body, &out, &error))
         return fail("play entry: " + error);
     } else if (packet.id == kCbPlayPosition) {
-      uint32_t teleport_id = 0;
-      if (!parse_position(packet.body, &teleport_id, &position_x, &position_y, &position_z,
-                          &out.yaw, &out.pitch, &error))
+      PositionSnapshot position;
+      if (!parse_position(packet.body, &position, &error))
         return fail("play entry: " + error);
       position_seen = true;
+      position_x = position.x;
+      position_y = position.y;
+      position_z = position.z;
+      out.yaw = position.yaw;
+      out.pitch = position.pitch;
       out.spawn_x = position_x;
       out.spawn_y = position_y;
       out.spawn_z = position_z;
       if (!send_packet(io, threshold, kSbPlayAcceptTeleportation,
-                       [teleport_id](Writer& reply) { reply.varint(teleport_id); })) {
+                       [id = position.teleport_id](Writer& reply) { reply.varint(id); })) {
         return fail("write failed accepting the spawn teleport");
       }
     } else if (packet.id == kCbPlayChunk) {
@@ -756,13 +763,19 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
       if (spawn_.radius < 0)
         spawn_.radius = spawn_.view_distance;
     } else if (packet.id == kCbPlayPosition) {
-      uint32_t teleport_id = 0;
-      if (!parse_position(packet.body, &teleport_id, &spawn_.x, &spawn_.y, &spawn_.z,
-                          &spawn_.yaw, &spawn_.pitch, &connect_error))
+      PositionSnapshot position;
+      if (!parse_position(packet.body, &position, &connect_error))
         return fail("play entry: " + connect_error);
       position_seen = true;
+      spawn_.x = position.x;
+      spawn_.y = position.y;
+      spawn_.z = position.z;
+      spawn_.yaw = position.yaw;
+      spawn_.pitch = position.pitch;
+      last_position_ = position;
+      ++position_packets_;
       if (!send_packet(io, threshold_, kSbPlayAcceptTeleportation,
-                       [teleport_id](Writer& reply) { reply.varint(teleport_id); }))
+                       [id = position.teleport_id](Writer& reply) { reply.varint(id); }))
         return fail("write failed accepting the spawn teleport");
     } else if (packet.id == kCbPlayChunk) {
       Reader reader(packet.body);
@@ -985,18 +998,28 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
         break;
       }
     } else if (packet.id == kCbPlayPosition) {
-      uint32_t teleport_id = 0;
-      Spawn teleport = spawn_;
-      if (!parse_position(packet.body, &teleport_id, &teleport.x, &teleport.y, &teleport.z,
-                          &teleport.yaw, &teleport.pitch, &read_error)) {
+      PositionSnapshot position;
+      if (!parse_position(packet.body, &position, &read_error)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;
       }
-      spawn_ = teleport;
+      // An absolute packet (every one this server sends) also updates the
+      // spawn view; a relative one describes a delta, so `spawn_` — an absolute
+      // point — keeps its old value and the frame loop folds the delta into its
+      // own state instead.
+      if (position.relatives == 0) {
+        spawn_.x = position.x;
+        spawn_.y = position.y;
+        spawn_.z = position.z;
+        spawn_.yaw = position.yaw;
+        spawn_.pitch = position.pitch;
+      }
+      last_position_ = position;
+      ++position_packets_;
       result.teleported = true;
       if (!send_packet(*connection_, threshold_, kSbPlayAcceptTeleportation,
-                       [teleport_id](Writer& reply) { reply.varint(teleport_id); })) {
+                       [id = position.teleport_id](Writer& reply) { reply.varint(id); })) {
         error_ = "stream: write failed accepting a teleport";
         alive_ = false;
         break;
@@ -1193,6 +1216,25 @@ bool LiveSession::send_position(double x, double y, double z, bool on_ground) {
     return false;
   }
   ++positions_sent_;
+  return true;
+}
+
+bool LiveSession::send_chat(const std::string& message) {
+  if (!alive_ || !connection_)
+    return false;
+  // The server bounds both chat and command strings at 256 characters and drops
+  // anything longer, so say so here rather than send a packet it will ignore.
+  if (message.size() > 256) {
+    error_ = "stream: chat message is over 256 bytes";
+    return false;
+  }
+  if (!send_packet(*connection_, threshold_, kSbPlayChat, [&](Writer& packet) {
+        packet.string(message);
+      })) {
+    error_ = "stream: write failed sending chat";
+    alive_ = false;
+    return false;
+  }
   return true;
 }
 

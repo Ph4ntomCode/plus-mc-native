@@ -72,6 +72,19 @@ struct HeadlessSummary {
 // failure so the CLI can print a useful error.
 int run_headless(const HeadlessOptions& options, HeadlessSummary* summary);
 
+// One `player_position` packet as the wire carries it: the teleport id, the
+// absolute x/y/z, the velocity the server computed, the look it accepts and the
+// bitfield of fields that are relative to the client's own value. This is the
+// packet body, not the client's position: `player.h`'s fold_relative_position
+// turns it into a ServerPosition and the frame loop reconciles with it.
+struct PositionSnapshot {
+  uint32_t teleport_id = 0;
+  double x = 0, y = 0, z = 0;
+  double dx = 0, dy = 0, dz = 0;
+  float yaw = 0, pitch = 0;
+  uint32_t relatives = 0;
+};
+
 // A live play session (Phase 14B step 5, the streaming world). `run_headless`
 // is a probe that stops at the spawn batch; this keeps the connection so the
 // frame loop can poll it while the player walks. It shares the wire helpers in
@@ -146,6 +159,18 @@ public:
   bool wait_readable(int timeout_ms) const;
 
   bool send_position(double x, double y, double z, bool on_ground);
+
+  // Sends one chat message. A leading '/' is a command, which the server's chat
+  // packet routes to its dispatcher; the reconcile smoke uses it to ask the
+  // server to teleport this player while the frame loop is running.
+  bool send_chat(const std::string& message);
+
+  // The newest authoritative position packet `poll` applied, and how many it
+  // has seen. A packet never carries the client tick it describes (777 has no
+  // tick field), so the frame loop reconciles against the tick its last report
+  // described; `PollResult::teleported` says one arrived this poll.
+  const PositionSnapshot& last_position() const { return last_position_; }
+  int position_packets() const { return position_packets_; }
 
   // The wire's ServerboundPlayerAction ordinals this client sends: the dig
   // starts, and a survival release finishes it (creative breaks on the start).
@@ -242,6 +267,8 @@ private:
   int chunks_received_ = 0;
   int batches_finished_ = 0;
   int positions_sent_ = 0;
+  PositionSnapshot last_position_;
+  int position_packets_ = 0;
   int block_updates_ = 0;
   int acks_ = 0;
   // Starts at 1 so the first interaction is never sequence 0 (a server may read

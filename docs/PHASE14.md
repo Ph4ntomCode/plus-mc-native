@@ -927,6 +927,103 @@ walker that 14C-3 left in place; the component reader here reads its own NBT
 strings at `DataOutput.writeUTF`'s u16 length, which is what the server's
 component writer emits.
 
+## 2l. Server-authoritative position (14C-5)
+
+The server's `player_position` is the authority now, not just the spawn point
+14B-5 put the camera at: the client keeps the inputs it applied and reconciles
+the server's position against its own prediction instead of teleporting to it.
+
+- **The model** (`client/player.{h,cpp}`, pure — no SDL, no socket, so the unit
+test steps and reconciles without a server). `ServerPosition` is the packet's
+view of one tick: the feet, the look, the ground flag and the tick it applies
+at; the caller folds the relative flags in before handing it over.
+  `PositionHistory` holds 64 ticks (3.2 s at 20 Hz, longer than a round trip
+  worth reconciling with) of the state *before* each tick's input and that
+  input. `record_tick` drops the frames before a gap — a long frame or a second
+  resync — because a replay cannot step over input the client never ran.
+  `apply_server_position` rewinds to the state recorded for the server's tick,
+  replays every recorded input after it through the same `step_player` the
+  frame loop uses, and then keeps the local state when the replay is within
+  `kPositionTolerance` (a sixteenth of a block — a 0.6-wide box never ends up
+  inside a wall unseen by less) or adopts the replay when it is not. A tick the
+  history does not hold snaps to the server's state, forgets the history and
+  **drops the velocity the client carried into the correction**: a correction
+  is not motion, so keeping a fall's 78 blocks/s would fling the player out of
+  the place the server put them. (A packet that arrives before the client has
+  stepped past the tick its report described has nothing to replay, so its
+  position is compared directly instead.) Yaw, pitch and the ground flag are
+  never predicted: they come from the server on every packet.
+- **The wire and the frame loop.** `LiveSession` parses the whole 777 body
+  (`PositionSnapshot`: teleport id, absolute x/y/z, the velocity delta, the look
+  and the `u32` relative flags), not just its first four fields. That mattered:
+  the old parser took the two floats after the position as yaw and pitch, which
+  are the packet's velocity deltas — it only agreed with the server because
+  this one always sends zero velocity. `fold_relative_position` adds a relative
+  field to the client's own value and keeps an absolute one. The interactive
+  frame loop records each frame's pre-step state with `record_tick` and, when
+  `PollResult::teleported` says a packet arrived, folds it and reconciles
+  at `last_sent_tick + 1` — the first tick after the last 20 Hz report. The
+  packet describes the position *after* that report's tick, so resuming at the
+  tick itself would re-apply one step of input the server had already seen.
+  `LiveSession::send_chat` lets a run ask the server's own `/tp` command to move
+  the player mid-play, which is what makes the path reachable at all. The packet
+  has no ground flag, so `on_ground` stays the client's own prediction.
+- **What is not claimed.** plus-mc's teleport writer always sends an empty
+  relative set, so the wire exercises the fold's absolute case only — the
+  relative arithmetic is the unit test's (the server would have to send a
+  relative teleport to exercise it end to end). Reconciliation runs per frame
+  (display rate), not on a fixed 20 Hz accumulator; each frame is one history
+  entry with its own `dt`. Per-shape collision boxes (slabs, stairs) are still a
+  block's `blocksMotion` flag.
+
+The test (`ctest -R client-player`) pins the three outcomes — an agreeing
+packet leaves the local position exactly, a disagreeing one replays over it and
+takes the correction, an old one snaps its carried velocity away — that the
+applied tick is trimmed while the ones after it stay, and that the relative fold
+adds the flagged fields while leaving the absolute ones alone. Reverting
+`if (error > kPositionTolerance)` to a never-true branch fails all three replay
+checks, removing the trim fails the trim check, and dropping the snap's velocity
+reset fails the velocity check; each mutant was built and run, then the file was
+restored:
+
+```
+$ ./build-fresh/plusmc-client-player-test
+  reconcile: an agreeing packet kept the local state, a disagreeing one replayed over it, an old one snapped its velocity away, the relatives folded
+player: all checks passed
+$ python3 tests/world_stream_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  walked 48.0 blocks in 3.7 s: 17 chunks loaded, 17 pruned, 3 centre moves, 4 batches, 87 columns meshed, 311 ms waiting, 49 held, 249 position packets
+world stream: all checks passed
+```
+
+The streaming smoke is the parser's wire evidence (the client accepted the spawn
+teleport through the full-layout parser and then sent 249 position reports while
+the server streamed and pruned its square). The reconcile path's is
+`tests/position_reconcile_test.py`, which drives the frame loop itself
+(`--world-reconcile`) on a fixed 1/60 s step and reports at 20 Hz, then has the
+client ask the server's own `/tp` to move it mid-play twice (registered as
+`ctest -R position-reconcile`):
+
+```
+$ python3 tests/position_reconcile_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 57399
+  220 frames, 24 position packets sent, 18 chunks held
+  /tp #1: packet (28.5, 184, -15.5), correction 126.7 blocks, replayed 2.36 blocks of own input
+  /tp #2: snap dropped velocity 78.5 -> 0.0
+position reconcile: all checks passed
+```
+
+The first teleport lands with 20 ticks of the client's own recorded input after
+the tick its last report described: the client folds the packet (empty relative
+set, so the fold is identity and the check compares it against the raw body),
+replays those ticks from the server's position — moving 2.36 blocks off the raw
+packet, which is the input the server had not seen — and reports
+`replayed == 1`. The second arrives 150 ticks after the reports stopped, so the
+tick the last report described has left the 64-tick history: the client snaps
+and drops the 78.5 blocks/s fall it was carrying (`snapped == 1`, velocity
+`78.5 -> 0`). Removing the snap's velocity reset makes both the unit test and
+this run fail at the velocity assertion; the mutant was built and run, then the
+file was restored.
+
 ## 3. Evidence
 
 ```
@@ -1511,9 +1608,14 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    launcher packaging). 14C-1, block break/place, is done (§2h), 14C-2, the
    entity relay and its billboards, is done (§2i), 14C-3, the player's inventory
    and the hotbar, is done (§2j), and 14C-4, the container screens, is done
-   (§2k). Next are the clicks inside a container window (which need the
-   container_click body's changed-slot list and the state id it echoes) and the
-   menus' own data slots, then server-authoritative physics.
+   (§2k), and the clicks inside a container window, the menus' own data slots
+   and the drag and the gather that need a cursor are in that slice too. The
+   authority for a player's position is now the server's (§2l): the client
+   reconciles its own prediction against it rather than teleporting to it, and
+   `LiveSession`'s packets drive that model from the frame loop. The mid-play
+   teleport now has its smoke (`tests/position_reconcile_test.py`, which drives
+   the loop and asks the server's `/tp` to move the player twice). What is left
+   in that slice is per-shape collision boxes.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

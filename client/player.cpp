@@ -19,6 +19,12 @@ constexpr double kPi = 3.14159265358979323846;
 // below one cell even on a slow frame.
 constexpr double kMaxSubstep = 0.2;
 
+// The distance between two feet positions.
+double distance(double ax, double ay, double az, double bx, double by, double bz) {
+  const double dx = ax - bx, dy = ay - by, dz = az - bz;
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 int floor_div16(int value) {
   return value >= 0 ? value / 16 : -((-value + 15) / 16);
 }
@@ -138,6 +144,128 @@ void step_player(PlayerState* player, const PlayerInput& input, double dt,
     move_axis(player, 2, dz / steps, solid);
     move_axis(player, 1, dy / steps, solid);
   }
+}
+
+bool PositionHistory::holds(int tick) const {
+  return newest >= 0 && tick >= first && tick <= newest;
+}
+
+const PositionHistory::Frame* PositionHistory::find(int tick) const {
+  if (!holds(tick))
+    return nullptr;
+  const Frame& frame = frames[tick % kPositionHistoryTicks];
+  return frame.tick == tick ? &frame : nullptr;
+}
+
+void PositionHistory::clear() {
+  first = 0;
+  newest = -1;
+}
+
+void record_tick(PositionHistory* history, int tick, const PlayerState& state,
+                 const PlayerInput& input, double dt) {
+  if (history == nullptr || tick <= history->newest)
+    return;
+  if (history->newest < 0 || tick != history->newest + 1)
+    history->first = tick;
+  else
+    history->first = std::max(history->first, tick - kPositionHistoryTicks + 1);
+  PositionHistory::Frame& frame = history->frames[tick % kPositionHistoryTicks];
+  frame.tick = tick;
+  frame.state = state;
+  frame.input = input;
+  frame.dt = dt;
+  history->newest = tick;
+}
+
+ServerPosition fold_relative_position(const ServerPosition& packet, uint32_t relatives,
+                                      const PlayerState& local) {
+  ServerPosition absolute = packet;
+  absolute.x = (relatives & kRelativeX) != 0 ? local.x + packet.x : packet.x;
+  absolute.y = (relatives & kRelativeY) != 0 ? local.y + packet.y : packet.y;
+  absolute.z = (relatives & kRelativeZ) != 0 ? local.z + packet.z : packet.z;
+  absolute.yaw = (relatives & kRelativeYaw) != 0 ? local.yaw + packet.yaw : packet.yaw;
+  absolute.pitch = (relatives & kRelativePitch) != 0 ? local.pitch + packet.pitch : packet.pitch;
+  return absolute;
+}
+
+void apply_server_position(PlayerState* player, const ServerPosition& server,
+                           const SolidQuery& solid, PositionHistory* history,
+                           ReconcileStats* stats) {
+  if (player == nullptr)
+    return;
+
+  const PositionHistory::Frame* start =
+      history != nullptr ? history->find(server.tick) : nullptr;
+  if (start == nullptr) {
+    // Nothing to rewind to. When the client has not stepped past the server's
+    // tick yet (the packet answers the report just sent), its own state *is*
+    // the state after that tick, so the two can be compared directly and no
+    // input is lost. A tick the history no longer holds is a desync: the
+    // client gives up its own state.
+    const bool caught_up = history != nullptr && history->newest < server.tick;
+    const double error = distance(player->x, player->y, player->z, server.x, server.y,
+                                  server.z);
+    if (stats != nullptr)
+      stats->worst_error = std::max(stats->worst_error, error);
+    if (caught_up && error <= kPositionTolerance) {
+      player->yaw = server.yaw;
+      player->pitch = server.pitch;
+      if (stats != nullptr)
+        ++stats->applied;
+      return;
+    }
+    // A snap is a correction, not motion: the velocity carried into it would
+    // otherwise fling the player out of the place the server put them.
+    player->x = server.x;
+    player->y = server.y;
+    player->z = server.z;
+    player->vx = 0.0;
+    player->vy = 0.0;
+    player->vz = 0.0;
+    player->yaw = server.yaw;
+    player->pitch = server.pitch;
+    player->on_ground = server.on_ground;
+    if (history != nullptr)
+      history->clear();
+    if (stats != nullptr)
+      ++stats->snapped;
+    return;
+  }
+
+  // The server's tick starts from the server's own position, then the client's
+  // recorded input after it runs through the same step the frame loop used.
+  PlayerState replayed = start->state;
+  replayed.x = server.x;
+  replayed.y = server.y;
+  replayed.z = server.z;
+  replayed.yaw = server.yaw;
+  replayed.pitch = server.pitch;
+  replayed.on_ground = server.on_ground;
+  for (int tick = server.tick; tick <= history->newest; ++tick) {
+    const PositionHistory::Frame* frame = history->find(tick);
+    if (frame == nullptr)
+      break;
+    step_player(&replayed, frame->input, frame->dt, solid);
+  }
+
+  const double error =
+      distance(player->x, player->y, player->z, replayed.x, replayed.y, replayed.z);
+  if (stats != nullptr)
+    stats->worst_error = std::max(stats->worst_error, error);
+  if (error > kPositionTolerance) {
+    *player = replayed;
+    if (stats != nullptr)
+      ++stats->replayed;
+  } else {
+    player->yaw = server.yaw;
+    player->pitch = server.pitch;
+    if (stats != nullptr)
+      ++stats->applied;
+  }
+  // The ticks the server has consumed are the ones a later packet cannot need:
+  // it is at or after this one, so only the frames after the trim are replayed.
+  history->first = server.tick + 1;
 }
 
 bool block_solid_at(const ChunkStore& store, int x, int y, int z) {

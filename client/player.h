@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -72,6 +73,92 @@ bool player_box_collides(double x, double y, double z, const SolidQuery& solid);
 // fall cannot tunnel through a floor.
 void step_player(PlayerState* player, const PlayerInput& input, double dt,
                  const SolidQuery& solid);
+
+// The server's authoritative position for one tick (`player_position`, the
+// synchronise-position packet): where the server has the feet, the look it accepts
+// and whether it thinks the player is on the ground. The caller folds the
+// packet's relative flags in first — a relative field has already been added to
+// the client's own value.
+struct ServerPosition {
+  int tick = 0;
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  float yaw = 0.0f;
+  float pitch = 0.0f;
+  bool on_ground = false;
+};
+
+// The relative-field bitfield `player_position` carries (777's
+// PositionUpdateRelatives): a set bit means that field is a delta from the
+// client's own value rather than an absolute one. The wire's remaining bits
+// describe the velocity delta, which this client does not keep.
+constexpr uint32_t kRelativeX = 1u << 0;
+constexpr uint32_t kRelativeY = 1u << 1;
+constexpr uint32_t kRelativeZ = 1u << 2;
+constexpr uint32_t kRelativeYaw = 1u << 3;
+constexpr uint32_t kRelativePitch = 1u << 4;
+
+// Folds a packet's relative fields into the client's own state: an absolute
+// field replaces the local one and a relative one is added to it. `on_ground`
+// is not on the wire, so the packet's flag is kept as the caller filled it in.
+ServerPosition fold_relative_position(const ServerPosition& packet, uint32_t relatives,
+                                      const PlayerState& local);
+
+// How far the client's prediction may sit from the server's before the client
+// gives up its own state. Both sides run the same step, so anything past this is
+// a desync rather than a frame of latency; a sixteenth of a block is small
+// enough that a 0.6-wide box never ends up standing inside a wall unseen.
+constexpr double kPositionTolerance = 0.0625;
+
+// The ticks the client keeps so it can re-run its own input from the server's
+// tick: 64 is 3.2 seconds at 20 Hz, longer than a round trip to any server it
+// is worth reconciling with, and small enough to live in one fixed array.
+constexpr int kPositionHistoryTicks = 64;
+
+// The inputs the client applied, one per tick, each with the state it started
+// from — a replay needs the state *before* the tick's input, not after it.
+struct PositionHistory {
+  struct Frame {
+    int tick = 0;
+    PlayerState state;
+    PlayerInput input;
+    double dt = 0.0;
+  };
+  Frame frames[kPositionHistoryTicks];
+  int first = 0;   // the oldest tick still held
+  int newest = -1; // the last recorded tick, -1 when nothing is held
+
+  bool holds(int tick) const;
+  const Frame* find(int tick) const;
+  // Forgets every frame. The checkpoints carried on `PlayerState` are unaffected.
+  void clear();
+};
+
+struct ReconcileStats {
+  int applied = 0;          // packets that agreed with the local prediction
+  int replayed = 0;         // packets the client rewound to and replayed over
+  int snapped = 0;          // packets the history could not replay
+  double worst_error = 0.0; // the largest distance a replay corrected
+};
+
+// Records one tick's state and input. A tick that does not follow the last one
+// (a long frame, or a second resync) drops what came before, because a replay
+// cannot step over input the client never ran.
+void record_tick(PositionHistory* history, int tick, const PlayerState& state,
+                 const PlayerInput& input, double dt);
+
+// Applies the server's authoritative position: rewinds to the state the history
+// recorded for `server.tick` (the first tick the report had not seen), replays
+// every input after it through `step_player`, and then keeps the local state
+// when the replay agrees with it (within `kPositionTolerance`) or adopts the
+// replay when it does not. A tick the history does not hold snaps to the
+// server's state instead, and drops the velocity the client carried into the
+// correction. Yaw, pitch and the ground flag are never predicted; they always
+// come from the server.
+void apply_server_position(PlayerState* player, const ServerPosition& server,
+                           const SolidQuery& solid, PositionHistory* history,
+                           ReconcileStats* stats);
 
 // Solidity of a world cell in the client's chunk store: the section's palette id
 // is resolved through the shared block-state table and asked for

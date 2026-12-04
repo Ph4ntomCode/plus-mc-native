@@ -62,6 +62,11 @@ struct WindowOptions {
   // on a fixed 1/60 s step, polling and remeshing as the chunks arrive. 0 draws
   // the spawn batch as it stands. `--world-stream` sets it.
   double world_walk_blocks = 0;
+  // Server-reconcile smoke run (`--world-reconcile`): the frame loop itself on a
+  // fixed 1/60 s step, walking forward and reporting at 20 Hz while the server's
+  // own /tp command moves the player mid-play, then reporting the folded packet,
+  // the replay and the snap it took. Needs `world` and a screenshot path.
+  bool world_reconcile = false;
   // Block-interaction smoke run: look straight down, break the block under the
   // player, wait for the server's block update, then place one back into the
   // hole from the block below it. `--world-interact` sets it (with `screenshot`).
@@ -155,6 +160,22 @@ struct WindowSummary {
   // Position packets sent at the 20 Hz cadence: what tells the server to move
   // its chunk centre, so a stream that never starts shows up here first.
   int stream_positions_sent = 0;
+  // Server-authoritative reconciliation (14C-5) as the smoke run saw it: the
+  // position packets that arrived mid-play, the relative bits the first carried,
+  // its body, the folded absolute position, the local state the correction
+  // replaced and the state it took, plus whether the second packet reached the
+  // snap path and what it did to the carried velocity.
+  int reconcile_packets = 0;
+  unsigned int reconcile_relative_bits = 0;
+  double reconcile_packet[3] = {};
+  double reconcile_folded[3] = {};
+  double reconcile_before[3] = {};
+  double reconcile_after[3] = {};
+  int reconcile_replayed = 0;
+  int reconcile_snapped = 0;
+  double reconcile_velocity_before = 0.0;
+  double reconcile_velocity_after = 0.0;
+  bool reconcile_final = false;
   // Blocks the streaming smoke run actually walked (a wall can stop it early)
   // and how long it waited for the server to finish the last batch.
   double stream_walk_blocks = 0;

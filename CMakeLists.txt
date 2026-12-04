@@ -1723,6 +1723,16 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_stream_test.py
               $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
     set_tests_properties(world-stream PROPERTIES LABELS "static")
+    # 14C-5: server-authoritative position. The frame loop itself
+    # (--world-reconcile) walks on a fixed 1/60 s step while the client asks the
+    # server's own /tp to move it mid-play: the first packet is folded and its
+    # own input replayed over it, the second — after the reported tick has left
+    # the 64-tick history — snaps and drops the velocity carried into it.
+    add_test(NAME position-reconcile
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/position_reconcile_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(position-reconcile PROPERTIES LABELS "static")
     # 14C: block interaction. The client breaks the block under itself and places
     # a block back into the hole, both through the click path; the server's own
     # block updates are what make the store (and the frame) change.

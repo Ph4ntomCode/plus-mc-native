@@ -355,9 +355,39 @@ click, drag and gather bodies, the store, the screen's pixels) and `ctest -R
 container-stream` (window 1 'Chest', menu 2, 63 slots, a click answered, 63
 frames, >60k screen pixels, plus the furnace band and the drag's 2/2/2 and
 15-stone gather) are the tests.
-Server-authoritative physics is the next slice. A window's
-content or slot packet touches the window's own state id and slots, never the
-player menu's. Details: `docs/PHASE14.md` §2k.
+**Status (14C-5):** the server's `player_position` is the authority the client
+reconciles to. `client/player.{h,cpp}` keeps 64 ticks of applied input
+(`PositionHistory`, `record_tick`) and `apply_server_position` rewinds to the
+state recorded for the server's tick, replays the client's own input after it
+through `step_player`, and keeps the local state within `kPositionTolerance` or
+adopts the replay; a tick the history does not hold snaps. Yaw, pitch and the
+ground flag always come from the server. `LiveSession` now parses the whole 777
+body into a `PositionSnapshot` (position, velocity, look, `u32` relative flags —
+the old parser read yaw/pitch out of the velocity fields, which only agreed
+because this server sends zeros), `fold_relative_position` folds the relatives,
+and the frame loop records each frame's pre-step state and reconciles a
+`teleported` poll at `last_sent_tick + 1`, the first tick after its last 20 Hz
+report — the packet describes the position after that tick, so resuming at the
+tick itself would re-apply a step the server had already seen. A tick the
+history has dropped snaps and drops the velocity carried into the correction (a
+fall's 78 blocks/s is not motion). 777 has no tick field, so `last_sent_tick` is
+the newest tick the server can be answering; it has no ground flag either, so
+`on_ground` stays predicted. `LiveSession::send_chat` lets a run ask the
+server's own `/tp` to move it mid-play. `ctest -R client-player` pins the three
+outcomes, the trim, the relative fold and the snap's velocity reset;
+`world_stream_test.py` is the parser's wire half (spawn teleport accepted
+through the full parser, 249 reports sent), and `position-reconcile`
+(`position_reconcile_test.py`) runs the frame loop itself (`--world-reconcile`)
+against a real server: the
+first mid-play `/tp` is folded and replayed over (2.36 blocks of the client's own
+input on top of the server's position), the second, 150 ticks after the reports
+stopped, snaps the carried 78.5 blocks/s to zero. plus-mc's teleport writer
+sends an empty relative set, so the relative arithmetic is only the unit test's;
+history entries are frames, not a fixed 20 Hz tick. Details: `docs/PHASE14.md`
+§2l.
+
+A window's content or slot packet touches the window's own state id and slots,
+never the player menu's. Details: `docs/PHASE14.md` §2k.
 
 **Gate:** the native client can place and break a block, pick up an item, see another
 player and reconnect without a protocol or renderer crash.
