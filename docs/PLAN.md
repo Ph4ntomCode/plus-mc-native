@@ -755,6 +755,26 @@ The Parity Suite is the definition of "vanilla." Strategy:
    freeze the stream — they say *that* something moved, not whether it was meant
    to — so the rule is: read the patch before rewriting.
 
+8. **Mutation sweeps over the gates' own numbers:** a gate that asserts a value
+   passes on a correct engine and says nothing about a broken one.
+   `tools/mutation_probe.py` closes that direction: each probe reverts one engine
+   path in a scratch copy, rebuilds, and runs the Tier-B gate, and a probe counts
+   only when the gate fails *and* the traceback's step and the assertion both
+   match what it claims to break — a revert whose blast radius is wider reads
+   OFF-TARGET rather than passing. Four of its eleven probes are near misses that
+   keep the feature and move its number past the step's tolerance (`armor_near`
+   costs 1.495 where the pin allows ±0.01 around 1.424, the smallest error that
+   pin can see), and `noop` is a compiled but equal rewrite that has to leave the
+   gate green, so a stale object cannot let a probe bite on the previous probe's
+   code. The whole tree is snapshotted once per run and every restore works from
+   those bytes, so a file another session edits mid-sweep is named at the end
+   instead of turning an honest restore into DIFFERS. A sweep is a coffee break,
+   not a unit test, so it is not under ctest; `tests/mutation_probe_test.py`
+   stubs the build and the gate and covers the sweep's own contract — the
+   mid-run note, the silence without it, and the byte-identical restore — in CI.
+   Run on this tree: all eleven probes as expected (the near miss at 1.495 bit,
+   the no-op stayed green to step 24).
+
 The oracle/parity harness reuses `tools/vanilla-data` to fetch the exact vanilla server jar
 for the canonical version — vanilla is the control in every diff, and the fetch tool is
 already built.
