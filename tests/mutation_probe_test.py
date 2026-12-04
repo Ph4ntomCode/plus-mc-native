@@ -62,6 +62,25 @@ def check_seam() -> None:
 check_seam()   # at import, before any case pays for a sweep
 
 
+def seam_call(name: str, stub):
+    """A stub that names a call `main()` makes with a shape it cannot take.
+
+    The import-time guard only sees the definitions, so a call site that grows
+    an argument or a keyword would otherwise end inside the sweep as a bare
+    TypeError from the stub's own signature.
+    """
+    def called(*args: object, **kwargs: object) -> object:
+        if len(args) == SEAM[name] and not kwargs:
+            return stub(*args)
+        shape = f"{len(args)} argument(s)"
+        if kwargs:
+            shape += f" and keyword(s) {', '.join(sorted(kwargs))}"
+        raise SystemExit(f"mutation_probe.main calls {name} with {shape}, "
+                         f"not {SEAM[name]} positional; change the stub with it")
+
+    return called
+
+
 def gate_output(frame: int) -> str:
     """What the gate prints for its `costs 1.424` assertion at `frame`."""
     return (
@@ -118,7 +137,9 @@ def sweep(repo: Path, scratch: Path, edit_during_run: bool) -> tuple[int, str]:
         return 1, gate_output(armour_frame(repo))
 
     probe.REPO = repo
-    probe.prepare_scratch, probe.build, probe.gate = prepare_scratch, build, gate
+    probe.prepare_scratch = seam_call("prepare_scratch", prepare_scratch)
+    probe.build = seam_call("build", build)
+    probe.gate = seam_call("gate", gate)
     argv, sys.argv = sys.argv, ["mutation_probe.py", "--only", "armor",
                                 "--scratch", str(scratch)]
     out = io.StringIO()
