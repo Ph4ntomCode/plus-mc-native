@@ -332,9 +332,9 @@ The window only binds events and SDL's key state to the player, then sets the
 camera's eye to `feet + 1.62` (vanilla's eye height) before the frame is
 rasterised. The session is still the spawn batch snapshot, and these moves are
 local: `docs/PHASE14.md` §4 leaves server-authoritative player physics and
-reconciliation to 14C. Collision treats every `blocksMotion` block as a full
-cube, so slabs, stairs, fences and the rest of the per-shape boxes wait for
-14C; there is no auto-step, sneak, fly or swim yet.
+reconciliation to 14C. Every `blocksMotion` block was a full cube here; §2m
+replaced slabs and stairs with their own boxes in 14C-6. Fences, walls and the
+rest are still cubes, and there is no auto-step, sneak, fly or swim yet.
 
 Evidence (`ctest -R client-player`):
 
@@ -973,8 +973,8 @@ at; the caller folds the relative flags in before handing it over.
   relative arithmetic is the unit test's (the server would have to send a
   relative teleport to exercise it end to end). Reconciliation runs per frame
   (display rate), not on a fixed 20 Hz accumulator; each frame is one history
-  entry with its own `dt`. Per-shape collision boxes (slabs, stairs) are still a
-  block's `blocksMotion` flag.
+  entry with its own `dt`. The collision query at the time was still a block's
+  `blocksMotion` flag; §2m replaced it with the block's boxes.
 
 The test (`ctest -R client-player`) pins the three outcomes — an agreeing
 packet leaves the local position exactly, a disagreeing one replays over it and
@@ -1023,6 +1023,83 @@ and drops the 78.5 blocks/s fall it was carrying (`snapped == 1`, velocity
 `78.5 -> 0`). Removing the snap's velocity reset makes both the unit test and
 this run fail at the velocity assertion; the mutant was built and run, then the
 file was restored.
+
+## 2m. Per-shape collision (14C-6)
+
+A `blocksMotion()` flag answers "does a cell stop the player", not "where".
+Treating every such cell as a full cube put a slab's top a block up and made a
+stair a wall the height of the cell, and the client's own step and replay both
+want the real faces: the same `step_player` is what the server reconciles
+against.
+
+`client/player.h`'s `BlockShape` is a cell's boxes in its own space (at most
+three), and `block_shape(name, props)` builds them from the state's name and
+canonical property string — no assets, no server call, so the unit test and an
+asset-less client both get the same answer:
+
+* a block that does not block motion has no boxes; anything else is the unit
+  cube unless it is one of the two shapes vanilla gives its own code;
+* `_slab` is `SlabBlock`'s half — `type=bottom` the lower, `type=top` the
+  upper, `type=double` the cube;
+* `_stairs` is `BlockStairs.getCollisionBoxList`: the full half the state hangs
+  from, a quarter on the facing side for every shape but an outer corner, and
+  the eighth an inner corner adds. The eighth's side is the vanilla switch's:
+  `OUTER_LEFT` the facing itself, `OUTER_RIGHT` its clockwise turn,
+  `INNER_RIGHT` the opposite and `INNER_LEFT` the counter-clockwise one, and a
+  direction names the quadrant a 45° turn from it (north is NW). The quarter and
+eighth sit in the other half of the cell, so a top stair's step hangs. The top
+variants are checked, not inferred: all 5 shapes × 4 facings × both halves were
+compared against the 26.3 client's own `blockstates/oak_stairs.json` and the
+`stairs`/`inner_stairs`/`outer_stairs` models, whose `x: 180` and `y` rotations
+put every element on the same half-cell grid the client uses. All 40 trace
+exactly, inner and outer top stairs included; the composition is right, and it
+is the model data — not the 1.12 Java — that the unit test now pins (below).
+
+The query type changed from `SolidQuery` (bool) to `ShapeQuery` (boxes):
+`block_shape_at` resolves the cell's palette id through the registry and
+`player_box_collides` tests the player's box against every box of every cell it
+sweeps, keeping the old rule that a box resting exactly on a face does not
+collide with it. `block_solid_at` is now `block_shape_at(...).count != 0`, so
+picking and the streaming walk still ask a bool. Working the smoke exposed a
+store bug the sky placement needs: a section the server sends as one palette
+entry has no cell buffer, and a block update into it (a block placed in open
+air) was dropped — the store now materialises the section, and `id_at` reads a
+uniform section as its one palette entry.
+
+Not claimed: fences, walls, chests, doors and the rest are still the unit cube;
+a slab is not step-up-able (the client still has no auto-step), so at ground
+level it is a wall it can stop against, and the check stands on it only by
+falling onto it.
+
+The shapes are pinned by `ctest -R client-player` (`check_shapes`): every stair
+variant — 5 shapes × 4 facings × both halves — is rasterised onto the half-cell
+grid and compared with an 8-bit mask per variant taken from the 26.3 model data
+above, so a corner or hanging-half error fails with the variant's name; then the
+three slab types, and a walk that lands on a slab's top, stops at a stair's step
+face mid-cell — 2.2 — where the same walk over a cube stops at the cell face,
+1.7. The wire check is `ctest -R block-shapes`, which drives the frame loop
+(`--world-shapes`) while the server's own `/setblock` puts a slab and a default
+(north-facing) stair in the air above the spawn, the client `/tp`s above the
+slab, falls, and walks backwards into the stair's step:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 56141
+  115 frames, 37 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk stopped at z +0.80 of the stair cell with feet 0.50 up
+block shapes: all checks passed
+```
+
+The fall lands at the slab's own top (0.5, not the cube's 1.0), the walk keeps
+that height across the stair's full half (its base's top is the same 0.5) and
+stops at the step's face — 0.8 into the cell, where a cube would have stopped it
+at 1.3, past the cell's far face. The command can only set a block's *default*
+state (the parser accepts integer and boolean properties, not enums), which is
+why the stair is the default facing; the other facings are the unit test's.
+Turning `_stairs` back into the cube (one `ends_with` mutation) fails the unit
+test's stair checks and this run at the step assertion — the walk then stops at
+1.3, the cube's face; the mutant was built and run, then the file was restored
+with `cp` and `cmp`.
 
 ## 3. Evidence
 
@@ -1614,8 +1691,10 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    reconciles its own prediction against it rather than teleporting to it, and
    `LiveSession`'s packets drive that model from the frame loop. The mid-play
    teleport now has its smoke (`tests/position_reconcile_test.py`, which drives
-   the loop and asks the server's `/tp` to move the player twice). What is left
-   in that slice is per-shape collision boxes.
+   the loop and asks the server's `/tp` to move the player twice), and collision
+   now uses a slab's and a stair's own boxes instead of one solid flag (§2m,
+   `--world-shapes`), with a real-server walk into a stair's step. Fences, walls
+   and the rest are still cubes, and auto-step is still missing.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

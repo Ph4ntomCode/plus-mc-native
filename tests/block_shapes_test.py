@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Per-shape collision on the real client path (14C-6).
+
+A client that treats every `blocksMotion()` block as a full cube is wrong for
+the shapes vanilla gives its own code: a slab is half a cell and a stair's step
+is at its own height. `--world-shapes` drives the frame loop itself on a fixed
+1/60 s step while the server owns the geometry: the client asks the server's own
+`/setblock` for a bottom slab and a straight stair hanging in the air, then
+`/tp`s above the slab and lets the loop fall and walk.
+
+  * the fall lands on the slab's own top — half a block above its base, where a
+    cube would have put the feet a whole block up;
+  * the walk crosses from the slab onto the stair's base and stops at the step's
+    face, 0.8 into the stair's cell. The command can only set a block's default
+    state, so the stair faces north and the walk goes backwards; the step's far
+    face is at 0.5 from the cell's north edge, and the box's half width puts its
+    centre at 0.8. A full cube would have stopped the walk at 1.3, beyond the
+    cell, with the feet 0.5 higher.
+
+The boxes themselves — all four facings, both halves, inner and outer corners —
+are pinned by `plusmc-client-player-test` (`check_shapes`); this run pins the
+ones the server actually sent, through the client's own store and step.
+
+Run: block_shapes_test.py <plusmc-client> <plusmc>
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wire_client  # noqa: E402
+from world_mesh_test import (BLOCK_TEXTURES, HOST, make_install,  # noqa: E402
+                             run_client, wait_listening)
+
+VIEW_DISTANCE = 3
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("usage: block_shapes_test.py <plusmc-client> <plusmc>", file=sys.stderr)
+        return 2
+    client = Path(sys.argv[1]).resolve()
+    server = Path(sys.argv[2]).resolve()
+
+    with tempfile.TemporaryDirectory(prefix="plusmc-shapes-") as tmp:
+        root = Path(tmp)
+        install = root / "install"
+        make_install(install)
+        cache = root / "cache"
+        made = run_client(client, ["--prepare-assets", "--cache", str(cache), "--json"],
+                          {"PLUSMC_MINECRAFT_DIR": str(install)})
+        assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
+        prepared = json.loads(made.stdout)
+        assert prepared["ok"] is True, prepared
+        shutil.rmtree(install)
+        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+
+        data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        log: list[str] = []
+        proc = None
+        try:
+            proc, port = wire_client.start_server(
+                [str(server), "--host", HOST, "--port", "0", "--motd", "block shapes",
+                 "--offline-mode", "--gamemode", "1", "--data", str(data),
+                 "--worldgen", "42", "--dimension", "overworld",
+                 "--view-distance", str(VIEW_DISTANCE)],
+                lambda p: wait_listening(p, log),
+                env={"PLUSMC_MOB_SPAWNING": "0", "PLUSMC_KEEPALIVE_MS": "60000"},
+                text=True)
+            print(f"  server listening on {port}")
+
+            image = root / "shapes.ppm"
+            made = run_client(client, ["--world-shapes", str(image), "--host", HOST,
+                                       "--port", str(port), "--cache", str(cache),
+                                       "--json"], gone)
+            assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
+            report = json.loads(made.stdout)
+            assert report["ok"] is True, report
+            assert report["world"] is True, report
+            assert not report["world_error"], report
+            assert report["atlas_tiles"] == len(BLOCK_TEXTURES), report
+            print(f"  {report['frames']} frames, {report['stream_positions_sent']} "
+                  f"position packets sent, {report['world_chunks']} chunks held")
+
+            # The run ended from its own loop once the walk had stopped.
+            assert report["shape_final"] is True, report
+            cell = report["shape_cell"]
+            base = cell[1]
+            slab_y = report["shape_slab_y"] - base
+            step_y = report["shape_step_y"] - base
+            step_z = report["shape_step_z"] - cell[2]
+
+            # The slab's own top: half a block up, not the cube's whole one.
+            assert 0.45 < slab_y < 0.55, (slab_y, report)
+            # Walking onto the stair kept that height: the base's top is the
+            # same half block, so the client is sliding over it, not stepping up.
+            assert 0.45 < step_y < 0.55, (step_y, report)
+            # The step occupies the north half of the stair's cell (the default
+            # facing), so the walk coming from the south stops with the box's
+            # centre 0.8 into the cell — half a block past the cell's south
+            # face, which is where a full cube would have stopped it (1.3).
+            assert 0.75 < step_z < 0.85, (step_z, report)
+            print(f"  slab top {slab_y:.2f} above its base, walk stopped at "
+                  f"z +{step_z:.2f} of the stair cell with feet {step_y:.2f} up")
+            assert image.exists() and image.stat().st_size > 0
+        finally:
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=20)
+                except Exception:  # noqa: BLE001 - best-effort teardown
+                    proc.kill()
+
+    print("block shapes: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

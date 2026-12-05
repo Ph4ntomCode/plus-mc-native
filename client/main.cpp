@@ -60,6 +60,7 @@ void usage(const char* program) {
             << "                      streams new chunks, wait for the final square, draw one\n"
             << "                      frame and write it as a PPM, then exit\n"
             << "  --world-reconcile <ppm>\n"
+            << "  --world-shapes <ppm>\n"
             << "                      Drive the frame loop itself on a fixed 1/60 s walk\n"
             << "                      while the server teleports the player mid-play, and\n"
             << "                      report the folded packet, the replayed input and the\n"
@@ -329,6 +330,21 @@ int main(int argc, char** argv) {
       window_options.screenshot.assign(value);
       // The run quits itself once both corrections have landed; this is only the
       // cap for a server that never sends one.
+      window_options.frames = 4000;
+    } else if (arg == "--world-shapes") {
+      const std::string_view value = next("--world-shapes");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --world-shapes needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.world = true;
+      window_options.world_shapes = true;
+      window_options.width = 640;
+      window_options.height = 360;
+      window_options.screenshot.assign(value);
+      // The run quits itself once it has walked into the step; this is only the
+      // cap for a server whose blocks never arrive.
       window_options.frames = 4000;
     } else if (arg == "--world-interact") {
       const std::string_view value = next("--world-interact");
@@ -639,6 +655,14 @@ int main(int argc, char** argv) {
                 << window_summary.reconcile_after[2] << "]"
                 << ",\"reconcile_replayed\":" << window_summary.reconcile_replayed
                 << ",\"reconcile_snapped\":" << window_summary.reconcile_snapped
+                << ",\"shape_cell\":[" << window_summary.shape_cell[0] << ","
+                << window_summary.shape_cell[1] << "," << window_summary.shape_cell[2]
+                << "]"
+                << ",\"shape_slab_y\":" << window_summary.shape_slab_y
+                << ",\"shape_step_y\":" << window_summary.shape_step_y
+                << ",\"shape_step_z\":" << window_summary.shape_step_z
+                << ",\"shape_final\":"
+                << (window_summary.shape_final ? "true" : "false")
                 << ",\"reconcile_velocity_before\":"
                 << window_summary.reconcile_velocity_before
                 << ",\"reconcile_velocity_after\":"
@@ -799,6 +823,13 @@ int main(int argc, char** argv) {
                     << "velocity " << window_summary.reconcile_velocity_before
                     << " -> " << window_summary.reconcile_velocity_after << "\n";
       }
+      if (window_summary.shape_slab_y != 0.0)
+        std::cout << "shapes: slab top " << window_summary.shape_slab_y << " (base "
+                  << window_summary.shape_cell[1] << "), walk into the stair at ("
+                  << window_summary.shape_cell[0] << "," << window_summary.shape_cell[1]
+                  << "," << window_summary.shape_cell[2] << ") stopped at z "
+                  << window_summary.shape_step_z << " with feet " << window_summary.shape_step_y
+                  << "\n";
       if (window_summary.interact_picks > 0)
         std::cout << "blocks: " << window_summary.interact_picks << " picks, "
                   << window_summary.interact_breaks << " broken ("

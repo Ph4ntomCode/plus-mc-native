@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #include "player.h"
@@ -32,7 +33,7 @@ void check_near(double actual, double expected, double tolerance, const char* me
   }
 }
 
-void settle(mc::client::PlayerState* player, const mc::client::SolidQuery& solid) {
+void settle(mc::client::PlayerState* player, const mc::client::ShapeQuery& solid) {
   for (int i = 0; i < 120; ++i)
     mc::client::step_player(player, {}, 1.0 / 60.0, solid);
 }
@@ -84,8 +85,139 @@ void check_decoded_chunks() {
   check(!mc::client::block_solid_at({air_chunk}, 0, 0, 0), "an air cell is not solid");
 }
 
+mc::client::ShapeQuery cube_query() {
+  return [](int, int y, int) {
+    mc::client::BlockShape shape;
+    shape.count = y <= 63 ? 1 : 0;
+    return shape;
+  };
+}
+
+// The boxes each block state really has: a slab is a half, a stair is the full
+// half plus its step (and the corner an inner one adds).
+void check_shapes() {
+  const auto shape_of = [](const char* name, const char* props) {
+    return mc::client::block_shape(name, props);
+  };
+  const auto stone = shape_of("minecraft:stone", "");
+  check(stone.count == 1 && stone.boxes[0].lo[1] == 0.0 && stone.boxes[0].hi[1] == 1.0,
+        "stone is the unit cube");
+  const auto torch = shape_of("minecraft:torch", "");
+  check(torch.count == 0, "a block that does not block motion has no boxes");
+
+  const auto bottom = shape_of("minecraft:oak_slab", "type=bottom,waterlogged=false");
+  check(bottom.count == 1 && bottom.boxes[0].lo[1] == 0.0 && bottom.boxes[0].hi[1] == 0.5,
+        "a bottom slab is the lower half");
+  const auto top = shape_of("minecraft:oak_slab", "type=top,waterlogged=false");
+  check(top.count == 1 && top.boxes[0].lo[1] == 0.5 && top.boxes[0].hi[1] == 1.0,
+        "a top slab is the upper half");
+  const auto doubled = shape_of("minecraft:oak_slab", "type=double,waterlogged=false");
+  check(doubled.count == 1 && doubled.boxes[0].hi[1] == 1.0, "a double slab is the cube");
+
+  // Every stair variant's footprint, from 26.3's own model data
+  // (`assets/minecraft/blockstates/oak_stairs.json` and the models it names):
+  // the models are unions of half-cells and the blockstate's `x: 180`/`y`
+  // rotations only move them among the eight, so one 8-bit mask per variant
+  // says the footprint exactly. Bit (y * 4 + z * 2 + x) is the half-cell at
+  // (x, y, z) / 2; the client's boxes are rasterised the same way and compared,
+  // corners and hanging halves included.
+  struct StairsRow {
+    const char* shape;
+    unsigned mask[2][4]; // [bottom, top][north, east, south, west]
+  };
+  const StairsRow rows[] = {
+      {"straight", {{0x3f, 0xaf, 0xcf, 0x5f}, {0xf3, 0xfa, 0xfc, 0xf5}}},
+      {"inner_left", {{0x7f, 0xbf, 0xef, 0xdf}, {0xf7, 0xfb, 0xfe, 0xfd}}},
+      {"inner_right", {{0xbf, 0xef, 0xdf, 0x7f}, {0xfb, 0xfe, 0xfd, 0xf7}}},
+      {"outer_left", {{0x1f, 0x2f, 0x8f, 0x4f}, {0xf1, 0xf2, 0xf8, 0xf4}}},
+      {"outer_right", {{0x2f, 0x8f, 0x4f, 0x1f}, {0xf2, 0xf8, 0xf4, 0xf1}}},
+  };
+  const char* facings[] = {"north", "east", "south", "west"};
+  for (const StairsRow& row : rows) {
+    for (int half = 0; half < 2; ++half) {
+      for (int facing = 0; facing < 4; ++facing) {
+        const std::string props = std::string("facing=") + facings[facing] +
+                                  ",half=" + (half ? "top" : "bottom") +
+                                  ",shape=" + row.shape;
+        const auto stair = shape_of("minecraft:oak_stairs", props.c_str());
+        unsigned mask = 0;
+        for (int y = 0; y < 2; ++y) {
+          for (int z = 0; z < 2; ++z) {
+            for (int x = 0; x < 2; ++x) {
+              const double lo[3] = {x * 0.5, y * 0.5, z * 0.5};
+              bool inside = false;
+              for (int i = 0; i < stair.count && !inside; ++i) {
+                const auto& box = stair.boxes[i];
+                inside = box.lo[0] <= lo[0] && box.hi[0] >= lo[0] + 0.5 &&
+                         box.lo[1] <= lo[1] && box.hi[1] >= lo[1] + 0.5 &&
+                         box.lo[2] <= lo[2] && box.hi[2] >= lo[2] + 0.5;
+              }
+              if (inside)
+                mask |= 1u << (y * 4 + z * 2 + x);
+            }
+          }
+        }
+        const std::string message = "stair footprint matches 26.3's models: " + props;
+        check(mask == row.mask[half][facing], message.c_str());
+      }
+    }
+  }
+
+  // Walking off a slab and into a straight stair's step. The slab puts the feet
+  // half a block up; the step then stops the box in the middle of its cell
+  // (2.5 - 0.3), where a cube would have stopped it at the cell face long
+  // before, on the slab's top.
+  const mc::client::ShapeQuery shapes = [](int, int y, int z) {
+    if (y <= 63) {
+      mc::client::BlockShape floor;
+      floor.count = 1;
+      return floor;
+    }
+    if (y == 64 && z == 1)
+      return mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false");
+    if (y == 64 && z == 2)
+      return mc::client::block_shape("minecraft:oak_stairs",
+                                     "facing=south,half=bottom,shape=straight");
+    return mc::client::BlockShape{};
+  };
+  // The control: the same slab to stand on, but a full cube where the stair is.
+  const mc::client::ShapeQuery cube_wall = [](int, int y, int z) {
+    if (y == 64 && z == 1)
+      return mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false");
+    mc::client::BlockShape shape;
+    shape.count = (y <= 63 || (y == 64 && z == 2)) ? 1 : 0;
+    return shape;
+  };
+  mc::client::PlayerState on_slab;
+  on_slab.x = 0.5;
+  on_slab.y = 66.0;
+  on_slab.z = 1.5;
+  for (int i = 0; i < 120; ++i)
+    mc::client::step_player(&on_slab, {}, 1.0 / 60.0, shapes);
+  check_near(on_slab.y, 64.5, 1e-4, "a fall lands on the slab's own top, not the cube's");
+  mc::client::PlayerInput walk_into;
+  walk_into.forward = true;
+  for (int i = 0; i < 120; ++i)
+    mc::client::step_player(&on_slab, walk_into, 1.0 / 60.0, shapes);
+  check_near(on_slab.z, 2.2, 1e-3, "the step stops the walk in the middle of its cell");
+  check_near(on_slab.y, 64.5, 1e-4, "the walk stays on the slab and step tops");
+
+  mc::client::PlayerState at_cube;
+  at_cube.x = 0.5;
+  at_cube.y = 66.0;
+  at_cube.z = 1.5;
+  for (int i = 0; i < 120; ++i)
+    mc::client::step_player(&at_cube, {}, 1.0 / 60.0, cube_wall);
+  check_near(at_cube.y, 64.5, 1e-4, "the control lands on the same slab");
+  for (int i = 0; i < 120; ++i)
+    mc::client::step_player(&at_cube, walk_into, 1.0 / 60.0, cube_wall);
+  check_near(at_cube.z, 1.7, 1e-3, "a cube stops the same walk at the cell face");
+
+  std::printf("  shapes: slabs are their half, stairs base+step+corner, and a walk into a step stops at its face\n");
+}
+
 void check_reconciliation() {
-  const mc::client::SolidQuery floor = [](int, int y, int) { return y <= 63; };
+  const mc::client::ShapeQuery floor = cube_query();
   mc::client::PlayerInput forward;
   forward.forward = true;
 
@@ -197,7 +329,7 @@ void check_reconciliation() {
 } // namespace
 
 int main() {
-  const mc::client::SolidQuery floor = [](int, int y, int) { return y <= 63; };
+  const mc::client::ShapeQuery floor = cube_query();
 
   mc::client::PlayerState standing = on_floor();
   check(!mc::client::player_box_collides(standing.x, standing.y, standing.z, floor),
@@ -243,10 +375,10 @@ int main() {
 
   // A wall at z=2: the 0.6-wide box stops with its leading face on the block,
   // i.e. the centre at 1.7. The floor stays solid underneath it.
-  const mc::client::SolidQuery wall = [](int x, int y, int z) {
-    if (y <= 63)
-      return true;
-    return z == 2 && y <= 65 && x >= -2 && x <= 2;
+  const mc::client::ShapeQuery wall = [](int x, int y, int z) {
+    mc::client::BlockShape shape;
+    shape.count = (y <= 63 || (z == 2 && y <= 65 && x >= -2 && x <= 2)) ? 1 : 0;
+    return shape;
   };
   mc::client::PlayerState runner = on_floor();
   mc::client::PlayerInput push;
@@ -271,6 +403,7 @@ int main() {
   check_near(jumper.y, 64.0, 1e-4, "the jump lands back on the floor");
   check(jumper.on_ground, "the landing is grounded");
 
+  check_shapes();
   check_reconciliation();
   check_decoded_chunks();
 

@@ -5,10 +5,9 @@
 // This is deliberately a small, local movement model, not vanilla's player
 // physics: `docs/PHASE14.md` puts the server-authoritative player physics and
 // reconciliation in 14C. What this file owns is the input slice the roadmap
-// asks for -- walk/sprint on the ground, a jump under gravity, and a
-// block-granular AABB that stops the camera at walls and floors. A block is
-// either solid or not (`block_blocks_motion`); slabs, stairs and the rest of
-// the per-shape collision boxes wait for 14C.
+// asks for -- walk/sprint on the ground, a jump under gravity, and an AABB that
+// stops the camera at walls, floors and the shapes slabs and stairs actually
+// have (`block_shape`). Fences, walls and the rest are still a full cube.
 //
 // Everything here is pure: no SDL, no window and no file access, so the test
 // can step a player over a synthetic floor without a server.
@@ -17,6 +16,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string_view>
 #include <vector>
 
 #include "chunk_data.h"
@@ -48,9 +48,35 @@ struct PlayerState {
   bool on_ground = false;
 };
 
-// A world-cell solidity query. The window binds this to the decoded spawn
-// chunks; the unit test binds it to a flat floor.
-using SolidQuery = std::function<bool(int x, int y, int z)>;
+// A cell's collision boxes, relative to the cell's own corner in blocks (0..1).
+struct CollisionBox {
+  double lo[3] = {0.0, 0.0, 0.0};
+  double hi[3] = {1.0, 1.0, 1.0};
+};
+
+// A stair can be three boxes: the full half, the quarter on its facing side,
+// and the eighth an inner corner adds.
+constexpr int kMaxBlockBoxes = 3;
+
+// A cell's shape. `count` 0 means the cell does not stop the player at all.
+struct BlockShape {
+  int count = 0;
+  CollisionBox boxes[kMaxBlockBoxes];
+};
+
+// The collision boxes of a block state, from its name and canonical property
+// string (`BlockStateKey::properties`, e.g. "facing=east,half=bottom,...").
+// Empty for a block that does not block motion. A slab is the half its `type`
+// names; a stair is vanilla `BlockStairs.getCollisionBoxList`'s composition —
+// the full half, the quarter on the facing side (every shape but an outer
+// corner) plus the eighth an inner corner adds, at the half the stair hangs
+// from. Every other block is the unit cube: fences, walls and the rest are
+// still coarse (docs/PHASE14.md §2m).
+BlockShape block_shape(std::string_view name, std::string_view props);
+
+// A world-cell shape query. The window binds this to the decoded chunks; the
+// unit test binds it to a flat floor.
+using ShapeQuery = std::function<BlockShape(int x, int y, int z)>;
 
 // Vanilla's player box and the walk/sprint/jump constants. The speeds are the
 // game's metres per second; gravity and the jump impulse are the values that
@@ -65,14 +91,14 @@ constexpr double kPlayerJumpVelocity = 8.4;
 constexpr double kPlayerTerminalVelocity = 78.4;
 
 // True when the player's 0.6 x 1.8 x 0.6 box at (x, feet y, z) overlaps any
-// cell the query calls solid. A box resting exactly on a block's top face does
-// not collide with that block.
-bool player_box_collides(double x, double y, double z, const SolidQuery& solid);
+// box of any cell the query describes. A box resting exactly on a shape's top
+// face does not collide with it, and neither does one flush against its side.
+bool player_box_collides(double x, double y, double z, const ShapeQuery& shapes);
 
 // One input step. `dt` is in seconds; long frames are subdivided so a fast
 // fall cannot tunnel through a floor.
 void step_player(PlayerState* player, const PlayerInput& input, double dt,
-                 const SolidQuery& solid);
+                 const ShapeQuery& shapes);
 
 // The server's authoritative position for one tick (`player_position`, the
 // synchronise-position packet): where the server has the feet, the look it accepts
@@ -157,16 +183,21 @@ void record_tick(PositionHistory* history, int tick, const PlayerState& state,
 // correction. Yaw, pitch and the ground flag are never predicted; they always
 // come from the server.
 void apply_server_position(PlayerState* player, const ServerPosition& server,
-                           const SolidQuery& solid, PositionHistory* history,
+                           const ShapeQuery& shapes, PositionHistory* history,
                            ReconcileStats* stats);
 
-// Solidity of a world cell in the client's chunk store: the section's palette id
-// is resolved through the shared block-state table and asked for
-// `blocksMotion()`. A cell outside the held columns (or outside a section) is
-// air. This is the streaming world's query — the same store the mesher reads.
-bool block_solid_at(const ChunkStore& store, int x, int y, int z);
+// The shape of a world cell in the client's chunk store: the section's palette
+// id is resolved through the shared block-state table and asked for its boxes
+// (`block_shape`). A cell outside the held columns (or outside a section) has
+// none. This is the streaming world's query — the same store the mesher reads.
+BlockShape block_shape_at(const ChunkStore& store, int x, int y, int z);
 
 // The one-shot form, for a batch that is not in a store (the unit test).
+BlockShape block_shape_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z);
+
+// Whether a cell's shape has any box at all (`block_shape_at(...).count != 0`).
+// Picking and the streaming walk ask this; the step asks for the boxes.
+bool block_solid_at(const ChunkStore& store, int x, int y, int z);
 bool block_solid_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z);
 
 } // namespace mc::client

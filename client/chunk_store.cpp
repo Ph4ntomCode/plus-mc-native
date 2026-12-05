@@ -85,8 +85,10 @@ int ChunkStore::id_at(int wx, int wy, int wz) const {
   if (index < 0 || index >= static_cast<int>(chunk->sections.size()))
     return -1;
   const DecodedSection& section = chunk->sections[static_cast<std::size_t>(index)];
+  // A section sent as one palette entry has no cell buffer: every cell in it is
+  // that entry (air, usually).
   if (section.cells.empty())
-    return -1;
+    return section.palette.empty() ? -1 : section.palette[0];
   const std::uint16_t slot =
       section.cells[static_cast<std::size_t>((wy & 15) * 256 + (wz & 15) * 16 + (wx & 15))];
   if (slot >= section.palette.size())
@@ -103,8 +105,18 @@ bool ChunkStore::set_state(int wx, int wy, int wz, int32_t state_id) {
   if (index < 0 || index >= static_cast<int>(chunk.sections.size()))
     return false;
   DecodedSection& section = chunk.sections[static_cast<std::size_t>(index)];
-  if (section.cells.empty())
-    return false;
+  if (section.cells.empty()) {
+    // A section the server sent as one palette entry carries no cell buffer.
+    // The first block update into it is what needs one, so materialise it at
+    // the id the section already holds (air, usually) instead of dropping the
+    // update: a block placed in open air is as real as one in a cave, and the
+    // mesher and the collision query have to see it.
+    if (section.palette.empty())
+      section.palette.push_back(0);
+    if (section.palette.size() != 1)
+      return false;
+    section.cells.assign(kCellsPerSection, 0);
+  }
   const std::size_t cell =
       static_cast<std::size_t>((wy & 15) * 256 + (wz & 15) * 16 + (wx & 15));
   const std::uint16_t slot = section.cells[cell];

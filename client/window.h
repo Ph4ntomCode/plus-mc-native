@@ -67,6 +67,12 @@ struct WindowOptions {
   // own /tp command moves the player mid-play, then reporting the folded packet,
   // the replay and the snap it took. Needs `world` and a screenshot path.
   bool world_reconcile = false;
+  // Per-shape collision smoke run (`--world-shapes`): the frame loop itself on a
+  // fixed 1/60 s step, asking the server's own /setblock to put a slab and a
+  // straight stair in the air and its /tp to stand the player above the slab:
+  // the landing is the slab's own top and the walk into the stair's step stops
+  // at the step's face. Needs `world` and a screenshot path.
+  bool world_shapes = false;
   // Block-interaction smoke run: look straight down, break the block under the
   // player, wait for the server's block update, then place one back into the
   // hole from the block below it. `--world-interact` sets it (with `screenshot`).
@@ -176,6 +182,15 @@ struct WindowSummary {
   double reconcile_velocity_before = 0.0;
   double reconcile_velocity_after = 0.0;
   bool reconcile_final = false;
+  // Per-shape collision (14C-6) as the shape smoke saw it: the stair's cell, the
+  // feet's height standing on the slab's own top, and where the walk into the
+  // stair's step stopped. A full cube would put the feet half a block higher and
+  // stop the walk at the stair cell's near face instead of mid-cell.
+  int shape_cell[3] = {};
+  double shape_slab_y = 0.0;
+  double shape_step_y = 0.0;
+  double shape_step_z = 0.0;
+  bool shape_final = false;
   // Blocks the streaming smoke run actually walked (a wall can stop it early)
   // and how long it waited for the server to finish the last batch.
   double stream_walk_blocks = 0;

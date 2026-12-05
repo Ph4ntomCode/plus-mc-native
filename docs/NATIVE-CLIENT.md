@@ -385,6 +385,28 @@ stopped, snaps the carried 78.5 blocks/s to zero. plus-mc's teleport writer
 sends an empty relative set, so the relative arithmetic is only the unit test's;
 history entries are frames, not a fixed 20 Hz tick. Details: `docs/PHASE14.md`
 §2l.
+**Status (14C-6):** collision asks a cell for its boxes instead of one solid
+flag. `BlockShape`/`block_shape` build a slab's half and a stair's
+`BlockStairs.getCollisionBoxList` composition (the full half, the quarter on the
+facing side, and the eighth an inner corner adds, for all four facings and both
+halves) from the block state's name and properties, so no asset or server call
+is needed; `ShapeQuery` replaces the bool query in `step_player` and
+`apply_server_position`, and `block_solid_at` is “has any box”. Working the
+check exposed a store bug: a section the server sends as one palette entry had
+no cell buffer, so a block update into it — a block placed in open air — was
+dropped; the store now materialises the section and reads a uniform one as its
+single palette id. `ctest -R client-player` pins the boxes (every stair variant
+rasterised against masks taken from 26.3's `blockstates/oak_stairs.json` and the
+three stair models, inner and outer top corners included, plus the three slab
+types) and a walk that lands on
+a slab's top, stops at a stair's step face at 2.2 mid-cell where the same walk
+over a cube stops at 1.7; `block-shapes` (`block_shapes_test.py`,
+`--world-shapes`) does it against a real server: `/setblock` puts a slab and a
+default stair in the air, the loop falls onto the slab's top (0.5, not the
+cube's 1.0) and walks backwards into the step, stopping 0.8 into the stair's
+cell where a cube would stop it at 1.3. Fences, walls and the rest are still
+cubes, and there is still no auto-step, so a slab is something to fall onto, not
+to walk up. Details: `docs/PHASE14.md` §2m.
 
 A window's content or slot packet touches the window's own state id and slots,
 never the player menu's. Details: `docs/PHASE14.md` §2k.

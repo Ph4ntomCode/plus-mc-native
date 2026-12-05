@@ -1733,6 +1733,16 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/position_reconcile_test.py
               $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
     set_tests_properties(position-reconcile PROPERTIES LABELS "static")
+    # 14C-6: per-shape collision. The frame loop itself (--world-shapes) asks
+    # the server's own /setblock for a bottom slab and a straight stair, then
+    # falls onto the slab and walks into the stair's step: the feet stop half a
+    # block up on the slab's top and the walk stops at the step's face in the
+    # middle of the stair's cell, not at the cell boundary a cube would give.
+    add_test(NAME block-shapes
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_shapes_test.py
+              $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
+    set_tests_properties(block-shapes PROPERTIES LABELS "static")
     # 14C: block interaction. The client breaks the block under itself and places
     # a block back into the hole, both through the click path; the server's own
     # block updates are what make the store (and the frame) change.

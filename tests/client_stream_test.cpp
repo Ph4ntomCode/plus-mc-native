@@ -100,6 +100,20 @@ void check_store() {
   check(store.size() == 1 && store.find(0, 2) == nullptr && store.find(1, 0) != nullptr,
         "prune leaves the centre column held");
   check(store.prune(1, 0, 0).empty(), "a second prune of the same radius drops nothing");
+
+  // A section the server sends as one palette entry has no cell buffer, and a
+  // block update into it (a block placed in open air) is the first thing that
+  // needs one. The store materialises it instead of dropping the update.
+  mc::client::DecodedChunk sky = solid_column(4, 0);
+  sky.sections[0].palette = {0};
+  sky.sections[0].cells.clear();
+  sky.sections[0].block_count = 0;
+  store.insert(std::move(sky));
+  check(store.id_at(4 * 16 + 3, 5, 3) == 0, "a uniform section reads as its one palette id");
+  check(store.set_state(4 * 16 + 3, 5, 3, stone),
+        "a block update into a uniform section materialises its cells");
+  check(store.id_at(4 * 16 + 3, 5, 3) == stone, "the materialised cell holds the new state");
+  check(store.id_at(4 * 16 + 4, 5, 3) == 0, "the rest of the section stays at its old id");
   store.clear();
   check(store.empty() && store.keys().empty(), "clear empties the store and its order");
 }

@@ -33,18 +33,44 @@ int local16(int value) {
   return value - floor_div16(value) * 16;
 }
 
-// Move one axis and stop flush against the first blocking cell. Reverting to
-// the last safe position and bisecting gives the same contact point a vanilla
-// axis sweep does, without needing per-shape boxes. A zero velocity on contact
-// is what lets the other axis keep sliding along a wall.
-void move_axis(PlayerState* player, int axis, double delta, const SolidQuery& solid) {
+// One property of a canonical property string ("facing=east,half=top,...").
+std::string_view prop_value(std::string_view props, std::string_view key) {
+  for (std::size_t pos = 0; pos < props.size();) {
+    const std::size_t end = std::min(props.find(',', pos), props.size());
+    const std::string_view pair = props.substr(pos, end - pos);
+    if (pair.starts_with(key) && pair.size() > key.size() && pair[key.size()] == '=')
+      return pair.substr(key.size() + 1);
+    pos = end + 1;
+  }
+  return {};
+}
+
+// A horizontal direction as a quadrant: north, east, south, west are 0..3 and a
+// clockwise turn is one step. -1 for anything else.
+int quadrant_of(std::string_view name) {
+  if (name == "east")
+    return 1;
+  if (name == "south")
+    return 2;
+  if (name == "west")
+    return 3;
+  if (name == "north")
+    return 0;
+  return -1;
+}
+
+// Move one axis and stop flush against the first blocking box. Reverting to the
+// last safe position and bisecting gives the same contact point a vanilla axis
+// sweep does, box by box. A zero velocity on contact is what lets the other
+// axis keep sliding along a wall.
+void move_axis(PlayerState* player, int axis, double delta, const ShapeQuery& shapes) {
   if (delta == 0.0)
     return;
   double* position = axis == 0 ? &player->x : axis == 1 ? &player->y : &player->z;
   double* velocity = axis == 0 ? &player->vx : axis == 1 ? &player->vy : &player->vz;
   const double start = *position;
   *position = start + delta;
-  if (!player_box_collides(player->x, player->y, player->z, solid))
+  if (!player_box_collides(player->x, player->y, player->z, shapes))
     return;
 
   double low = 0.0;
@@ -52,7 +78,7 @@ void move_axis(PlayerState* player, int axis, double delta, const SolidQuery& so
   for (int i = 0; i < 12; ++i) {
     const double middle = (low + high) * 0.5;
     *position = start + delta * middle;
-    if (player_box_collides(player->x, player->y, player->z, solid))
+    if (player_box_collides(player->x, player->y, player->z, shapes))
       high = middle;
     else
       low = middle;
@@ -65,7 +91,7 @@ void move_axis(PlayerState* player, int axis, double delta, const SolidQuery& so
 
 } // namespace
 
-bool player_box_collides(double x, double y, double z, const SolidQuery& solid) {
+bool player_box_collides(double x, double y, double z, const ShapeQuery& shapes) {
   const int min_x = static_cast<int>(std::floor(x - kPlayerHalfWidth + kEpsilon));
   const int max_x = static_cast<int>(std::floor(x + kPlayerHalfWidth - kEpsilon));
   const int min_y = static_cast<int>(std::floor(y + kEpsilon));
@@ -75,8 +101,17 @@ bool player_box_collides(double x, double y, double z, const SolidQuery& solid) 
   for (int by = min_y; by <= max_y; ++by) {
     for (int bz = min_z; bz <= max_z; ++bz) {
       for (int bx = min_x; bx <= max_x; ++bx) {
-        if (solid(bx, by, bz))
-          return true;
+        const BlockShape shape = shapes(bx, by, bz);
+        for (int i = 0; i < shape.count; ++i) {
+          const CollisionBox& box = shape.boxes[i];
+          if (x + kPlayerHalfWidth > bx + box.lo[0] + kEpsilon &&
+              x - kPlayerHalfWidth < bx + box.hi[0] - kEpsilon &&
+              y + kPlayerHeight > by + box.lo[1] + kEpsilon &&
+              y < by + box.hi[1] - kEpsilon &&
+              z + kPlayerHalfWidth > bz + box.lo[2] + kEpsilon &&
+              z - kPlayerHalfWidth < bz + box.hi[2] - kEpsilon)
+            return true;
+        }
       }
     }
   }
@@ -84,7 +119,7 @@ bool player_box_collides(double x, double y, double z, const SolidQuery& solid) 
 }
 
 void step_player(PlayerState* player, const PlayerInput& input, double dt,
-                 const SolidQuery& solid) {
+                 const ShapeQuery& shapes) {
   if (player == nullptr || dt <= 0.0)
     return;
 
@@ -140,9 +175,9 @@ void step_player(PlayerState* player, const PlayerInput& input, double dt,
   const double distance = std::max({std::abs(dx), std::abs(dy), std::abs(dz)});
   const int steps = std::max(1, static_cast<int>(std::ceil(distance / kMaxSubstep)));
   for (int step = 0; step < steps; ++step) {
-    move_axis(player, 0, dx / steps, solid);
-    move_axis(player, 2, dz / steps, solid);
-    move_axis(player, 1, dy / steps, solid);
+    move_axis(player, 0, dx / steps, shapes);
+    move_axis(player, 2, dz / steps, shapes);
+    move_axis(player, 1, dy / steps, shapes);
   }
 }
 
@@ -190,7 +225,7 @@ ServerPosition fold_relative_position(const ServerPosition& packet, uint32_t rel
 }
 
 void apply_server_position(PlayerState* player, const ServerPosition& server,
-                           const SolidQuery& solid, PositionHistory* history,
+                           const ShapeQuery& shapes, PositionHistory* history,
                            ReconcileStats* stats) {
   if (player == nullptr)
     return;
@@ -246,7 +281,7 @@ void apply_server_position(PlayerState* player, const ServerPosition& server,
     const PositionHistory::Frame* frame = history->find(tick);
     if (frame == nullptr)
       break;
-    step_player(&replayed, frame->input, frame->dt, solid);
+    step_player(&replayed, frame->input, frame->dt, shapes);
   }
 
   const double error =
@@ -268,15 +303,90 @@ void apply_server_position(PlayerState* player, const ServerPosition& server,
   history->first = server.tick + 1;
 }
 
-bool block_solid_at(const ChunkStore& store, int x, int y, int z) {
-  const int id = store.id_at(x, y, z);
-  if (id < 0)
-    return false;
-  const auto state = mc::world::block_state_by_id(id);
-  return state && mc::world::block_blocks_motion(state->name);
+BlockShape block_shape(std::string_view name, std::string_view props) {
+  BlockShape shape;
+  if (!mc::world::block_blocks_motion(name))
+    return shape;
+  // `SlabBlock`: one half of the cell, or the whole cell when doubled.
+  if (name.ends_with("_slab")) {
+    const std::string_view type = prop_value(props, "type");
+    shape.count = 1;
+    if (type == "top")
+      shape.boxes[0].lo[1] = 0.5;
+    else if (type != "double")
+      shape.boxes[0].hi[1] = 0.5;
+    return shape;
+  }
+  // `BlockStairs.getCollisionBoxList`: the full half, a quarter on the facing
+  // side unless the stair is an outer corner, and the eighth an inner corner
+  // adds. The quarter and the eighth sit in the other half of the cell, which
+  // is what gives a top stair its hanging step.
+  if (name.ends_with("_stairs")) {
+    const int facing = quadrant_of(prop_value(props, "facing"));
+    if (facing < 0) {
+      shape.count = 1;
+      return shape;
+    }
+    const bool top = prop_value(props, "half") == "top";
+    const std::string_view kind = prop_value(props, "shape");
+    const bool inner = kind == "inner_left" || kind == "inner_right";
+    const bool outer = kind == "outer_left" || kind == "outer_right";
+    const double step_lo = top ? 0.0 : 0.5;
+    const double step_hi = top ? 0.5 : 1.0;
+    CollisionBox& base = shape.boxes[shape.count++];
+    base.lo[1] = top ? 0.5 : 0.0;
+    base.hi[1] = top ? 1.0 : 0.5;
+    if (!outer) {
+      // The quarter on the facing side, in the other half of the cell; an outer
+      // corner has only the eighth.
+      CollisionBox& quarter = shape.boxes[shape.count++];
+      quarter.lo[1] = step_lo;
+      quarter.hi[1] = step_hi;
+      const bool along_x = facing == 1 || facing == 3; // east or west
+      const int low = along_x ? 0 : 2;
+      quarter.lo[low] = (facing == 1 || facing == 2) ? 0.5 : 0.0;
+      quarter.hi[low] = quarter.lo[low] + 0.5;
+    }
+    if (inner || outer) {
+      // The eighth a corner adds, on the quadrant vanilla's switch names:
+      // OUTER_LEFT is the facing itself, OUTER_RIGHT one clockwise turn,
+      // INNER_RIGHT the opposite and INNER_LEFT one counter-clockwise. A
+      // quadrant is a half-cell: east and south are its +x half, south and
+      // west its +z half.
+      const int corner = kind == "outer_right"   ? (facing + 1) % 4
+                         : kind == "inner_right" ? (facing + 2) % 4
+                         : kind == "inner_left"  ? (facing + 3) % 4
+                                                 : facing;
+      CollisionBox& eighth = shape.boxes[shape.count++];
+      eighth.lo[1] = step_lo;
+      eighth.hi[1] = step_hi;
+      eighth.lo[0] = (corner == 1 || corner == 2) ? 0.5 : 0.0;
+      eighth.hi[0] = eighth.lo[0] + 0.5;
+      eighth.lo[2] = (corner == 2 || corner == 3) ? 0.5 : 0.0;
+      eighth.hi[2] = eighth.lo[2] + 0.5;
+    }
+    return shape;
+  }
+  shape.count = 1;
+  return shape;
 }
 
-bool block_solid_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z) {
+namespace {
+
+// A palette id through the registry to its boxes; a negative id is outside the
+// store and resolves to nothing.
+BlockShape shape_of_id(int id) {
+  const auto state = mc::world::block_state_by_id(id);
+  return state ? block_shape(state->name, state->properties) : BlockShape{};
+}
+
+} // namespace
+
+BlockShape block_shape_at(const ChunkStore& store, int x, int y, int z) {
+  return shape_of_id(store.id_at(x, y, z));
+}
+
+BlockShape block_shape_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z) {
   const int chunk_x = floor_div16(x);
   const int chunk_z = floor_div16(z);
   const DecodedChunk* chunk = nullptr;
@@ -287,7 +397,7 @@ bool block_solid_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z
     }
   }
   if (chunk == nullptr)
-    return false;
+    return {};
 
   const int section_y = floor_div16(y);
   const DecodedSection* section = nullptr;
@@ -298,19 +408,26 @@ bool block_solid_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z
     }
   }
   if (section == nullptr || section->cells.empty())
-    return false;
+    return {};
 
   const int local_x = local16(x);
   const int local_y = y - section_y * 16;
   const int local_z = local16(z);
   const std::size_t cell = static_cast<std::size_t>((local_y * 16 + local_z) * 16 + local_x);
   if (cell >= section->cells.size())
-    return false;
+    return {};
   const std::uint16_t slot = section->cells[cell];
   if (slot >= section->palette.size())
-    return false;
-  const auto state = mc::world::block_state_by_id(section->palette[slot]);
-  return state && mc::world::block_blocks_motion(state->name);
+    return {};
+  return shape_of_id(section->palette[slot]);
+}
+
+bool block_solid_at(const ChunkStore& store, int x, int y, int z) {
+  return block_shape_at(store, x, y, z).count != 0;
+}
+
+bool block_solid_at(const std::vector<DecodedChunk>& chunks, int x, int y, int z) {
+  return block_shape_at(chunks, x, y, z).count != 0;
 }
 
 } // namespace mc::client

@@ -664,9 +664,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   constexpr Uint64 kFrameNanoseconds = 16200000;
   constexpr float kLookDegreesPerPixel = 0.15f;
   // Collision reads the same store the mesher does, so a block the client holds
-  // is solid and drawn from one set of sections.
-  const SolidQuery solid_query = [&world_store](int x, int y, int z) {
-    return block_solid_at(world_store, x, y, z);
+  // is solid, shaped and drawn from one set of sections — and its boxes are the
+  // ones the server's block state names.
+  const ShapeQuery shape_query = [&world_store](int x, int y, int z) {
+    return block_shape_at(world_store, x, y, z);
   };
   // Every poll's result is counted, wherever the poll happens. A column that
   // arrives during the walk below is as much a delivered column as one that
@@ -721,8 +722,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           return step - 1;
         bool clear = false;
         for (int rise = 0; rise <= 1 && !clear; ++rise) // one jump clears a step
-          clear = !solid_query(bx, feet + rise, bz) &&
-                  !solid_query(bx, feet + rise + 1, bz);
+          clear = shape_query(bx, feet + rise, bz).count == 0 &&
+                  shape_query(bx, feet + rise + 1, bz).count == 0;
         if (!clear)
           return step - 1;
       }
@@ -749,7 +750,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     const auto walk_start = std::chrono::steady_clock::now();
     while (walked < options.world_walk_blocks && session.alive()) {
       const double before_x = player.x, before_z = player.z;
-      step_player(&player, walk, kStep, solid_query);
+      step_player(&player, walk, kStep, shape_query);
       const double moved = std::hypot(player.x - before_x, player.z - before_z);
       walked += moved;
       ++steps;
@@ -935,7 +936,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     {
       const PlayerInput idle;
       for (int step = 0; step < 1200 && !player.on_ground; ++step)
-        step_player(&player, idle, 1.0 / 60.0, solid_query);
+        step_player(&player, idle, 1.0 / 60.0, shape_query);
     }
     // Report where that fall ended. The server's player relay pairs on distance,
     // and a client that never moves is still at the spawn point the server handed
@@ -1328,6 +1329,39 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int reconcile_seen = 0;        // position packets it has reconciled
   int reconcile_quiet_from = -1; // tick the reports stopped for the snap
   int reconcile_settled = 0;     // frames drawn after the second correction
+  // The per-shape collision smoke (`--world-shapes`): the same frame loop on a
+  // fixed 1/60 s step, but the geometry comes off the server. The client asks
+  // its own /setblock for a bottom slab and a straight stair hanging in the air,
+  // then /tp's itself above the slab: the fall must land on the slab's own top
+  // (half a block, not the cube's whole one), and a walk forward must stop at
+  // the stair's step face in the middle of its cell, where a full cube would
+  // have stopped it at the cell's near face.
+  const bool shapes_scripted = options.world_shapes && window == nullptr;
+  int shape_tick = 0;
+  int shape_phase = 0;
+  int shape_slab[3] = {};  // the slab's cell
+  int shape_stair[3] = {}; // the stair's cell, one block +z
+  double shape_slab_top = 0.0;
+  if (have_world && shapes_scripted) {
+    // The middle of the spawn chunk, well above the surface: neither column is
+    // at a chunk edge and the terrain cannot be in the way of either cell.
+    const int x = (static_cast<int>(std::floor(spawn.x)) & ~15) + 7;
+    const int z = (static_cast<int>(std::floor(spawn.z)) & ~15) + 7;
+    const int y = static_cast<int>(std::floor(spawn.y)) + 12;
+    shape_slab[0] = x;
+    shape_slab[1] = y;
+    shape_slab[2] = z;
+    // North of the slab: the command can only set a block's default state, and
+    // a stair's default facing is north, so its step is on the far (north) half
+    // and a walk backwards from the slab meets the step's face in mid-cell.
+    shape_stair[0] = x;
+    shape_stair[1] = y;
+    shape_stair[2] = z - 1;
+    shape_slab_top = static_cast<double>(y) + 0.5;
+    out.shape_cell[0] = shape_stair[0];
+    out.shape_cell[1] = shape_stair[1];
+    out.shape_cell[2] = shape_stair[2];
+  }
   // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
   // frame lands late by the timer's own overshoot and quietly costs frames.
   Uint64 next_frame = SDL_GetTicksNS() + kFrameNanoseconds;
@@ -1391,7 +1425,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             out.reconcile_velocity_before = speed_of(player);
           }
         }
-        apply_server_position(&player, absolute, solid_query, &position_history,
+        apply_server_position(&player, absolute, shape_query, &position_history,
                               &reconcile_stats);
         if (scripted) {
           ++reconcile_seen;
@@ -1431,7 +1465,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         billboards.push_back(billboard);
       }
     }
-    if (have_world && (window != nullptr || scripted)) {
+    if (have_world && (window != nullptr || scripted || shapes_scripted)) {
       PlayerInput input;
       if (window != nullptr) {
         SDL_PumpEvents();
@@ -1444,10 +1478,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           input.jump = keys[SDL_SCANCODE_SPACE];
           input.sprint = keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT];
         }
-      } else {
+      } else if (scripted) {
         // The reconcile smoke holds the forward key throughout: a replay is
         // only interesting when the client has input the server has not seen.
         input.forward = true;
+      } else if (shapes_scripted) {
+        // The shape smoke walks backwards (into the stair north of the slab)
+        // only once it is standing on the slab.
+        input.back = shape_phase == 3;
       }
       // A scripted run steps at a fixed 1/60 s — ticks, not the wall clock, so
       // the snapshot a packet reconciles against is always inside the history
@@ -1456,7 +1494,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       // Record the state this frame starts from before stepping, the way a
       // replay needs it: `position_history` is what a server packet rewinds to.
       record_tick(&position_history, client_tick, player, input, step_dt);
-      step_player(&player, input, step_dt, solid_query);
+      step_player(&player, input, step_dt, shape_query);
       ++client_tick;
       world_camera.x = player.x;
       world_camera.y = player.y + kPlayerEyeHeight;
@@ -1474,6 +1512,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           // way the snap path can be reached on the wire.
           const bool quiet = reconcile_quiet_from >= 0 && reconcile_seen < 2;
           report = !quiet && reconcile_tick % 3 == 0;
+        } else if (shapes_scripted) {
+          report = shape_tick % 3 == 0;
         }
         if (report) {
           session.send_position(player.x, player.y, player.z, player.on_ground);
@@ -1515,6 +1555,63 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           out.reconcile_final = true;
           quit = true;
         }
+      }
+      if (shapes_scripted) {
+        char command[192];
+        switch (shape_phase) {
+          case 0:
+            // The two shapes first: the landing and the walk both need them.
+            // A plain name is the block's default state (a bottom slab, a stair
+            // facing north with `shape=straight`), which is exactly the geometry
+            // this smoke asks about.
+            if (shape_tick < 5)
+              break;
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_slab",
+                          shape_slab[0], shape_slab[1], shape_slab[2]);
+            session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_stairs",
+                          shape_stair[0], shape_stair[1], shape_stair[2]);
+            session.send_chat(command);
+            shape_phase = 1;
+            shape_tick = 0;
+            break;
+          case 1:
+            // Both block updates are in the store; stand above the slab.
+            if (block_shape_at(world_store, shape_slab[0], shape_slab[1], shape_slab[2]).count >
+                    0 &&
+                block_shape_at(world_store, shape_stair[0], shape_stair[1], shape_stair[2])
+                        .count > 0) {
+              std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f",
+                            shape_slab[0] + 0.5, shape_slab_top + 2.0, shape_slab[2] + 0.5);
+              session.send_chat(command);
+              shape_phase = 2;
+              shape_tick = 0;
+            }
+            break;
+          case 2:
+            // The slab's own top is the landing: half a block above its base.
+            if (player.on_ground && std::fabs(player.y - shape_slab_top) < 0.01) {
+              out.shape_slab_y = player.y;
+              shape_phase = 3;
+              shape_tick = 0;
+            }
+            break;
+          case 3:
+            // Ninety ticks is far more than the 0.7 blocks to the step; the
+            // client stops on the face and stays there.
+            if (shape_tick >= 90) {
+              out.shape_step_z = player.z;
+              out.shape_step_y = player.y;
+              out.shape_final = true;
+              quit = true;
+            }
+            break;
+        }
+        if (!out.shape_final && shape_tick > 900) {
+          out.world_error = "the shape smoke never settled on its blocks";
+          quit = true;
+        }
+        ++shape_tick;
       }
     }
     if (have_world) {
