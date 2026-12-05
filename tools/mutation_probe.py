@@ -5,7 +5,8 @@ which gate step catches it.
 
 `tests/tier_b_gate_test.py` asserts *values* now — the 1.424 of
 CombatRules.getDamageAfterAbsorb, `story/mine_stone`'s `get_stone` obtained,
-`mined/dirt` = 1, amplifier 1 for 400 ticks, Sharpness III on the held sword —
+`mined/dirt` = 1, amplifier 1 for 400 ticks, Sharpness III on the held sword,
+the instant pair's 6 points of damage and 4 of healing —
 rather than the arrival of some packet. A value assertion is only worth its line
 if it goes red when the value is wrong, and that is not something the gate itself
 can show: it passes on a correct engine and says nothing about a broken one. This
@@ -36,14 +37,18 @@ reported as OFF-TARGET, not as a pass — that distinction is what keeps the swe
 from proving something weaker than it claims.
 
 Deleting a feature is the easy half, because any assertion catches absence. The
-near misses keep the feature and move its number a few percent — the armour that
-absorbs a little too little, the enchantment one level short, the effect five
-percent short, a mined count of two — and that is what tells a pin on 1.424
-apart from a pin on "some damage was taken". The gate's tolerances are the
+near misses keep the feature and move its number a few percent — the armour that absorbs a
+little too little, the enchantment one level short, the effect five percent
+short, a mined count of two, the instant damage one point short of its six —
+and that is what tells a pin on 1.424 apart from
+a pin on "some damage was taken". The gate's tolerances are the
 sweep's blind spot: `abs(cost - 1.424) < 0.01` cannot see a cost of 1.430, so
 `armor_near` lands at 1.495 (5% high) on purpose. It is the smallest error that
 pin can see, not the smallest error there is; a near miss closer than its step's
-tolerance would be a probe that proves nothing.
+tolerance would be a probe that proves nothing. Where the pin compares an
+integer, the smallest error is the one point `instant_amount` moves, and 16.7%
+of six is then the pin's real resolution rather than a number picked to look
+tight.
 
 `noop` is the control in the other direction: an edit that is compiled but
 changes nothing (the same toughness arithmetic, written differently) has to
@@ -165,6 +170,27 @@ PROBES = [
              "  (void)amplifier; // MUTATION amplifier: the packet never carries it\n"
              "  w.varint(0u);"),
     ),
+    # Step 3b's harm direction: an instantaneous effect reached through its
+    # *tick* is how `/effect give` applies one, and `def.harm` is what makes
+    # instant damage damage. The step's first assertion takes any loss of health
+    # as a landing, so this keeps the effect, its number and its packet and
+    # still leaves the player un-hurt. Reverting the whole `if` also covers the
+    # healing half: with `kHeal` on both sides, `instant_damage` tops the bar up.
+    Probe(
+        name="instant",
+        path="src/world/effect.cpp",
+        pins="status effects: instant damage takes health off the bar (the harm direction of the pair)",
+        section="an instantaneous effect moves the bar",
+        hint="must take health off the bar",
+        old=("  if (def.harm) {\n"
+             "    event.kind = EffectEventKind::kDamage;\n"
+             "    event.damage_type = harm_damage_type;\n"
+             "  } else {\n"
+             "    event.kind = EffectEventKind::kHeal;\n"
+             "  }"),
+        new=("  event.kind = EffectEventKind::kHeal; // MUTATION instant: instant damage heals\n"
+             "  (void)harm_damage_type;"),
+    ),
     # The enchantment step's own value: `/enchant sharpness 3` on a fresh sword
     # takes ItemStack::set_enchantment's insert branch, so a level that is not the
     # one asked for is exactly the "one enchantment at level 3" assertion failing.
@@ -225,6 +251,21 @@ PROBES = [
         hint="must carry one enchantment at level 3",
         old="  entry.level = level;\n",
         new="  entry.level = level - 1; // MUTATION enchant_level: one short of the ask\n",
+    ),
+    # 6 is `6 << amplifier` at amplifier 0, so a point is as close as this pin
+    # can be moved: the assertion is `abs(lost - 6.0) < 0.01` on an integer, and
+    # 5 is the neighbouring value the engine can produce at all. Same shape as
+    # `enchant_level` and `stat_count` — the feature, its packet and its
+    # direction all intact, one unit off.
+    Probe(
+        name="instant_amount",
+        path="src/world/effect.cpp",
+        pins="status effects near miss: instant damage at 5 points must fail; one point is this pin's resolution",
+        section="an instantaneous effect moves the bar",
+        hint="Instant Damage I is 6 points",
+        old="  const double magnitude = static_cast<double>((harm ? 6 : 4) << shift);",
+        new=("  const double magnitude = static_cast<double>((harm ? 5 : 4) << shift); "
+             "// MUTATION instant_amount: one point short of 6"),
     ),
     # The control on the other side. Every other verdict trusts that the rebuild
     # after a restore really recompiled the pristine file; a stale object would
