@@ -1339,7 +1339,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   // a face a stop-at-the-face client would not, on the step's own top, not part
   // of the way up it — and the walk then continues onto the stone and stops at
   // the fence's post, a 0.25-wide column the walk meets inside the cell rather
-  // than at its face.
+  // than at its face. The fence is then taken away and the walk continues over
+  // two more stones into a pane's post and then into a closed gate's 4-px plane
+  // — the last two thin blocks, where a cube would stop the walk at the cell's
+  // face instead.
   const bool shapes_scripted = options.world_shapes && window == nullptr;
   int shape_tick = 0;
   int shape_phase = 0;
@@ -1347,6 +1350,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int shape_stair[3] = {};  // the stair's cell, one block north of the slab
   int shape_stone[3] = {};  // the full block north of the stair
   int shape_fence[3] = {};  // the fence standing on the stone
+  int shape_pane[3] = {};   // the pane two cells north of the fence
+  int shape_gate[3] = {};   // the closed gate north of the pane
   double shape_slab_top = 0.0;
   if (have_world && shapes_scripted) {
     // The middle of the spawn chunk, well above the surface: neither column is
@@ -1374,6 +1379,15 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     shape_fence[0] = x;
     shape_fence[1] = y + 1;
     shape_fence[2] = z - 2;
+    // Two stones further north carry the pane, and one more carries the gate;
+    // the walk crosses them at the step's own height, so the pane and gate
+    // stop it inside their cells rather than making it fall.
+    shape_pane[0] = x;
+    shape_pane[1] = y + 1;
+    shape_pane[2] = z - 4;
+    shape_gate[0] = x;
+    shape_gate[1] = y + 1;
+    shape_gate[2] = z - 5;
     shape_slab_top = static_cast<double>(y) + 0.5;
     out.shape_cell[0] = shape_stair[0];
     out.shape_cell[1] = shape_stair[1];
@@ -1381,6 +1395,12 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     out.shape_fence_cell[0] = shape_fence[0];
     out.shape_fence_cell[1] = shape_fence[1];
     out.shape_fence_cell[2] = shape_fence[2];
+    out.shape_pane_cell[0] = shape_pane[0];
+    out.shape_pane_cell[1] = shape_pane[1];
+    out.shape_pane_cell[2] = shape_pane[2];
+    out.shape_gate_cell[0] = shape_gate[0];
+    out.shape_gate_cell[1] = shape_gate[1];
+    out.shape_gate_cell[2] = shape_gate[2];
   }
   // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
   // frame lands late by the timer's own overshoot and quietly costs frames.
@@ -1504,8 +1524,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         input.forward = true;
       } else if (shapes_scripted) {
         // The shape smoke walks backwards (into the stair north of the slab,
-        // then on into the fence) from the moment it stands on the slab.
-        input.back = shape_phase == 3 || shape_phase == 4;
+        // then on into the fence, the pane and the gate) while a walk is due;
+        // the waits for the server's blocks stand still, so a block that has
+        // not arrived yet cannot let the walk off the end of the stones.
+        input.back = shape_phase == 3 || shape_phase == 4 || shape_phase == 6 ||
+                     shape_phase == 8;
       }
       // A scripted run steps at a fixed 1/60 s — ticks, not the wall clock, so
       // the snapshot a packet reconciles against is always inside the history
@@ -1659,10 +1682,107 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             if (player.on_ground && player.vz == 0.0 && shape_tick > 1) {
               out.shape_fence_z = player.z;
               out.shape_fence_y = player.y;
-              out.shape_final = true;
-              quit = true;
+              shape_phase = 5;
+              shape_tick = 0;
             } else if (shape_tick > 90) {
               out.world_error = "the walk did not stop at the fence's post";
+              quit = true;
+            }
+            break;
+          case 5:
+            // Take the fence away and lay two more stones north, with a pane on
+            // the far one: the walk that stopped at the fence continues over
+            // them and meets the pane's post.
+            if (shape_tick == 1) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
+                            shape_fence[0], shape_fence[1], shape_fence[2]);
+              session.send_chat(command);
+              for (int step = 1; step <= 2; ++step) {
+                std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
+                              shape_slab[0], shape_slab[1], shape_slab[2] - 2 - step);
+                session.send_chat(command);
+              }
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d glass_pane",
+                            shape_pane[0], shape_pane[1], shape_pane[2]);
+              session.send_chat(command);
+              break;
+            }
+            // All of it is in the store: the fence gone, the two stones and the
+            // pane present.
+            if (block_shape_at(world_store, shape_fence[0], shape_fence[1],
+                               shape_fence[2]).count == 0 &&
+                block_shape_at(world_store, shape_slab[0], shape_slab[1],
+                               shape_slab[2] - 3).count > 0 &&
+                block_shape_at(world_store, shape_slab[0], shape_slab[1],
+                               shape_slab[2] - 4).count > 0 &&
+                block_shape_at(world_store, shape_pane[0], shape_pane[1],
+                               shape_pane[2]).count > 0) {
+              shape_phase = 6;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the pane and the stones after the fence never arrived";
+              quit = true;
+            }
+            break;
+          case 6:
+            // The pane's post is 7..9 px into its cell, so the 0.6-wide box
+            // stops with its centre 0.8625 into the cell — where a cube would
+            // have stopped it at the cell's face. The pane is a whole block
+            // tall, so there is no 0.6 step onto it.
+            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+                player.z < static_cast<double>(shape_pane[2]) + 1.0) {
+              out.shape_pane_z = player.z;
+              out.shape_pane_y = player.y;
+              shape_phase = 7;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the walk did not stop at the pane's post";
+              quit = true;
+            }
+            break;
+          case 7:
+            // Swap the pane for a closed gate (the command sets the default
+            // facing, north, so its plane is thin in z). Standing still while
+            // the update lands keeps the walk clear of the new box.
+            if (shape_tick == 1) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
+                            shape_pane[0], shape_pane[1], shape_pane[2]);
+              session.send_chat(command);
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
+                            shape_gate[0], shape_gate[1] - 1, shape_gate[2]);
+              session.send_chat(command);
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence_gate",
+                            shape_gate[0], shape_gate[1], shape_gate[2]);
+              session.send_chat(command);
+              break;
+            }
+            if (block_shape_at(world_store, shape_pane[0], shape_pane[1],
+                               shape_pane[2]).count == 0 &&
+                block_shape_at(world_store, shape_gate[0], shape_gate[1] - 1,
+                               shape_gate[2]).count > 0 &&
+                block_shape_at(world_store, shape_gate[0], shape_gate[1],
+                               shape_gate[2]).count > 0) {
+              shape_phase = 8;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the closed gate never replaced the pane";
+              quit = true;
+            }
+            break;
+          case 8:
+            // A closed gate is a 4-px plane across the middle of the cell and
+            // 1.5 tall, so a walk from the south stops with its centre 0.925
+            // into the cell — the same contact a fence post makes, where a cube
+            // would have stopped it at 1.3 — and is not lifted over it. (An
+            // open gate has no collision at all; the unit test checks that half.)
+            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+                player.z < static_cast<double>(shape_gate[2]) + 1.0) {
+              out.shape_gate_z = player.z;
+              out.shape_gate_y = player.y;
+              out.shape_final = true;
+              quit = true;
+            } else if (shape_tick > 120) {
+              out.world_error = "the walk did not stop at the closed gate";
               quit = true;
             }
             break;

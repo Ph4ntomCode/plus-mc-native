@@ -182,13 +182,15 @@ struct WindowSummary {
   double reconcile_velocity_before = 0.0;
   double reconcile_velocity_after = 0.0;
   bool reconcile_final = false;
-  // Per-shape collision, auto-step, fences and walls (14C-6..14C-8) as the
-  // shape smoke saw it: the stair's cell, the feet's height standing on the
-  // slab's own top, the feet's height and z where the walk stepped onto the
-  // stair's step, and the fence's cell with the feet's height and z where its
-  // post stopped the walk. Without the step the feet would stay half a block
-  // lower and the walk would stop at the step's face; without the fence's own
-  // boxes the walk would have stopped at the cell's face instead of the post's.
+  // Per-shape collision, auto-step, fences, walls, panes and gates
+  // (14C-6..14C-9) as the shape smoke saw it: the stair's cell, the feet's
+  // height standing on the slab's own top, the feet's height and z where the
+  // walk stepped onto the stair's step, the fence's cell with the feet's height
+  // and z where its post stopped the walk, and then the pane's and the closed
+  // gate's cells with the feet's height and z their boxes stopped the walk at.
+  // Without the step the feet would stay half a block lower and the walk would
+  // stop at the step's face; without the fence's, pane's or gate's own boxes
+  // the walk would have stopped at the cell's face instead of the thin box's.
   int shape_cell[3] = {};
   double shape_slab_y = 0.0;
   double shape_step_y = 0.0;
@@ -196,6 +198,12 @@ struct WindowSummary {
   int shape_fence_cell[3] = {};
   double shape_fence_y = 0.0;
   double shape_fence_z = 0.0;
+  int shape_pane_cell[3] = {};
+  double shape_pane_y = 0.0;
+  double shape_pane_z = 0.0;
+  int shape_gate_cell[3] = {};
+  double shape_gate_y = 0.0;
+  double shape_gate_z = 0.0;
   bool shape_final = false;
   // Blocks the streaming smoke run actually walked (a wall can stop it early)
   // and how long it waited for the server to finish the last batch.

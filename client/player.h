@@ -6,9 +6,9 @@
 // physics: `docs/PHASE14.md` puts the server-authoritative player physics and
 // reconciliation in 14C. What this file owns is the input slice the roadmap
 // asks for -- walk/sprint on the ground, a jump under gravity, and an AABB that
-// stops the camera at walls, floors and the shapes slabs, stairs, fences and
-// walls actually have (`block_shape`). Fence gates, chests, doors and the rest
-// are still a full cube.
+// stops the camera at walls, floors and the shapes slabs, stairs, fences,
+// walls, panes and fence gates actually have (`block_shape`). Chests, doors and
+// the rest are still a full cube.
 //
 // Everything here is pure: no SDL, no window and no file access, so the test
 // can step a player over a synthetic floor without a server.
@@ -56,8 +56,8 @@ struct CollisionBox {
 };
 
 // A stair can be three boxes: the full half, the quarter on its facing side,
-// and the eighth an inner corner adds. A wall or a fence can be five: its post
-// and one arm per connected side.
+// and the eighth an inner corner adds. A wall, a fence or a pane can be five:
+// its post and one arm per connected side. A gate is one.
 constexpr int kMaxBlockBoxes = 5;
 
 // A cell's shape. `count` 0 means the cell does not stop the player at all.
@@ -75,8 +75,11 @@ struct BlockShape {
 // from. A fence is its post plus an arm per connected side, and a wall is its
 // post (when `up`) plus an arm per non-`none` side; both use vanilla's
 // *collision* height of 1.5 — the invisible half block above the model that
-// keeps them from being hopped. Every other block is the unit cube: gates,
-// chests, doors and the rest are still coarse (docs/PHASE14.md §2m–§2o).
+// keeps them from being hopped. A pane (glass, stained glass, iron or copper
+// bars) is its 7..9 px cross, one block tall. A closed fence gate is a 4-px
+// plane across the cell, 1.5 tall; open it has no boxes. Every other block is
+// the unit cube: chests, doors and the rest are still coarse (docs/PHASE14.md
+// §2m–§2p).
 BlockShape block_shape(std::string_view name, std::string_view props);
 
 // A world-cell shape query. The window binds this to the decoded chunks; the

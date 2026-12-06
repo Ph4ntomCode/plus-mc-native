@@ -432,6 +432,20 @@ neither climbed; `block-shapes` now continues off the stair's step onto a stone
 block and into a fence, stopping 0.925 into the fence's cell with the feet at
 the step's height where a cube would have stopped at 1.3. Details:
 `docs/PHASE14.md` §2o.
+**Status (14C-9):** panes and fence gates have their own boxes. A pane —
+glass, stained glass, iron bars or copper bars — is `CrossCollisionBlock`'s
+7..9 px post and one 7..9 px arm per connected side, one block tall (the model
+*is* the collision, so there is no invisible half and the 0.6 step does not
+climb it). A closed gate is a 4-px plane across the whole cell and 1.5 tall,
+thin in the axis it faces; an open gate has no collision at all (`in_wall` and
+`powered` change only the model). `check_shapes` samples both on the 1/16 grid
+against vanilla's boxes and pins the walks: a pane's post stops the box at
+1.1375, a closed gate at 1.075, neither climbed, while an open gate lets the
+walk through.
+`block-shapes` now continues past the fence: the loop removes it, lays two more
+stones and a pane, records the stop 0.8625 into the pane's cell, swaps it for a
+closed gate and records the stop 0.925 into the gate's cell with the feet still
+at the step's height. Details: `docs/PHASE14.md` §2p.
 
 A window's content or slot packet touches the window's own state id and slots,
 never the player menu's. Details: `docs/PHASE14.md` §2k.

@@ -347,13 +347,13 @@ struct Side {
 constexpr Side kSides[] = {{"north", 2, false}, {"east", 0, true},
                            {"south", 2, true}, {"west", 0, false}};
 
-// One 1.5-tall arm on `side`, `across_lo`..`across_hi` wide in the other
+// One `height`-tall arm on `side`, `across_lo`..`across_hi` wide in the other
 // horizontal axis and stopping `inset` in from the cell's edge on its own.
 void add_arm(BlockShape& shape, const Side& side, double across_lo, double across_hi,
-             double inset) {
+             double inset, double height) {
   CollisionBox& arm = shape.boxes[shape.count++];
   arm.lo[1] = 0.0;
-  arm.hi[1] = 1.5;
+  arm.hi[1] = height;
   const int across = side.axis == 0 ? 2 : 0;
   arm.lo[across] = across_lo;
   arm.hi[across] = across_hi;
@@ -442,7 +442,7 @@ BlockShape block_shape(std::string_view name, std::string_view props) {
     post.hi[1] = 1.5;
     for (const Side& side : kSides)
       if (prop_value(props, side.key) == "true")
-        add_arm(shape, side, kLo, kHi, kLo);
+        add_arm(shape, side, kLo, kHi, kLo, 1.5);
     return shape;
   }
   // `WallBlock`: the post is 4..12 px and only exists while `up`; every side
@@ -467,8 +467,44 @@ BlockShape block_shape(std::string_view name, std::string_view props) {
       const std::string_view value = prop_value(props, side.key);
       if (value.empty() || value == "none")
         continue;
-      add_arm(shape, side, kArmLo, kArmHi, inset);
+      add_arm(shape, side, kArmLo, kArmHi, inset, 1.5);
     }
+    return shape;
+  }
+  // Panes and bars (`CrossCollisionBlock`): a 7..9 px post in both axes and a
+  // 7..9 px arm per connected side, one block tall. Unlike a fence, the
+  // collision here is the model's own cross: there is no invisible half above
+  // it, so a pane is a full block for the step and cannot be climbed.
+  if (name.ends_with("_pane") || name.ends_with("_bars")) {
+    constexpr double kLo = 7.0 / 16.0;
+    constexpr double kHi = 9.0 / 16.0;
+    CollisionBox& post = shape.boxes[shape.count++];
+    post.lo[0] = post.lo[2] = kLo;
+    post.hi[0] = post.hi[2] = kHi;
+    for (const Side& side : kSides)
+      if (prop_value(props, side.key) == "true")
+        add_arm(shape, side, kLo, kHi, 0.5, 1.0);
+    return shape;
+  }
+  // `FenceGateBlock`: closed it is a 4-px-thick plane across the whole cell and
+  // 1.5 tall — the same invisible half above the model that a fence has. The
+  // plane runs along the facing's axis: a north or south gate is thin in z, an
+  // east or west one thin in x. Open it has no collision at all (`getCollisionShape`
+  // returns empty), which is what lets a walk through. `in_wall` and `powered`
+  // only change the model.
+  if (name.ends_with("_fence_gate")) {
+    if (prop_value(props, "open") == "true")
+      return shape;
+    const int facing = quadrant_of(prop_value(props, "facing"));
+    if (facing < 0) {
+      shape.count = 1;
+      return shape;
+    }
+    CollisionBox& gate = shape.boxes[shape.count++];
+    gate.hi[1] = 1.5;
+    const int thin = facing == 1 || facing == 3 ? 0 : 2; // east/west thin in x
+    gate.lo[thin] = 6.0 / 16.0;
+    gate.hi[thin] = 10.0 / 16.0;
     return shape;
   }
   shape.count = 1;

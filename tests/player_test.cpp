@@ -362,8 +362,75 @@ void check_shapes() {
   check_near(at_wall.z, 0.95, 1e-3, "a walk stops at a wall post's own face");
   check_near(at_wall.y, 64.0, 1e-4, "a wall is too tall to step");
 
-  std::printf("  shapes: slabs are their half, stairs base+step+corner, fences and walls"
-              " their posts and arms, and a grounded auto-step climbs a half but not a cube\n");
+  // Panes (14C-9): the same idea from `CrossCollisionBlock`, but the model *is*
+  // the collision — a 7..9 px post and arm, one block tall, with no invisible
+  // half. A bar is the same cross with a different texture.
+  const Rect pane_post{{7 / 16.0, 0.0, 7 / 16.0}, {9 / 16.0, 1.0, 9 / 16.0}};
+  const Rect pane_north{{7 / 16.0, 0.0, 0.0}, {9 / 16.0, 1.0, 7 / 16.0}};
+  const Rect pane_south{{7 / 16.0, 0.0, 9 / 16.0}, {9 / 16.0, 1.0, 1.0}};
+  const Rect pane_east{{9 / 16.0, 0.0, 7 / 16.0}, {1.0, 1.0, 9 / 16.0}};
+  const Rect pane_west{{0.0, 0.0, 7 / 16.0}, {7 / 16.0, 1.0, 9 / 16.0}};
+  matches_collision("minecraft:glass_pane",
+                    "east=false,north=false,south=false,waterlogged=false,west=false",
+                    {pane_post}, "a pane with no connections is its post");
+  matches_collision("minecraft:glass_pane",
+                    "east=false,north=true,south=false,waterlogged=false,west=false",
+                    {pane_post, pane_north}, "a pane's north arm");
+  matches_collision("minecraft:glass_pane",
+                    "east=false,north=true,south=true,waterlogged=false,west=false",
+                    {pane_post, pane_north, pane_south}, "a pane's opposite arms");
+  matches_collision("minecraft:glass_pane",
+                    "east=true,north=true,south=true,waterlogged=false,west=true",
+                    {pane_post, pane_north, pane_south, pane_east, pane_west},
+                    "a pane's four arms");
+  matches_collision("minecraft:iron_bars",
+                    "east=false,north=false,south=false,waterlogged=false,west=false",
+                    {pane_post}, "iron bars are the same cross as a pane");
+
+  // Fence gates (14C-9): closed, a 4-px plane across the whole cell and 1.5
+  // tall; open, nothing at all. The plane is thin in the axis the gate faces.
+  const Rect gate_north{{0.0, 0.0, 6 / 16.0}, {1.0, 1.5, 10 / 16.0}};
+  const Rect gate_east{{6 / 16.0, 0.0, 0.0}, {10 / 16.0, 1.5, 1.0}};
+  matches_collision("minecraft:oak_fence_gate",
+                    "facing=north,in_wall=false,open=false,powered=false", {gate_north},
+                    "a closed north gate is a 4-px plane running east-west");
+  matches_collision("minecraft:oak_fence_gate",
+                    "facing=east,in_wall=false,open=false,powered=false", {gate_east},
+                    "a closed east gate is a 4-px plane running north-south");
+  matches_collision("minecraft:oak_fence_gate",
+                    "facing=north,in_wall=true,open=false,powered=true", {gate_north},
+                    "`in_wall` changes the model, not the collision");
+  matches_collision("minecraft:oak_fence_gate",
+                    "facing=north,in_wall=false,open=true,powered=false", {},
+                    "an open north gate has no collision");
+  matches_collision("minecraft:oak_fence_gate",
+                    "facing=east,in_wall=true,open=true,powered=true", {},
+                    "an open gate has no collision, in wall or not");
+
+  // A pane post is a whole block tall, so the walk stops inside its cell and is
+  // not stepped over; a closed gate stops at its 4-px plane, and an open one
+  // lets the walk straight through.
+  mc::client::PlayerState at_pane = standing();
+  crossed(&at_pane, 12,
+          path(shape_of("minecraft:glass_pane",
+                        "east=false,north=false,south=false,waterlogged=false,west=false")));
+  check_near(at_pane.z, 1.1375, 1e-3, "a walk stops at a pane post's own face");
+  check_near(at_pane.y, 64.0, 1e-4, "a pane is a whole block tall");
+  mc::client::PlayerState at_gate = standing();
+  crossed(&at_gate, 12,
+          path(shape_of("minecraft:oak_fence_gate",
+                        "facing=north,in_wall=false,open=false,powered=false")));
+  check_near(at_gate.z, 1.075, 1e-3, "a closed gate stops the walk at its plane");
+  check_near(at_gate.y, 64.0, 1e-4, "a closed gate is too tall to step");
+  mc::client::PlayerState through_gate = standing();
+  crossed(&through_gate, 40,
+          path(shape_of("minecraft:oak_fence_gate",
+                        "facing=north,in_wall=false,open=true,powered=false")));
+  check(through_gate.z > 2.5, "an open gate has no collision to stop the walk");
+
+  std::printf("  shapes: slabs are their half, stairs base+step+corner, fences, walls,"
+              " panes and gates their own boxes, and a grounded auto-step climbs a half"
+              " but not a cube\n");
 }
 
 void check_reconciliation() {

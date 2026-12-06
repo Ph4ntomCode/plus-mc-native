@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-shape collision on the real client path (14C-6..14C-8).
+"""Per-shape collision on the real client path (14C-6..14C-9).
 
 A client that treats every `blocksMotion()` block as a full cube is wrong for
 the shapes vanilla gives its own code: a slab is half a cell, a stair's step is
@@ -22,12 +22,21 @@ loop fall and walk.
   * the walk then crosses onto the stone (level with the step's top) and stops
     at the fence's post: the feet stay a whole block above the base, but the
     stop is 0.925 into the fence's cell rather than the cell's face at 1.3,
-    because the post is the 6..10 px column in the middle, not a cube.
+    because the post is the 6..10 px column in the middle, not a cube;
+  * with the fence taken away and two more stones laid north, the walk goes on
+    into a pane's post, stopping 0.8625 into the pane's cell — 0.1375 short of
+    its near face, the post's 7-px face less the 0.3 half-width; a pane is a
+    whole block tall, so no step;
+  * the pane is swapped for a closed gate, and the walk stops at its 4-px
+    plane, 0.925 into the gate's cell instead of 1.3 — the plane is centred, so
+    it stops where a fence's post would: a closed gate is a thin plane across
+    the cell (and 1.5 tall, so it is not stepped either).
 
 The boxes themselves — every stair variant, a fence's post and arms, a wall's
-post, arms and `up=false` shape — are pinned by `plusmc-client-player-test`
-(`check_shapes`) against the game's own collision data; this run pins the ones
-the server actually sent, through the client's own store and step.
+post, arms and `up=false` shape, a pane's cross and a gate's plane and empty
+open state — are pinned by `plusmc-client-player-test` (`check_shapes`) against
+the game's own collision data; this run pins the ones the server actually sent,
+through the client's own store and step.
 
 Run: block_shapes_test.py <plusmc-client> <plusmc>
 """
@@ -105,6 +114,12 @@ def main() -> int:
             fence_cell = report["shape_fence_cell"]
             fence_y = report["shape_fence_y"] - base
             fence_z = report["shape_fence_z"] - fence_cell[2]
+            pane_cell = report["shape_pane_cell"]
+            pane_y = report["shape_pane_y"] - base
+            pane_z = report["shape_pane_z"] - pane_cell[2]
+            gate_cell = report["shape_gate_cell"]
+            gate_y = report["shape_gate_y"] - base
+            gate_z = report["shape_gate_z"] - gate_cell[2]
 
             # The slab's own top: half a block up, not the cube's whole one.
             assert 0.45 < slab_y < 0.55, (slab_y, report)
@@ -125,9 +140,20 @@ def main() -> int:
             # is not something the 0.6 step lifts the walk over.
             assert 0.9 < fence_z < 0.96, (fence_z, report)
             assert 0.95 < fence_y < 1.05, (fence_y, report)
+            # The pane's post is 7..9 px into its cell, one whole block tall, so
+            # the box stops with its centre 0.8625 into the pane's cell and the
+            # feet stay on the stone.
+            assert 0.83 < pane_z < 0.90, (pane_z, report)
+            assert 0.95 < pane_y < 1.05, (pane_y, report)
+            # A closed gate is a 4-px plane across the cell and 1.5 tall: the
+            # centred plane stops the box 0.925 into the gate's cell (a cube:
+            # 1.3), and it is not stepped.
+            assert 0.9 < gate_z < 0.96, (gate_z, report)
+            assert 0.95 < gate_y < 1.05, (gate_y, report)
             print(f"  slab top {slab_y:.2f} above its base, walk climbed the stair "
-                  f"to z +{step_z:.2f} with feet {step_y:.2f} up, then stopped at the "
-                  f"fence post at z +{fence_z:.2f} with feet {fence_y:.2f} up")
+                  f"to z +{step_z:.2f} with feet {step_y:.2f} up, stopped at the "
+                  f"fence at z +{fence_z:.2f}, the pane at z +{pane_z:.2f} and the "
+                  f"closed gate at z +{gate_z:.2f}, feet {gate_y:.2f} up")
             assert image.exists() and image.stat().st_size > 0
         finally:
             if proc is not None:

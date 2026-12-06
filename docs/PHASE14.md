@@ -1217,7 +1217,69 @@ which is what a fence-only mutation should do), and the real-server run stops at
 1.3 and fails its assertion; the mutant was built and run, then the file was
 restored with `cp` and `cmp`.
 
-Fence gates, panes, chests, doors and the rest remain the unit cube.
+Fence gates, panes, chests and doors were still the unit cube at that slice;
+14C-9 (§2p) takes the panes and gates.
+
+## 2p. Panes and fence gates (14C-9)
+
+The two thin states 14C-8 left as cubes are their own boxes now: a pane's cross
+and a gate's plane. Both come from the collision shapes rather than the models
+— for a pane the two agree, for a gate the model's 2-px planks sit inside a
+4-px collision plane.
+
+* `_pane` and `_bars` are `CrossCollisionBlock`: a 7..9 px post in both axes and
+  a 7..9 px arm per side whose `north`/`east`/`south`/`west` is `true`, all one
+  block tall. Unlike a fence there is no invisible half above the model — the
+  collision is exactly the cross the model draws — so a pane is a full block
+  to the 0.6 step and is not climbed. Iron and copper bars share the shape.
+* `_fence_gate` is `FenceGateBlock`. Closed it is a 4-px plane across the whole
+  cell, 1.5 tall (the same invisible half a fence has), thin in the axis the
+  gate faces: a north or south gate is thin in z, an east or west one thin in
+  x. Open it has no collision at all — `getCollisionShape` returns empty —
+  so the walk goes straight through. `in_wall` changes only the
+  model's height and `powered` nothing.
+
+`kMaxBlockBoxes` is still 5: a pane's post and four arms need it; a gate is one
+box.
+
+The unit test samples the new states on the same 1/16 grid against vanilla's
+boxes: a pane with no connections, one arm, opposite arms and four arms; iron
+bars as the same cross; a gate's north and east planes, its `in_wall` pair
+(identical to the plain gate) and its open state (empty for both facings). The
+heights include 1.25, 1.4 and 1.6, which pin the pane's one block and the
+gate's 1.5. The walks pin the stops: a pane's post stops the box at 1.1375 (7 px
+in, minus the 0.3 half-width) with the feet unmoved — a pane is too tall to
+step — and a closed gate stops it at 1.075, the same contact a fence post
+makes, also unclimbed. An open gate has no boxes, so the same walk crosses its
+cell.
+
+`block-shapes` now continues after the fence: phase 4 records the fence stop,
+then the loop takes the fence away with `/setblock air`, lays two stones north
+and puts a glass pane on the far one. The walk goes on over them and stops at
+the pane's post 0.8625 into the pane's cell; the pane is then swapped for a
+default (north-facing) closed gate and the walk stops 0.925 into the gate's
+cell, the centred 4-px plane where a cube would have stopped it at 1.3:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 55665
+  96 frames, 29 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk climbed the stair to z +0.78 with feet 1.00 up, stopped at the fence at z +0.93, the pane at z +0.86 and the closed gate at z +0.93, feet 1.00 up
+block shapes: all checks passed
+```
+
+The offsets count from each cell's far corner, the way the fence's 0.925 always
+has. The pane's stop is 0.1375 short of the near face: its post's face is 7 px
+in and the 0.3 half-width keeps the centre there. The gate's 0.925 is its
+plane's 6-px near face minus the same half-width. Turning the pane branch back
+into the cube fails five of the unit test's pane comparisons and its pane walk
+(0.7, the cell face), and the real-server run never reaches the pane's stop and
+reports `the walk did not stop at the pane's post`; turning the gate branch back
+fails all five gate comparisons, both gate walks, and the server run stops at
+1.3. Both mutants were built and run, then the file was restored with `cp` and
+`cmp`.
+
+Chests and doors remain the unit cube.
 
 ## 3. Evidence
 
@@ -1816,7 +1878,11 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    the same server run now ends on the step's top. Fences and walls have their
    own boxes too (§2o, 14C-8): the walk continues off the step into a fence's
    post and stops at the post's face, where a cube would have stopped it at the
-   cell's. Gates, panes, chests and the rest are still cubes.
+   cell's. Panes and fence gates have their own boxes too (§2p, 14C-9): the
+   walk goes on past the fence into a pane's post and then a closed gate's
+   centred plane, both inside their cells instead of at the cell faces a cube
+   gives, and an open gate has no collision at all. Chests and doors are still
+   cubes.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

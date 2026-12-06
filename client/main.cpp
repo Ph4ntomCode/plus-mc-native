@@ -666,6 +666,16 @@ int main(int argc, char** argv) {
                 << window_summary.shape_fence_cell[2] << "]"
                 << ",\"shape_fence_y\":" << window_summary.shape_fence_y
                 << ",\"shape_fence_z\":" << window_summary.shape_fence_z
+                << ",\"shape_pane_cell\":[" << window_summary.shape_pane_cell[0]
+                << "," << window_summary.shape_pane_cell[1] << ","
+                << window_summary.shape_pane_cell[2] << "]"
+                << ",\"shape_pane_y\":" << window_summary.shape_pane_y
+                << ",\"shape_pane_z\":" << window_summary.shape_pane_z
+                << ",\"shape_gate_cell\":[" << window_summary.shape_gate_cell[0]
+                << "," << window_summary.shape_gate_cell[1] << ","
+                << window_summary.shape_gate_cell[2] << "]"
+                << ",\"shape_gate_y\":" << window_summary.shape_gate_y
+                << ",\"shape_gate_z\":" << window_summary.shape_gate_z
                 << ",\"shape_final\":"
                 << (window_summary.shape_final ? "true" : "false")
                 << ",\"reconcile_velocity_before\":"
@@ -840,7 +850,19 @@ int main(int argc, char** argv) {
                   << window_summary.shape_fence_cell[2] << ") at z +"
                   << window_summary.shape_fence_z - window_summary.shape_fence_cell[2]
                   << " with feet "
-                  << window_summary.shape_fence_y - window_summary.shape_cell[1] << " up\n";
+                  << window_summary.shape_fence_y - window_summary.shape_cell[1]
+                  << " up, then stopped at a pane at ("
+                  << window_summary.shape_pane_cell[0] << ","
+                  << window_summary.shape_pane_cell[1] << ","
+                  << window_summary.shape_pane_cell[2] << ") at z +"
+                  << window_summary.shape_pane_z - window_summary.shape_pane_cell[2]
+                  << " and at a closed gate at ("
+                  << window_summary.shape_gate_cell[0] << ","
+                  << window_summary.shape_gate_cell[1] << ","
+                  << window_summary.shape_gate_cell[2] << ") at z +"
+                  << window_summary.shape_gate_z - window_summary.shape_gate_cell[2]
+                  << " with feet "
+                  << window_summary.shape_gate_y - window_summary.shape_cell[1] << " up\n";
       if (window_summary.interact_picks > 0)
         std::cout << "blocks: " << window_summary.interact_picks << " picks, "
                   << window_summary.interact_breaks << " broken ("
