@@ -8412,10 +8412,15 @@ block proof: a power-4 blast leaves an obsidian floor untouched and the same
 blast with the 0.8 cap opens it; the same cap still stops dead in bedrock and in
 reinforced deepslate (1200, and in the tag), while ancient debris (1200, and not
 in it) opens — the tag, not the resistance, deciding. `ctest -R '^wither-fight$'`
-proves the shield, the bar, the skull, its own `explode` and the killing blow's
-5.0 on the wire: it takes the wither off its full bar, leaves the player five
-health (the hit's 8 kills; the blast lands on the corpse) and requires the bar to
-rise by exactly 1/60 of 300; `ctest -R '^boss-bar$'` keeps the HUD standalone.
+proves the shield, the bar, the skull, its own `explode` and both sides of the
+killing blow's 5.0 on the wire. It takes the wither off its full bar once, then
+requires the bar to rise by exactly 1/60 of 300 twice: first for a sheep summoned
+into the skull's path and left at eight health (the mob sink's branch, where the
+hit is applied in the tick and the 8 kills it outright), then for the player
+(the queued branch: the sheep's blast is survived under resistance IV, which is
+cleared again, and the player is left at five so the hit's 8 is the blow that
+kills and the blast lands on the corpse). `ctest -R '^boss-bar$'` keeps the HUD
+standalone.
 
 ### The ender dragon's encounter (landed): crystals, perch and phase AI
 

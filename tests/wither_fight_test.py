@@ -11,11 +11,13 @@ The boss bar test proves the HUD; this one proves the *fight* around it:
   * the shield ends in `WitherBoss`'s power-7 blast — an `explode` packet at the
     wither — and the bar has filled to 1.0;
   * after it, the wither stands at range and looses a skull every 40 ticks:
-    Add Entity carries `minecraft:wither_skull` (type 148), the player takes a
+    Add Entity carries `minecraft:wither_skull` (type 151), the player takes a
     `damage_event` from it, and the skull's own `onHit` leaves an `explode`
     where it stopped;
-  * a skull that *kills* the player heals the wither 5.0 — the bar rises by
-    1/60 of its 300 — which is `WitherSkullEntity.onEntityHit`'s other branch.
+  * a skull that *kills* heals the wither 5.0 — the bar rises by 1/60 of its
+    300 — which is `WitherSkullEntity.onEntityHit`'s other branch. Both sides of
+    it are driven: a sheep in the skull's path (the mob sink, where the hit is
+    applied in the tick) and then the player themselves (the queued hit).
 
 The half-health armour is not driven here — reaching 150 damage through a sword
 would make this a minute-long fight — and is pinned by `plusmc-mob-test`'s
@@ -30,6 +32,7 @@ to rearrange.
 Run: wither_fight_test.py /path/to/plusmc
 """
 
+import math
 import os
 import struct
 import sys
@@ -56,6 +59,7 @@ SB_ATTACK = 0x01
 SB_CHAT_COMMAND = 0x07
 SB_SET_CARRIED_ITEM = 0x36
 
+ET_SHEEP = 114
 ET_WITHER = 149
 ET_WITHER_SKULL = 151
 
@@ -289,13 +293,11 @@ def main():
         assert blasts, "a landed wither skull must explode where it stopped"
         step(f"volley: the skull's impact exploded ({len(blasts)} packet(s))")
 
-        # --- 5. a skull that kills heals the wither -------------------------
+        # --- 5. the bar off full, once, for both kill proofs ----------------
         # `WitherSkullEntity.onEntityHit`'s other branch: the 8.0 that lands and
         # leaves its victim *dead* heals the skull's living owner 5.0
-        # (`livingEntity.heal(5.0F)`). Two things have to be arranged for that to
-        # be readable: the wither has to be off its full bar (a heal at 300 heals
-        # nothing observable), and the player has to be low enough that the next
-        # skull - not the previous hit's Wither II - is what kills them.
+        # (`livingEntity.heal(5.0F)`). A heal at 300 is invisible, so the wither
+        # is taken off its bar first; both checks below read the bar from there.
         command(bot, f"/effect clear {bot.name}")
         drain(bot, 0.3)
         command(bot, f"/mobs hurt {wither_eid} 290")
@@ -307,6 +309,50 @@ def main():
                     f"{[e for e in boss_events(packets) if e['uuid'] == wither['uuid']][-3:]}")
         before = [e["progress"] for e in boss_events(packets)
                   if e["uuid"] == wither["uuid"] and e["op"] == 2][-1]
+
+        # --- 6. a skull that kills a *mob* heals the wither ------------------
+        # The other side of the same branch, where the server answers at all: a
+        # mob's hit is applied in the tick, so `hurt_mob`'s `died` is known there
+        # and the heal rides on it. A sheep is the victim that makes it exact —
+        # 8 health against the skull's 8, so the hit is what kills it — and the
+        # skull has to reach it before the player, so the player stands 1.2
+        # blocks beyond the sheep on the wither's own line (the wither aims at
+        # the player's chest, 0.65 above the wither's feet-line here, and the
+        # sheep's 1.3-tall box is under that line where it crosses).
+        # The sheep's own blast lands a block from the player, so the victim of
+        # the *next* step has to be kept alive through it: resistance IV takes
+        # it to a fifth. It is cleared again before the player is left at five.
+        command(bot, f"/effect give {bot.name} minecraft:resistance 999 4")
+        drain(bot, 0.2)
+        command(bot, "/summon minecraft:sheep")
+        ok, packets = poll(bot, metrics_path,
+                           lambda p: spawn_of(p, ET_SHEEP) is not None)
+        assert ok, "the sheep must be summoned and Add Entity"
+        sheep = spawn_of(packets, ET_SHEEP)
+        dx, dy, dz = sheep[1] - spawned[1], sheep[2] - spawned[2], sheep[3] - spawned[3]
+        length = max(1e-6, math.sqrt(dx * dx + dy * dy + dz * dz))
+        px = sheep[1] + dx / length * 1.2
+        py = sheep[2] + dy / length * 1.2
+        pz = sheep[3] + dz / length * 1.2
+        command(bot, f"/tp {bot.name} {px:.2f} {py:.2f} {pz:.2f}")
+        step(f"mob kill: sheep {sheep[0]} at {sheep[1]:.1f},{sheep[2]:.1f},{sheep[3]:.1f}, "
+             f"player at {px:.1f},{py:.1f},{pz:.1f}, bar {before:.4f}")
+        ok, packets = poll(
+            bot, metrics_path,
+            lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
+                          e["progress"] > before + 0.005 for e in boss_events(p)))
+        assert ok, ("a skull that kills a mob must heal its wither 5.0: before "
+                    f"{before:.4f}, after "
+                    f"{[e['progress'] for e in boss_events(packets) if e['uuid'] == wither['uuid']][-4:]}; "
+                    f"sheep {sheep}, hits {damage_events(packets)[-4:]}, "
+                    f"health {[read_set_health(b) for pid, b in packets if pid == CB_SET_HEALTH][-3:]}")
+        healed_mob = [e["progress"] for e in boss_events(packets)
+                      if e["uuid"] == wither["uuid"] and e["op"] == 2][-1]
+        assert abs((healed_mob - before) - 5.0 / 300.0) < 2e-3, (before, healed_mob)
+        step(f"mob kill: the sheep's killing blow healed the bar {before:.4f} -> {healed_mob:.4f}")
+        before = healed_mob
+        command(bot, f"/effect clear {bot.name}")
+        drain(bot, 0.3)
         # The effects are cleared, so the health read below cannot drift. Five
         # leaves the skull's own 8 as the killing blow — the session drains the
         # projectile hit before the blast the same tick's impact queued, which is
@@ -343,7 +389,7 @@ def main():
 
         command(bot, "/mobs kill")
         drain(bot, 0.5)
-        step("OK wither fight: shield, blast, boss bar, skull volley and kill heal")
+        step("OK wither fight: shield, blast, boss bar, skull volley and both kill heals")
         return 0
     finally:
         if bot is not None:
