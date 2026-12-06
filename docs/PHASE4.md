@@ -8309,6 +8309,72 @@ an arrow and not a throwable: `tick_wither_skull` moves, resolves one hit and
 spends itself, and the projectile sink sends the `wither_skull` damage event.
 `wither-fight` asserts the Add Entity type and the player's damage event.
 
+**The hit is three things, not one.** `WitherSkull.onHitEntity` deals the
+class's flat 8 through `minecraft:wither_skull` and then, on the branch the hurt
+landed in, puts **Wither II for 200 ticks** on the living victim
+(`addEffect(new MobEffectInstance(MobEffects.WITHER, 200, 1))`; vanilla takes
+the duration from the difficulty — 200 on Normal, 800 on Hard, none on Easy —
+and this server carries no difficulty, so the Normal row is the one it speaks).
+`WitherSkull.onHit` then explodes **on any hit, block or entity**:
+`Level.explode(this, x, y, z, 1.0F, false, MOB)`, power 1 and no fire, where the
+skull stopped. The module owns no world, so `ProjectileImpact` states the blast
+(`explosion_power`, `explosion_resistance_cap`) and the session runs it through
+the same `explode_tnt` sink the shield's power-7 blast uses, with the wither
+named as the blast's owner — vanilla's answer twice over, since
+`WitherBoss.hurtServer` refuses a source whose entity is a wither anyway, so a
+wither cannot be shot by its own skull.
+
+**The blue skull.** `WitherBoss.performRangedAttack` rolls
+`random.nextFloat() < 0.001` on the main head's shot and marks the skull
+`setDangerous` when it comes up; the draw is the tick's own uniform stream, so a
+test can pin it. The blue skull is the same launch and the same 8 damage, flown
+with `AbstractHurtingProjectile`'s **0.73** inertia instead of 0.95, and its
+explosion caps a cell's resistance at **0.8**
+(`WitherSkull.getEffectiveExplosionResistance`), which is what lets it open
+obsidian. That cap is one new field, `ExplosionLevel::resistance_cap`, threaded
+from `explode_tnt`'s last argument. Vanilla gates the override on
+`WitherBoss.canDestroy(state)` — `!state.isAir() && !state.is(BlockTags
+.WITHER_IMMUNE)` — so the tag, not a resistance, is the rule, and this build now
+generates it: `kBlockTagWitherImmune` in `world/block_tag_table.h`, fifteen
+blocks, one new line in `tools/gen_block_tags.py`.
+
+**Why the tag and not a resistance threshold.** The first cut of this used the
+3,600,000 the genuinely unbreakable rows carry, on the claim that those rows
+*are* `minecraft:wither_immune`. The generated table says otherwise: thirteen of
+the tag's fifteen blocks carry 3,600,000 (bedrock, barrier at 3,600,000.8, the
+end portals and gateway, the three command blocks, structure block, jigsaw,
+light at 3,600,000.8, the two test blocks), but `reinforced_deepslate` carries
+**1200** and `moving_piston` **-1**. A capped blast would have walked through
+reinforced deepslate — which vanilla's blue skull explicitly cannot break — so
+the threshold was an approximation of the tag and is gone. The distinction the
+tag draws is the one the wiki draws: ancient debris and netherite blocks are
+1200 and *not* immune, so a blue skull opens them; reinforced deepslate is 1200
+and immune, so nothing opens it.
+
+**The killing blow heals the wither.** `WitherSkullEntity.onEntityHit` has two
+sides to the branch the 8 landed in: a victim still alive takes
+`EnchantmentHelper.onTargetDamaged` (no enchantment hook here), and a victim
+that died heals the skull's *living owner* `5.0`
+(`livingEntity.heal(5.0F)`) — the wither's quarter heart back for a skull that
+finishes something off, no matter what the target was. `mob_heal` is
+`LivingEntity.heal` for a mob: gated on health above zero, clamped to the type's
+maximum, and deliberately outside the hurt pipeline (vanilla's own heal callers
+are). The "did it die" half lives where the answer is known: the mob sink, under
+the mobs' lock, and the player's own tick in `drain_projectile_hits`, because a
+player's survival state belongs to their session thread. The owner's health is
+published by the same diff as every other mob's — the boss bar follows it, which
+is what the wire test reads.
+
+**The order the queues are drained in had to change for it to be reachable.** A
+skull's hit and its blast reach a player as two queues the same tick's impacts
+loop filled, and the session drained the explosion's first. A power-1 blast at
+the hit point deals 8.0, so the blast — never the 8 of the hit — was the blow
+that killed a player, and the kill branch could not fire for one. The two drains
+are now the other way round, which is the order `WitherSkull` itself has:
+`onHitEntity` first, `onHit`'s explosion second. For a hit and a blast that are
+not one entity's there is no vanilla order to keep — the tick thread resolves
+both — so the queue's order is what it is.
+
 **The armour phase.** At or below **half health** the wither enters its second
 phase, gains four more armour points and stops accepting projectiles. The rules
 are pure and live in `world/mob.{h,cpp}`, next to `hurt_mob`:
@@ -8330,12 +8396,26 @@ are pure and live in `world/mob.{h,cpp}`, next to `hurt_mob`:
   source.is(DamageTypeTags.IS_PROJECTILE)) return false;` — and the session's
   projectile sink asks it before `hurt_mob`, so a refused hit does not land.
 
-**What is proved.** `ctest -R '^mob$'` has two tests: `test_wither_encounter`
+**What is proved.** `ctest -R '^mob$'` has three tests: `test_wither_encounter`
 pins the shield's refusal, its one-tick blast and the half-health arrow line,
-and `test_wither_armour_phase` pins the inclusive 150-of-300 threshold, the
-4-to-8 armour step (9.68 against 8.8 on the same 10-damage blow) and a pig as
-the negative control. `ctest -R '^wither-fight$'` proves the shield, the bar and
-the skull on the wire; `ctest -R '^boss-bar$'` keeps the HUD standalone.
+`test_wither_armour_phase` pins the inclusive 150-of-300 threshold, the 4-to-8
+armour step (9.68 against 8.8 on the same 10-damage blow) and a pig as the
+negative control, and `test_wither_charged_skull` pins the one-in-a-thousand
+roll from both sides of the draw. `plusmc-projectile-test` pins the skull
+itself: the eye as its spawn point, the 0.6 launch, the two inertias (0.57
+against 0.438 after one tick), the power-1 blast on a block hit with no cap for
+the black skull and 0.8 for the blue one, and the 8 damage plus Wither II on an
+entity hit. `plusmc-mob-test`'s `test_wither_skull_kill_heal` pins the heal the
+kill branch applies (5.0 on a wounded owner, the clamp at the type's maximum,
+none on a corpse). `plusmc-tnt-test`'s `test_blue_skull_resistance_cap` is the
+block proof: a power-4 blast leaves an obsidian floor untouched and the same
+blast with the 0.8 cap opens it; the same cap still stops dead in bedrock and in
+reinforced deepslate (1200, and in the tag), while ancient debris (1200, and not
+in it) opens — the tag, not the resistance, deciding. `ctest -R '^wither-fight$'`
+proves the shield, the bar, the skull, its own `explode` and the killing blow's
+5.0 on the wire: it takes the wither off its full bar, leaves the player five
+health (the hit's 8 kills; the blast lands on the corpse) and requires the bar to
+rise by exactly 1/60 of 300; `ctest -R '^boss-bar$'` keeps the HUD standalone.
 
 ### The ender dragon's encounter (landed): crystals, perch and phase AI
 
@@ -8410,8 +8490,18 @@ sounds. The hero effect is the engine's 2,400-tick duration, not vanilla's full
 reward. Every villager within 32 blocks is a village; there is no village
 boundary.
 
-**Still open on the encounters:** the charged (blue) skull and the skull's own
-impact explosion are not modelled, and the wither has no melee goal of its own.
+**Still open on the encounters:** the wither's own 1.0-a-second regeneration
+(`WitherBoss` heals on `tickCount % 20`) is not modelled, so the bar only climbs
+on a crystal-equivalent, the spawn shield or a skull's kill; the side heads are
+not modelled — vanilla's two
+side heads pick their own targets and fire blue skulls after enough idle ticks,
+where this engine has one head with one target — and a skull fired by an owner
+that is not a living entity (`5.0` of `minecraft:magic` rather than the 8) has no
+path here, because every skull the server fires has the wither as its owner. The
+wither has no melee attack, and that is vanilla's shape rather than a gap:
+`WitherBoss`'s goal list is `DescendAtHalfHealthGoal`, `ProjectileAttackGoal`,
+`FlyGoal` and two look goals, with no `MeleeAttackGoal` — the dash that hits in
+melee is the Bedrock edition's.
 The dragon has no melee, breath, part entities or exit portal; the raid is a
 per-player three-wave basic with a villager as its village, no loss condition
 and no shared raid. Those are the remaining details, not missing tests: each

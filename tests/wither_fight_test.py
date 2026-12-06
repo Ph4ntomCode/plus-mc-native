@@ -11,8 +11,11 @@ The boss bar test proves the HUD; this one proves the *fight* around it:
   * the shield ends in `WitherBoss`'s power-7 blast — an `explode` packet at the
     wither — and the bar has filled to 1.0;
   * after it, the wither stands at range and looses a skull every 40 ticks:
-    Add Entity carries `minecraft:wither_skull` (type 148), and the player takes
-    a `damage_event` from it.
+    Add Entity carries `minecraft:wither_skull` (type 148), the player takes a
+    `damage_event` from it, and the skull's own `onHit` leaves an `explode`
+    where it stopped;
+  * a skull that *kills* the player heals the wither 5.0 — the bar rises by
+    1/60 of its 300 — which is `WitherSkullEntity.onEntityHit`'s other branch.
 
 The half-health armour is not driven here — reaching 150 damage through a sword
 would make this a minute-long fight — and is pinned by `plusmc-mob-test`'s
@@ -48,6 +51,7 @@ CB_BOSS_EVENT = 0x09
 CB_DAMAGE_EVENT = 0x19
 CB_EXPLODE = 0x24
 CB_UPDATE_ATTRIBUTES = 0x86
+CB_SET_HEALTH = 0x6A
 SB_ATTACK = 0x01
 SB_CHAT_COMMAND = 0x07
 SB_SET_CARRIED_ITEM = 0x36
@@ -150,6 +154,15 @@ def spawn_of(packets, entity_type):
             x, y, z = struct.unpack(">ddd", body[i:i + 24])
             return eid, x, y, z
     return None
+
+
+def read_set_health(body):
+    """[f32 health][varint food][f32 saturation]."""
+    health = struct.unpack(">f", body[0:4])[0]
+    food, pos = rd_varint(body, 4)
+    saturation = struct.unpack(">f", body[pos:pos + 4])[0]
+    assert pos + 4 == len(body), f"set_health: {len(body) - pos - 4} trailing byte(s)"
+    return round(health, 4), food, round(saturation, 4)
 
 
 def damage_events(packets):
@@ -268,10 +281,69 @@ def main():
         hits = [d for d in damage_events(packets) if d[0] == eid]
         assert hits, f"the skull volley must land a damage_event on the player: {hits}"
         step(f"volley: the skull's damage_event reached the player: {hits[0]}")
+        # `WitherSkull.onHit`: `Level.explode(this, x, y, z, 1.0F, false, MOB)`.
+        # The shield's power-7 packet came in the previous poll, so any explode
+        # that arrived with this hit is the skull's own — the blast a landed
+        # skull leaves, which used to be missing entirely.
+        blasts = [b for pid, b in packets if pid == CB_EXPLODE]
+        assert blasts, "a landed wither skull must explode where it stopped"
+        step(f"volley: the skull's impact exploded ({len(blasts)} packet(s))")
+
+        # --- 5. a skull that kills heals the wither -------------------------
+        # `WitherSkullEntity.onEntityHit`'s other branch: the 8.0 that lands and
+        # leaves its victim *dead* heals the skull's living owner 5.0
+        # (`livingEntity.heal(5.0F)`). Two things have to be arranged for that to
+        # be readable: the wither has to be off its full bar (a heal at 300 heals
+        # nothing observable), and the player has to be low enough that the next
+        # skull - not the previous hit's Wither II - is what kills them.
+        command(bot, f"/effect clear {bot.name}")
+        drain(bot, 0.3)
+        command(bot, f"/mobs hurt {wither_eid} 290")
+        ok, packets = poll(
+            bot, metrics_path,
+            lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
+                          e["progress"] < 0.99 for e in boss_events(p)))
+        assert ok, (f"/mobs hurt must take the wither off its full bar: "
+                    f"{[e for e in boss_events(packets) if e['uuid'] == wither['uuid']][-3:]}")
+        before = [e["progress"] for e in boss_events(packets)
+                  if e["uuid"] == wither["uuid"] and e["op"] == 2][-1]
+        # The effects are cleared, so the health read below cannot drift. Five
+        # leaves the skull's own 8 as the killing blow — the session drains the
+        # projectile hit before the blast the same tick's impact queued, which is
+        # `WitherSkull.onHitEntity` then `onHit` — with room for the saturation
+        # regen the wait allows (a full bar heals about 0.8 in that time; eight
+        # of health would survive the hit and be finished by the blast).
+        ok, packets = poll(bot, metrics_path,
+                           lambda p: any(pid == CB_SET_HEALTH for pid, _ in p))
+        assert ok, "the player's health must be on the wire after a skull hit"
+        health = [read_set_health(b) for pid, b in packets if pid == CB_SET_HEALTH][-1][0]
+        step(f"kill: player health on the wire is {health}, bar {before:.4f}")
+        command(bot, f"/damage {bot.name} {max(health - 5.0, 0.0):.4f}")
+        ok, packets = poll(
+            bot, metrics_path,
+            lambda p: any(pid == CB_SET_HEALTH for pid, _ in p))
+        assert ok, "the /damage must sync the player's health"
+        left = [read_set_health(b) for pid, b in packets if pid == CB_SET_HEALTH][-1][0]
+        step(f"kill: /damage left the player at {left}")
+        ok, packets = poll(
+            bot, metrics_path,
+            lambda p: any(e["op"] == 2 and e["uuid"] == wither["uuid"] and
+                          e["progress"] > before + 0.005 for e in boss_events(p)))
+        assert ok, ("a skull that kills must heal its wither 5.0: before "
+                    f"{before:.4f}, after "
+                    f"{[e['progress'] for e in boss_events(packets) if e['uuid'] == wither['uuid']][-4:]}; "
+                    f"skulls {len([1 for pid, _b in packets if pid == CB_ADD_ENTITY])}, "
+                    f"hits {damage_events(packets)[-4:]}, "
+                    f"health {[read_set_health(b) for pid, b in packets if pid == CB_SET_HEALTH][-4:]}")
+        healed = [e["progress"] for e in boss_events(packets)
+                  if e["uuid"] == wither["uuid"] and e["op"] == 2][-1]
+        # 5 of the wither's 300 health is 1/60 of the bar.
+        assert abs((healed - before) - 5.0 / 300.0) < 2e-3, (before, healed)
+        step(f"kill: a skull's killing blow healed the bar {before:.4f} -> {healed:.4f}")
 
         command(bot, "/mobs kill")
         drain(bot, 0.5)
-        step("OK wither fight: shield, blast, boss bar and skull volley")
+        step("OK wither fight: shield, blast, boss bar, skull volley and kill heal")
         return 0
     finally:
         if bot is not None:

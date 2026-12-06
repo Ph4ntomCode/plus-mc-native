@@ -59,6 +59,15 @@ TAGS = [
     # the rails, so a minecart track cannot have a zombie standing on it.
     ("prevent_mob_spawning_inside", "PREVENT_MOB_SPAWNING_INSIDE",
      "a block a mob may never spawn inside (rails)"),
+    # `BlockTags.WITHER_IMMUNE` (Phase 4, the wither's encounter):
+    # `WitherBoss.canDestroy` is `!state.isAir() && !state.is(WITHER_IMMUNE)`,
+    # which is the block rule both the boss's own 20-tick break and a blue
+    # skull's `min(0.8F, resistance)` override are gated on. A resistance
+    # threshold cannot stand in for it: the tag's `reinforced_deepslate` carries
+    # 1200 and its `moving_piston` -1, not the 3,600,000 the other thirteen
+    # entries have.
+    ("wither_immune", "WITHER_IMMUNE",
+     "a block a wither's blue skull cannot break (`WitherBoss.canDestroy`)"),
 ]
 
 

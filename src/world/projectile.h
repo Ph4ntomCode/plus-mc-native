@@ -144,6 +144,34 @@ constexpr float kWitherSkullDamage = 8.0f;
 constexpr double kWitherSkullHalfWidth = 0.3125;
 constexpr double kWitherSkullHeight = 0.3125;
 
+// `WitherSkull.setDangerous` — the blue skull the main head rolls 1 in 1000. It
+// is the weaker *number* of the two and the stronger object: the same 8 damage
+// and the same blast, flown with the class's own 0.73 inertia instead of 0.95
+// (`AbstractHurtingProjectile` sets `xPower` per instance), and its explosion
+// caps block resistance at 0.8 (`WitherSkull.getEffectiveExplosionResistance`).
+constexpr double kWitherSkullChargedDrag = 0.73;
+constexpr float kWitherSkullChargedResistance = 0.8f;
+
+// `WitherSkull.onHit`: `Level.explode(this, x, y, z, 1.0F, false, MOB)`, on any
+// hit and either colour — the blast the skull leaves instead of the arrow's
+// bury. `minecraft.wiki`'s "blast power of 1, the same as a ghast's fireball".
+constexpr float kWitherSkullExplosionPower = 1.0f;
+
+// `WitherSkull.onHitEntity` -> `addEffect(new MobEffectInstance(MobEffects
+// .WITHER, 200, 1))` on the living victim whose hit landed. Vanilla takes the
+// duration from the difficulty (200 on Normal, 800 on Hard, nothing on Easy);
+// this server carries no difficulty, so the Normal row is the one it speaks.
+constexpr int kWitherSkullWitherTicks = 200;
+constexpr int kWitherSkullWitherAmplifier = 1;
+
+// ...and the other side of the same branch: when the 8 lands and leaves the
+// victim *dead*, the skull's living owner is healed 5.0
+// (`livingEntity.heal(5.0F)`), which is the wither's quarter-heart back for a
+// skull that finishes something off. A survivor heals nothing — vanilla runs
+// `EnchantmentHelper.onTargetDamaged` there instead, and this server has no
+// enchantment hook to run.
+constexpr float kWitherSkullKillHeal = 5.0f;
+
 // ---- the kinds --------------------------------------------------------------
 
 enum class ProjectileKind : uint8_t {
@@ -153,8 +181,8 @@ enum class ProjectileKind : uint8_t {
   kEgg = 3,
   kEnderPearl = 4,
   // The wither's volley: a `WitherSkull`, which is neither an arrow nor a
-  // throwable — it flies flat, discards itself on the first hit and deals its
-  // flat 8 through `minecraft:wither_skull`.
+  // throwable — it flies flat, discards itself on the first hit, deals its flat
+  // 8 through `minecraft:wither_skull` and explodes where it stopped.
   kWitherSkull = 5,
 };
 
@@ -249,6 +277,12 @@ struct Projectile {
   // by finding itself inside a block — vanilla's `setInGround(true)`) also
   // report the arrow as needing its sync slot.
   bool in_ground_changed = false;
+
+  // ---- the wither skull's own state ----
+  // `WitherSkull.setDangerous`: the blue skull, which flies with the class's
+  // 0.73 inertia and whose blast caps block resistance at 0.8. False on every
+  // other kind (and on the black skull the main head rolls 999 times in 1000).
+  bool charged = false;
 };
 
 // The entity's box for a position: x/z centred on it, y its bottom.
@@ -293,7 +327,7 @@ void throw_item_projectile(Projectile& projectile, ProjectileKind kind, int32_t 
 // uncertainty triangle; a caller with no spread passes six 0.5s.
 void launch_wither_skull(Projectile& projectile, int32_t owner_entity_id, double owner_x,
                          double owner_y, double owner_z, float owner_yaw, float owner_pitch,
-                         const double unit_draws[6]);
+                         bool charged, const double unit_draws[6]);
 
 // ---- the world it flies through ---------------------------------------------
 
@@ -355,11 +389,25 @@ struct ProjectileImpact {
   // `if (hurt)` branch: the caller applies it only when the hit it just accepted
   // landed (and a caller that refuses the hit leaves the flag alone).
   int glowing_ticks = 0;
+  // The same shape for `WitherSkull.onHitEntity`'s Wither: 200 ticks at
+  // amplifier 1 on the living victim, 0 for every other kind. It rides on the
+  // impact *before* `hurt` is asked, because the sink it lands on is what decides
+  // whether the hit was a hit at all.
+  int wither_ticks = 0;
+  int wither_amplifier = 0;
 
   // ---- the block half ----
   bool hit_block = false;
   int block_x = 0, block_y = 0, block_z = 0;
   int face = 1;
+
+  // ---- the blast it leaves ----
+  // `WitherSkull.onHit`: a skull of either colour explodes where it stopped,
+  // 1.0 with no fire, *after* the hit above it was resolved. The module owns no
+  // world, so it states the blast and the caller runs it; 0 is every other kind.
+  // The cap is the blue skull's `min(0.8, resistance)`, -1 for the black one.
+  float explosion_power = 0.0f;
+  float explosion_resistance_cap = -1.0f;
 
   // ---- the projectile's own fate ----
   // An arrow has buried itself: it stays in the vector (no despawn) and stops

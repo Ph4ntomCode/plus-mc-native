@@ -847,6 +847,15 @@ MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
   return out;
 }
 
+void mob_heal(Mob& mob, float amount) {
+  // `LivingEntity.heal`: `if (getHealth() > 0) setHealth(getHealth() + amount)`,
+  // and `setHealth` clamps to the type's maximum (`getMaxHealth`). A negative
+  // amount is not damage here; nothing in vanilla calls `heal` with one.
+  if (mob.type == nullptr || mob.health <= 0.0f)
+    return;
+  mob.health = std::min(std::max(mob.health + amount, 0.0f), mob.type->max_health);
+}
+
 bool mob_within_player_reach(const Mob& mob, double eye_x, double eye_y, double eye_z,
                              double reach) {
   const double half = mob.half_width();
@@ -1799,6 +1808,10 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
               (target->y + static_cast<double>(target->height) * 0.5) - mob_eye_y(mob);
           MobShot shot;
           shot.kind = MobShotKind::kWitherSkull;
+          // `WitherBoss.performRangedAttack`'s `random.nextFloat() < 0.001f`: the
+          // main head's one-in-a-thousand blue skull. The draw is the tick's own
+          // uniform stream, so a test can pin it.
+          shot.charged = (env.unit_random ? env.unit_random() : 1.0) < kWitherSkullChargedChance;
           shot.mob_entity_id = mob.entity_id;
           shot.x = mob.x;
           shot.y = mob_eye_y(mob);

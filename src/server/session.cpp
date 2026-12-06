@@ -7427,9 +7427,15 @@ void register_projectile(const mc::world::Projectile& projectile);
 
 // Defined with the TNT path far below; a wither's spawn blast is the same
 // `ServerExplosion.explode()` the primed TNTs run.
+// `resistance_cap` is the one per-blast block rule: a blue wither skull's
+// explosion caps a cell's resistance at 0.8 (`WitherSkull
+// .getEffectiveExplosionResistance`) for the blocks
+// `minecraft:wither_immune` does not name, and every other blast leaves it
+// negative.
 void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double center_x,
                  double center_y, double center_z, float power, int32_t tnt_entity_id,
-                 int32_t owner_entity_id, const std::string& owner_name);
+                 int32_t owner_entity_id, const std::string& owner_name,
+                 float resistance_cap = -1.0f);
 
 void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::WorldInterface>& world,
                      int64_t tick_base) {
@@ -7520,7 +7526,7 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
       skull.entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
       const double draws[6] = {0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
       mc::world::launch_wither_skull(skull, shot.mob_entity_id, shot.x, shot.y, shot.z, shot.yaw,
-                                     shot.pitch, draws);
+                                     shot.pitch, shot.charged, draws);
       register_projectile(skull);
       continue;
     }
@@ -10572,6 +10578,17 @@ void tick_projectiles_world(int64_t delta_ticks,
   for (const mc::world::ProjectileImpact& impact : impacts) {
     if (impact.teleports_owner)
       queue_pearl_teleport(impact);
+    // `WitherSkull.onHit`'s blast, after the hit the tick already applied: a
+    // power-1 explosion with no fire at the point the skull stopped, through the
+    // same sink the shield's power-7 blast uses. The skull names its wither as the
+    // blast's owner, which leaves the shooter out of the explosion's mob loop —
+    // which is also what `WitherBoss.hurtServer` asks (`source.getEntity()
+    // instanceof WitherBoss` refuses the hit), so a wither cannot be shot by its
+    // own skull.
+    if (impact.explosion_power > 0.0f)
+      explode_tnt(world, impact.x, impact.y, impact.z, impact.explosion_power,
+                  impact.projectile_entity_id, impact.owner_entity_id, "Wither",
+                  impact.explosion_resistance_cap);
   }
 
   // The population as the sweep reads it, copied under the registry lock (lock
@@ -10880,7 +10897,8 @@ void explosion_collect_drop(std::vector<ExplosionDropStack>& stacks, const std::
 // than destroyed (`TntBlock.wasExploded`).
 void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double center_x,
                  double center_y, double center_z, float power, int32_t tnt_entity_id,
-                 int32_t owner_entity_id, const std::string& owner_name) {
+                 int32_t owner_entity_id, const std::string& owner_name,
+                 float resistance_cap) {
   // 1. `calculateExplodedPositions`: the 1352 shell rays, then vanilla's
   //    `Util.shuffle(targetBlocks, level.random)` over the cells they marked.
   std::vector<mc::world::BlockPosKey> blown;
@@ -10897,6 +10915,7 @@ void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double
              z <= 30000000;
     };
     level.next_float = tnt_unit;
+    level.resistance_cap = resistance_cap;
     blown = mc::world::explosion_blocks(level, center_x, center_y, center_z, power);
     // `interactWithBlocks` shuffles the target list before it walks it, so the
     // cell a combined drop stack pops from is random rather than the lowest
@@ -16481,6 +16500,25 @@ const char* projectile_damage_type(const mc::world::ProjectileImpact& impact) {
   return mc::world::projectile_is_arrow(impact.kind) ? "arrow" : "thrown";
 }
 
+// `WitherSkull.onHitEntity`'s `addEffect(new MobEffectInstance(MobEffects.WITHER,
+// 200, 1))`: the instance a landed skull hit lands on its victim. The id is
+// resolved by name, like every other effect this file names, so no table index
+// is transcribed here. A kind that carries no Wither (everything but the skull)
+// answers false, and a table without the effect answers false too.
+bool wither_effect_instance(int32_t ticks, int32_t amplifier,
+                            mc::world::MobEffectInstance* instance) {
+  if (ticks <= 0)
+    return false;
+  const mc::world::GeneratedMobEffect* wither =
+      mc::world::mob_effect_by_name("minecraft:wither");
+  if (wither == nullptr)
+    return false;
+  instance->effect = mc::world::mob_effect_id_of(*wither);
+  instance->duration = ticks;
+  instance->amplifier = amplifier;
+  return true;
+}
+
 struct PendingProjectileHit {
   int32_t player_entity_id = 0;
   int32_t projectile_entity_id = 0;
@@ -16493,6 +16531,10 @@ struct PendingProjectileHit {
   // projectile. It rides along with the damage because the two land together —
   // `onHitEntity` runs it inside the branch the hurt landed in.
   int32_t glowing_ticks = 0;
+  // `WitherSkull.onHitEntity`'s Wither, on the same terms: it rides with the
+  // damage because the hit that lands is the hit that applies it.
+  int32_t wither_ticks = 0;
+  int32_t wither_amplifier = 0;
   double push_x = 0.0, push_y = 0.0, push_z = 0.0;
 };
 std::mutex g_projectile_hit_mutex;
@@ -16520,6 +16562,8 @@ bool apply_projectile_impact(const mc::world::ProjectileImpact& impact) {
     pending.damage_type = projectile_damage_type(impact);
     pending.damage = impact.damage;
     pending.glowing_ticks = impact.glowing_ticks;
+    pending.wither_ticks = impact.wither_ticks;
+    pending.wither_amplifier = impact.wither_amplifier;
     pending.push_x = impact.push_x;
     pending.push_y = impact.push_y;
     pending.push_z = impact.push_z;
@@ -16565,6 +16609,17 @@ bool apply_projectile_impact(const mc::world::ProjectileImpact& impact) {
       return false;
     if (!attacker_is_player)
       mob->killed_by_player = false;
+    // `WitherSkullEntity.onEntityHit`'s other branch: the 8.0 that lands and
+    // leaves the victim dead heals the skull's living *owner* 5.0
+    // (`livingEntity.heal(5.0F)`) — the wither regains a quarter heart for a
+    // skull that finishes something off. A victim that survived takes
+    // `EnchantmentHelper.onTargetDamaged` instead, which this server has no
+    // enchantment hook for.
+    if (result.died && impact.kind == mc::world::ProjectileKind::kWitherSkull) {
+      mc::world::Mob* owner = find_mob_locked(attacker);
+      if (owner != nullptr && owner->is_alive())
+        mc::world::mob_heal(*owner, mc::world::kWitherSkullKillHeal);
+    }
     // `AbstractArrow.onHitEntity` -> `doPostHurtEffects`, inside the branch that
     // the hurt landed in: a spectral arrow leaves 200 ticks of Glowing on the
     // victim. A mob shows it through the shared glowing flag (there is no effect
@@ -16581,6 +16636,12 @@ bool apply_projectile_impact(const mc::world::ProjectileImpact& impact) {
         packets.push_back(make_shared_flags(
             mob->entity_id, shared_flags_byte(mob->burning.on_fire(), mob->glowing)));
     }
+    // ...and `WitherSkull.onHitEntity`'s Wither, in the same branch and for the
+    // same reason: it is the landed hit that carries it. A mob has no effect
+    // packet of its own, so the set is the whole of it (the tick drains it).
+    mc::world::MobEffectInstance wither_instance;
+    if (wither_effect_instance(impact.wither_ticks, impact.wither_amplifier, &wither_instance))
+      mc::world::mob_add_effect(*mob, wither_instance);
     if (impact.push_x != 0.0 || impact.push_y != 0.0 || impact.push_z != 0.0) {
       // `Entity.push` (an impulse a mob's own tick then integrates and syncs).
       mob->vx += impact.push_x;
@@ -16656,6 +16717,18 @@ void drain_projectile_hits(PlayState& st) {
     const bool landed = damage_player(st, source, hit.damage);
     if (!landed)
       continue; // `AbstractArrow.onHitEntity`'s `if (entity.hurt(...))` branch
+    // `WitherSkullEntity.onEntityHit`'s kill branch on the other kind of victim:
+    // the skull's 8 that leaves the *player* dead heals the living owner 5.0.
+    // Whether the hit killed is known only here, on the player's own tick, so
+    // the heal is applied here — under the mobs' lock, which is the one order
+    // this file allows (`g_mobs_mutex` -> `g_orbs_mutex`, never the reverse).
+    if (!st.survival.is_alive() && hit.damage_type == "wither_skull" &&
+        hit.owner_entity_id >= 0) {
+      std::lock_guard<std::mutex> lock(g_mobs_mutex);
+      mc::world::Mob* owner = find_mob_locked(hit.owner_entity_id);
+      if (owner != nullptr && owner->is_alive())
+        mc::world::mob_heal(*owner, mc::world::kWitherSkullKillHeal);
+    }
     // ...and `doPostHurtEffects`, which a spectral arrow answers with 200 ticks
     // of Glowing. It belongs to the *hurt* branch and not to the rest of what
     // the impact does, so a killing blow carries it too (vanilla reaches it
@@ -16671,6 +16744,11 @@ void drain_projectile_hits(PlayState& st) {
       instance.amplifier = 0;
       add_player_effect(st, instance);
     }
+    // ...and the skull's Wither, on the same landed-hit branch. A player *is* sent
+    // `update_mob_effect` for it, so it goes through the effect owner a player has.
+    mc::world::MobEffectInstance wither_instance;
+    if (wither_effect_instance(hit.wither_ticks, hit.wither_amplifier, &wither_instance))
+      add_player_effect(st, wither_instance);
     if (st.death_announced)
       continue; // a corpse is not *pushed* anywhere (this server's own note)
     // `Entity.push`: the slot the Punch push lands in, as the motion packet
@@ -17939,6 +18017,16 @@ void step_survival(PlayState& st) {
   // The item pickups the world tick queued for this player: the drops this
   // player is standing in, resolved against their own inventory.
   drain_item_pickups(st);
+  // The arrows and thrown items that reached this player, on the same clock and
+  // through the same sink: the damage and the Punch push are one queued record.
+  // This drain sits *before* the explosion's because a wither skull's hit
+  // precedes its own blast — `WitherSkull.onHitEntity` runs, then `onHit`
+  // explodes, in one entity tick — while both arrive here as queues filled by
+  // the same tick's impacts loop. Draining the blast first made the explosion,
+  // not the hit, the blow that killed, and the kill-heal the hit carries never
+  // fired. For a hit and a blast that are not one entity's there is no vanilla
+  // order to keep (the tick thread resolves both), so the queue's order is it.
+  drain_projectile_hits(st);
   // The explosion hits the tick thread queued for this player, on the same
   // clock: a blast that caught them this tick lands here, before their own
   // survival tick below.
@@ -17946,9 +18034,6 @@ void step_survival(PlayState& st) {
   // The splash potions that broke near this player, on the same clock and
   // through the same sink as everything else.
   drain_potion_effects(st);
-  // The arrows and thrown items that reached this player, on the same clock and
-  // through the same sink: the damage and the Punch push are one queued record.
-  drain_projectile_hits(st);
   // The ender pearls this player threw that have landed, which teleport them
   // and charge the 5.0 — after the hits above, so a pearl that landed the same
   // tick as an arrow resolves the arrow first, as the tick thread did.

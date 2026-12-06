@@ -11,6 +11,7 @@
 #include <set>
 
 #include "world/blast_resistance_table.h"
+#include "world/block_tags.h"
 
 namespace mc::world {
 namespace {
@@ -165,9 +166,15 @@ std::vector<BlockPosKey> explosion_blocks(const ExplosionLevel& level, double ce
           if (level.in_bounds && !level.in_bounds(pos.x, pos.y, pos.z))
             break; // vanilla's `continue block2`: the whole ray is dropped
           const BlockStateKey state = level.get_block(pos.x, pos.y, pos.z);
-          if (block_has_explosion_resistance(state))
-            remaining -=
-                (block_blast_resistance(state.name) + kExplosionResistanceBias) * kExplosionStep;
+          if (block_has_explosion_resistance(state)) {
+            float resistance = block_blast_resistance(state.name);
+            // `WitherBoss.canDestroy`: air is exempt (it has no resistance entry
+            // anyway), and the tag is the whole of the rest.
+            if (level.resistance_cap >= 0.0f &&
+                !block_has_tag(kBlockTagWitherImmune, state.name))
+              resistance = std::min(resistance, level.resistance_cap);
+            remaining -= (resistance + kExplosionResistanceBias) * kExplosionStep;
+          }
           // `shouldBlockExplode` is always true for a TNT blast, so every cell
           // that survives the walk is marked — the air cells included, which is
           // what vanilla's explosion packet counts. The caller skips the empty

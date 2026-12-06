@@ -25,8 +25,10 @@
 #include <vector>
 
 #include "world/blast_resistance_table.h"
+#include "world/block_tags.h"
 #include "world/chunk.h"
 #include "world/container.h"
+#include "world/projectile.h"
 #include "world/tnt.h"
 
 using namespace mc::world;
@@ -192,6 +194,70 @@ static void test_explosion_rays() {
   ExplosionLevel out_of_world = void_world.level(0.0);
   out_of_world.in_bounds = [](int, int, int) { return false; };
   CHECK(explosion_blocks(out_of_world, 0.5, 0.5, 0.5, 4.0f).empty());
+}
+
+static void test_blue_skull_resistance_cap() {
+  // `WitherSkullEntity.getEffectiveExplosionResistance`: a dangerous (blue)
+  // skull's blast reads every cell as `min(0.8, resistance)` for the blocks
+  // `WitherBoss.canDestroy` allows, and a black skull's blast reads the real
+  // value. Obsidian (1200) is the block that difference exists for: a power-4
+  // blast cannot touch it and a capped one walks straight through.
+  auto floor_of = [](const char* name) {
+    NameWorld world;
+    for (int x = -6; x <= 6; ++x)
+      for (int z = -6; z <= 6; ++z)
+        world.set(x, -1, z, name);
+    return world;
+  };
+  auto broken_cells_at_floor = [](const std::vector<BlockPosKey>& blast) {
+    int cells = 0;
+    for (const BlockPosKey& pos : blast)
+      if (pos.y == -1)
+        ++cells;
+    return cells;
+  };
+
+  NameWorld obsidian = floor_of("minecraft:obsidian");
+  CHECK(!block_has_tag(kBlockTagWitherImmune, "minecraft:obsidian"));
+  CHECK_EQ(broken_cells_at_floor(explosion_blocks(obsidian.level(0.0), 0.5, 0.5, 0.5, 4.0f)), 0);
+
+  ExplosionLevel blue = obsidian.level(0.0);
+  blue.resistance_cap = kWitherSkullChargedResistance;
+  // (0.8 + 0.3) * 0.3 = 0.33 a cell, against 2.8 of power: the ray crosses the
+  // floor and keeps going instead of stopping in its first obsidian cell.
+  CHECK(broken_cells_at_floor(explosion_blocks(blue, 0.5, 0.5, 0.5, 4.0f)) > 0);
+
+  // The gate is the tag, not the 3,600,000 the table gives the truly
+  // unbreakable rows: `reinforced_deepslate` is 1200 and *is* in the tag, so a
+  // capped blast must still stop in it, exactly as vanilla's does.
+  CHECK(block_has_tag(kBlockTagWitherImmune, "minecraft:reinforced_deepslate"));
+  NameWorld deepslate = floor_of("minecraft:reinforced_deepslate");
+  ExplosionLevel capped_deepslate = deepslate.level(0.0);
+  capped_deepslate.resistance_cap = kWitherSkullChargedResistance;
+  CHECK_EQ(broken_cells_at_floor(explosion_blocks(capped_deepslate, 0.5, 0.5, 0.5, 4.0f)), 0);
+
+  // Ancient debris is the same 1200 and is *not* in the tag — the wiki's own
+  // list of what a blue skull opens (obsidian, ancient debris, netherite
+  // blocks) — so the cap is what makes the difference there.
+  CHECK(!block_has_tag(kBlockTagWitherImmune, "minecraft:ancient_debris"));
+  NameWorld debris = floor_of("minecraft:ancient_debris");
+  ExplosionLevel capped_debris = debris.level(0.0);
+  capped_debris.resistance_cap = kWitherSkullChargedResistance;
+  CHECK(broken_cells_at_floor(explosion_blocks(capped_debris, 0.5, 0.5, 0.5, 4.0f)) > 0);
+
+  // Every row the table does carry at 3,600,000 is in the tag; the two tag
+  // members the table gives something else are the ones above (`moving_piston`
+  // is a technical block with -1 and is not placed by this world).
+  for (const char* name : {"minecraft:barrier", "minecraft:bedrock", "minecraft:end_portal",
+                           "minecraft:end_portal_frame", "minecraft:end_gateway",
+                           "minecraft:command_block", "minecraft:chain_command_block",
+                           "minecraft:structure_block", "minecraft:jigsaw", "minecraft:light",
+                           "minecraft:test_block", "minecraft:test_instance_block"})
+    CHECK(block_has_tag(kBlockTagWitherImmune, name));
+  NameWorld bedrock = floor_of("minecraft:bedrock");
+  ExplosionLevel capped_bedrock = bedrock.level(0.0);
+  capped_bedrock.resistance_cap = kWitherSkullChargedResistance;
+  CHECK_EQ(broken_cells_at_floor(explosion_blocks(capped_bedrock, 0.5, 0.5, 0.5, 4.0f)), 0);
 }
 
 static void test_seen_percent() {
@@ -432,6 +498,7 @@ static void test_explosion_shuffle() {
 int main() {
   test_blast_resistance_table();
   test_explosion_rays();
+  test_blue_skull_resistance_cap();
   test_seen_percent();
   test_damage_and_knockback();
   test_primed_tnt();

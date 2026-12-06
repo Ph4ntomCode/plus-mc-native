@@ -510,9 +510,12 @@ void shoot_arrow(Projectile& projectile, ProjectileKind kind, const ItemStack& w
 
 void launch_wither_skull(Projectile& projectile, int32_t owner_entity_id, double owner_x,
                          double owner_y, double owner_z, float owner_yaw, float owner_pitch,
-                         const double unit_draws[6]) {
+                         bool charged, const double unit_draws[6]) {
   projectile.kind = ProjectileKind::kWitherSkull;
   projectile.owner_entity_id = owner_entity_id;
+  // `setDangerous(charged)`: the blue skull's own inertia and blast, read by the
+  // tick rather than fixed here.
+  projectile.charged = charged;
   projectile.x = owner_x;
   projectile.y = owner_y;
   projectile.z = owner_z;
@@ -936,10 +939,12 @@ bool tick_throwable(Projectile& projectile, const ProjectileEnvironment& env,
 
 // `WitherSkull.tick`: `AbstractHurtingProjectile`'s move-then-inertia order,
 // with no gravity, and a first hit that spends the skull whatever it struck. The
-// damage is the class's flat 8 through `minecraft:wither_skull`; a charged (blue)
-// skull is a different entity and is not modelled.
+// damage is the class's flat 8 through `minecraft:wither_skull`; the blue skull
+// (setDangerous) is the same hit flown with the 0.73 inertia and leaving a blast
+// whose resistance cap opens obsidian.
 bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
                        ProjectileTickReport* report) {
+  const double inertia = projectile.charged ? kWitherSkullChargedDrag : kWitherSkullDrag;
   const double dx = projectile.vx;
   const double dy = projectile.vy;
   const double dz = projectile.vz;
@@ -962,6 +967,12 @@ bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
     impact.x = hit_x;
     impact.y = hit_y;
     impact.z = hit_z;
+    // `WitherSkull.onHit`: the blast is the same on a block and on an entity, and
+    // it is resolved after the hit above (`super.onHit` dispatches to
+    // `onHitEntity`/`onHitBlock` first, the explosion second).
+    impact.explosion_power = kWitherSkullExplosionPower;
+    impact.explosion_resistance_cap =
+        projectile.charged ? kWitherSkullChargedResistance : -1.0f;
     if (block.hit)
       fill_block_half(&impact, block, hit_x, hit_y, hit_z);
     if (entity.hit) {
@@ -970,6 +981,10 @@ bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
       impact.target_entity_id = entity.target->entity_id;
       impact.target_is_player = entity.target->is_player;
       impact.damage = kWitherSkullDamage;
+      // `onHitEntity`'s Wither is inside the `if (hurt)` branch, so it has to be
+      // on the impact before the sink that answers that question is asked.
+      impact.wither_ticks = kWitherSkullWitherTicks;
+      impact.wither_amplifier = kWitherSkullWitherAmplifier;
       impact.accepted = env.hurt ? env.hurt(impact) : false;
     }
     projectile.x = hit_x;
@@ -984,9 +999,9 @@ bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
   projectile.x = to_x;
   projectile.y = to_y;
   projectile.z = to_z;
-  projectile.vx *= kWitherSkullDrag;
-  projectile.vy *= kWitherSkullDrag;
-  projectile.vz *= kWitherSkullDrag;
+  projectile.vx *= inertia;
+  projectile.vy *= inertia;
+  projectile.vz *= inertia;
   ++projectile.age;
   if (!projectile.left_owner)
     projectile.left_owner =

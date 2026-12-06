@@ -693,6 +693,102 @@ int main() {
     CHECK_EQ(kSpectralArrowGlowTicks, 200);
   }
 
+  // ---- the wither's skull ----------------------------------------------------
+  {
+    // `WitherBoss.performRangedAttack`: 0.6 from the eye and no pitch offset, so
+    // the spawn point is the eye itself (the arrow's -0.1 is not its own).
+    Projectile skull;
+    launch_wither_skull(skull, /*owner=*/7, 10.0, 64.0, -3.0, /*yaw=*/0.0f, /*pitch=*/0.0f,
+                        /*charged=*/false, kNoDraws);
+    CHECK(skull.kind == ProjectileKind::kWitherSkull);
+    CHECK_EQ(skull.owner_entity_id, 7);
+    CHECK(!skull.charged);
+    CHECK_NEAR(skull.x, 10.0, 1e-9);
+    CHECK_NEAR(skull.y, 64.0, 1e-9);
+    CHECK_NEAR(skull.z, -3.0, 1e-9);
+    CHECK_NEAR(skull.vx, 0.0, 1e-9);
+    CHECK_NEAR(skull.vy, 0.0, 1e-9);
+    CHECK_NEAR(skull.vz, 0.6, 1e-9);
+
+    // The blue skull is the same launch with the class's own inertia: 0.73
+    // against the black skull's 0.95, which is the whole of its flight.
+    Projectile blue;
+    launch_wither_skull(blue, 7, 0.0, 0.0, 0.0, 0.0f, 0.0f, /*charged=*/true, kNoDraws);
+    CHECK(blue.charged);
+    CHECK_NEAR(blue.vz, 0.6, 1e-9);
+    std::vector<Projectile> black_flight{skull};
+    std::vector<Projectile> blue_flight{blue};
+    ProjectileEnvironment open;
+    tick_projectiles(black_flight, open);
+    tick_projectiles(blue_flight, open);
+    CHECK_NEAR(black_flight[0].vz, 0.6 * kWitherSkullDrag, 1e-12);
+    CHECK_NEAR(blue_flight[0].vz, 0.6 * kWitherSkullChargedDrag, 1e-12);
+
+    // `WitherSkull.onHit` explodes on *any* hit, so a wall carries the blast
+    // with it and the skull is spent there. A black skull caps nothing.
+    Projectile into_wall;
+    into_wall.entity_id = 3;
+    into_wall.kind = ProjectileKind::kWitherSkull;
+    into_wall.vz = 3.0; // a tick's flight reaches the wall at z = 1
+    into_wall.age = 5;
+    std::vector<Projectile> walled{into_wall};
+    ProjectileEnvironment wall;
+    wall.is_solid = [](int, int, int z) { return z >= 1; };
+    const ProjectileTickReport hit = tick_projectiles(walled, wall);
+    CHECK_EQ(walled.size(), 0u);
+    CHECK_EQ(hit.impacts.size(), 1u);
+    CHECK(hit.impacts[0].hit_block);
+    CHECK(hit.impacts[0].discarded);
+    CHECK_NEAR(hit.impacts[0].explosion_power, kWitherSkullExplosionPower, 1e-9);
+    CHECK(hit.impacts[0].explosion_resistance_cap < 0.0f);
+    // Nothing living was struck, so the Wither has nobody to land on.
+    CHECK_EQ(hit.impacts[0].wither_ticks, 0);
+
+    // The blue skull's blast is what opens obsidian: the same power, and the
+    // resistance cap `getEffectiveExplosionResistance` overrides.
+    Projectile blue_wall;
+    blue_wall.entity_id = 4;
+    blue_wall.kind = ProjectileKind::kWitherSkull;
+    blue_wall.charged = true;
+    blue_wall.vz = 3.0;
+    blue_wall.age = 5;
+    std::vector<Projectile> blue_walled{blue_wall};
+    const ProjectileTickReport blue_hit = tick_projectiles(blue_walled, wall);
+    CHECK_EQ(blue_hit.impacts.size(), 1u);
+    CHECK_NEAR(blue_hit.impacts[0].explosion_power, kWitherSkullExplosionPower, 1e-9);
+    CHECK_NEAR(blue_hit.impacts[0].explosion_resistance_cap, kWitherSkullChargedResistance, 1e-9);
+
+    // An entity hit: the flat 8 through `minecraft:wither_skull`, the Wither II
+    // on the branch the hurt landed in, and the blast after it.
+    std::vector<Projectile> at_mob{flying_arrow(0.0, 10.0, 0.0, 0.0, 0.0, 0.6)};
+    at_mob[0].kind = ProjectileKind::kWitherSkull;
+    at_mob[0].base_damage = 0.0; // the skull's number is the class's flat 8
+    ProjectileEnvironment env;
+    env.targets.push_back(target(11, 0.0, 10.0, 1.0));
+    env.hurt = [](const ProjectileImpact&) { return true; };
+    const ProjectileTickReport skull_hit = tick_projectiles(at_mob, env);
+    CHECK_EQ(skull_hit.impacts.size(), 1u);
+    CHECK(skull_hit.impacts[0].hit_entity);
+    CHECK(skull_hit.impacts[0].accepted);
+    CHECK_NEAR(skull_hit.impacts[0].damage, kWitherSkullDamage, 1e-9);
+    CHECK_EQ(skull_hit.impacts[0].wither_ticks, kWitherSkullWitherTicks);
+    CHECK_EQ(skull_hit.impacts[0].wither_amplifier, kWitherSkullWitherAmplifier);
+    CHECK_NEAR(skull_hit.impacts[0].explosion_power, kWitherSkullExplosionPower, 1e-9);
+
+    // The Wither rides on the impact *before* the sink is asked, so a refused
+    // hit is a hit the effect can still be read off — the sink is what decides
+    // whether it lands, and this test is that the field is there to decide on.
+    std::vector<Projectile> refused{flying_arrow(0.0, 10.0, 0.0, 0.0, 0.0, 0.6)};
+    refused[0].kind = ProjectileKind::kWitherSkull;
+    ProjectileEnvironment closed;
+    closed.targets.push_back(target(11, 0.0, 10.0, 1.0));
+    closed.hurt = [](const ProjectileImpact&) { return false; };
+    const ProjectileTickReport refused_hit = tick_projectiles(refused, closed);
+    CHECK_EQ(refused_hit.impacts.size(), 1u);
+    CHECK(!refused_hit.impacts[0].accepted);
+    CHECK_EQ(refused_hit.impacts[0].wither_ticks, kWitherSkullWitherTicks);
+  }
+
   if (failures == 0) {
     std::printf("PASS: projectile unit tests\n");
     return 0;

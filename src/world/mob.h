@@ -272,6 +272,11 @@ constexpr int kWitherShieldTicks = 220;
 constexpr float kWitherShieldExplosionPower = 7.0f;
 constexpr int kWitherSkullIntervalTicks = 40;
 constexpr double kWitherSkullRange = 40.0;
+// `WitherBoss.performRangedAttack`'s main head: `random.nextFloat() < 0.001f`
+// makes the shot a blue (`setDangerous`) skull instead of a black one. The roll
+// is one draw on the tick's own stream, before the launch's six, exactly where
+// vanilla takes it.
+constexpr double kWitherSkullChargedChance = 0.001;
 
 // `EnderDragon`'s fight, reduced to the phases this engine simulates: a long
 // circling turn, a dive at the target, a landing at half health and a takeoff
@@ -626,6 +631,9 @@ struct MobShot {
   MobShotKind kind = MobShotKind::kArrow;
   double x = 0.0, y = 0.0, z = 0.0; // the shooter's eye position
   float yaw = 0.0f, pitch = 0.0f;
+  // `WitherSkull.setDangerous`: the 1-in-1000 blue skull. False for an arrow,
+  // which has no such bit.
+  bool charged = false;
 };
 
 // The wither's spawn shield ending: `WitherBoss.customServerAiStep` calls
@@ -803,6 +811,14 @@ bool mob_deflects_projectiles(const Mob& mob);
 MobHurtResult hurt_mob(Mob& mob, float damage, int32_t attacker_entity_id,
                        std::string_view attacker_name, double knockback, double knockback_x,
                        double knockback_z, bool bypasses_armor = false);
+
+// `LivingEntity.heal(float)`: a mob that is still alive gains `amount`, clamped
+// to its type's maximum; one already at zero gains nothing (the `getHealth() >
+// 0` gate). It is deliberately not part of the hurt pipeline — no event and no
+// packet — because vanilla's own callers are not: the skull's kill branch,
+// regeneration and a crystal's beam all just move the number, and the tick's
+// health diff is what publishes it.
+void mob_heal(Mob& mob, float amount);
 
 // `WitherBoss`'s two server-side predicates. The arrow armour is
 // `getHealth() <= getMaxHealth() / 2.0F` — the same threshold the client's

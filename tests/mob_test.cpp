@@ -39,6 +39,7 @@
 #include "world/loot.h"
 #include "world/mob.h"
 #include "world/mob_category.h"
+#include "world/projectile.h"
 
 using namespace mc::world;
 
@@ -948,6 +949,65 @@ void test_wither_armour_phase() {
   CHECK(!mob_wither_powered(pig));
   CHECK(!mob_deflects_projectiles(pig));
   CHECK_NEAR(mob_armor_value(pig), 0.0f, 1e-6);
+}
+
+void test_wither_charged_skull() {
+  // `WitherBoss.performRangedAttack`'s `random.nextFloat() < 0.001f`: the main
+  // head's shot is a blue skull on that roll and a black one otherwise. The draw
+  // is the tick's own uniform stream, so the test owns it.
+  auto volley = [](double draw) {
+    MobEnvironment env = flat_world();
+    env.players.push_back(player_at(8.5, 1.0, 0.5));
+    env.unit_random = [draw] { return draw; };
+    std::vector<Mob> mobs{make_mob("wither", 0.5, 1.0, 0.5)};
+    // Tick 1 is the scan, tick 2 the goal's first volley (the ranged tests' own
+    // ordering), and the wither has no shield here so nothing is skipped.
+    tick_mobs(mobs, env);
+    return tick_mobs(mobs, env);
+  };
+
+  const MobTickReport charged = volley(0.0005);
+  CHECK_EQ(charged.shots.size(), 1);
+  CHECK(charged.shots[0].kind == MobShotKind::kWitherSkull);
+  CHECK(charged.shots[0].charged);
+
+  const MobTickReport plain = volley(0.5);
+  CHECK_EQ(plain.shots.size(), 1);
+  CHECK(!plain.shots[0].charged);
+  // The roll is the interval's, not an extra shot: either way one skull a tick
+  // the forty-tick clock is due.
+  CHECK_EQ(kWitherSkullIntervalTicks, 40);
+}
+
+void test_wither_skull_kill_heal() {
+  // `WitherSkullEntity.onEntityHit`'s kill branch hands the skull's owner
+  // `heal(5.0F)`, and `LivingEntity.heal` is the plain clamped add — the rule
+  // itself, without the session's "did the hit kill" decision.
+  Mob wither = make_mob("wither", 0.5, 1.0, 0.5);
+  CHECK_NEAR(wither.type->max_health, 300.0f, 1e-6);
+  CHECK(hurt_mob(wither, 100.0f, 100, "Steve", 0.0, 0.0, 0.0).accepted);
+  const float wounded = wither.health;
+  CHECK(wounded < wither.type->max_health);
+  mob_heal(wither, kWitherSkullKillHeal);
+  CHECK_NEAR(wither.health - wounded, 5.0f, 1e-6);
+
+  // Near the top the add is clamped to the type's maximum, not over it.
+  wither.health = wither.type->max_health - 1.0f;
+  mob_heal(wither, kWitherSkullKillHeal);
+  CHECK_NEAR(wither.health, wither.type->max_health, 1e-6);
+
+  // `heal` is gated on health being above zero: a corpse gains nothing.
+  Mob dead = make_mob("pig", 0.5, 1.0, 0.5);
+  CHECK(hurt_mob(dead, 1000.0f, 100, "Steve", 0.0, 0.0, 0.0).died);
+  mob_heal(dead, kWitherSkullKillHeal);
+  CHECK_NEAR(dead.health, 0.0f, 1e-6);
+
+  // The 5.0 belongs to the skull, not to the wither: any living owner heals
+  // (a pig's pool is 10, so it is taken down to 4 to leave the whole 5 room).
+  Mob pig = make_mob("pig", 0.5, 1.0, 0.5);
+  pig.health = 4.0f;
+  mob_heal(pig, kWitherSkullKillHeal);
+  CHECK_NEAR(pig.health, 9.0f, 1e-6);
 }
 
 void test_hurt_knockback_and_death() {
@@ -2526,6 +2586,8 @@ int main() {
   test_stuck_detection_never_fires_on_a_walk();
   test_hurt_armour_and_window();
   test_wither_armour_phase();
+  test_wither_charged_skull();
+  test_wither_skull_kill_heal();
   test_hurt_knockback_and_death();
   test_fall_damage_kills();
   test_below_world_discard();
