@@ -163,57 +163,91 @@ void check_shapes() {
     }
   }
 
-  // Walking off a slab and into a straight stair's step. The slab puts the feet
-  // half a block up; the step then stops the box in the middle of its cell
-  // (2.5 - 0.3), where a cube would have stopped it at the cell face long
-  // before, on the slab's top.
-  const mc::client::ShapeQuery shapes = [](int, int y, int z) {
-    if (y <= 63) {
-      mc::client::BlockShape floor;
-      floor.count = 1;
-      return floor;
-    }
-    if (y == 64 && z == 1)
-      return mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false");
-    if (y == 64 && z == 2)
-      return mc::client::block_shape("minecraft:oak_stairs",
-                                     "facing=south,half=bottom,shape=straight");
-    return mc::client::BlockShape{};
+  // Auto-step (14C-7): a grounded walk climbs a shape up to vanilla's 0.6, so
+  // the slab's half and a stair's second half are walked up, while a full cube
+  // and a box taller than the step still stop the walk at their face. The floor
+  // is the unit cube below y 64, and each path puts one block in the cell at
+  // z = 1.
+  const auto path = [](mc::client::BlockShape block) {
+    return [block](int, int y, int z) {
+      if (y <= 63) {
+        mc::client::BlockShape floor;
+        floor.count = 1;
+        return floor;
+      }
+      return y == 64 && z == 1 ? block : mc::client::BlockShape{};
+    };
   };
-  // The control: the same slab to stand on, but a full cube where the stair is.
-  const mc::client::ShapeQuery cube_wall = [](int, int y, int z) {
-    if (y == 64 && z == 1)
-      return mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false");
-    mc::client::BlockShape shape;
-    shape.count = (y <= 63 || (y == 64 && z == 2)) ? 1 : 0;
-    return shape;
+  mc::client::PlayerInput walk_into;
+  walk_into.forward = true;
+  const auto crossed = [&walk_into](mc::client::PlayerState* player, int ticks,
+                                    const mc::client::ShapeQuery& shapes) {
+    for (int i = 0; i < ticks; ++i)
+      mc::client::step_player(player, walk_into, 1.0 / 60.0, shapes);
   };
+  const auto standing = [] {
+    mc::client::PlayerState player;
+    player.x = 0.5;
+    player.y = 64.0;
+    player.z = 0.5;
+    return player;
+  };
+
+  // The slab's own top is still what a fall lands on.
+  const mc::client::ShapeQuery slab_path = path(
+      mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false"));
   mc::client::PlayerState on_slab;
   on_slab.x = 0.5;
   on_slab.y = 66.0;
   on_slab.z = 1.5;
   for (int i = 0; i < 120; ++i)
-    mc::client::step_player(&on_slab, {}, 1.0 / 60.0, shapes);
+    mc::client::step_player(&on_slab, {}, 1.0 / 60.0, slab_path);
   check_near(on_slab.y, 64.5, 1e-4, "a fall lands on the slab's own top, not the cube's");
-  mc::client::PlayerInput walk_into;
-  walk_into.forward = true;
-  for (int i = 0; i < 120; ++i)
-    mc::client::step_player(&on_slab, walk_into, 1.0 / 60.0, shapes);
-  check_near(on_slab.z, 2.2, 1e-3, "the step stops the walk in the middle of its cell");
-  check_near(on_slab.y, 64.5, 1e-4, "the walk stays on the slab and step tops");
 
-  mc::client::PlayerState at_cube;
-  at_cube.x = 0.5;
-  at_cube.y = 66.0;
-  at_cube.z = 1.5;
-  for (int i = 0; i < 120; ++i)
-    mc::client::step_player(&at_cube, {}, 1.0 / 60.0, cube_wall);
-  check_near(at_cube.y, 64.5, 1e-4, "the control lands on the same slab");
-  for (int i = 0; i < 120; ++i)
-    mc::client::step_player(&at_cube, walk_into, 1.0 / 60.0, cube_wall);
-  check_near(at_cube.z, 1.7, 1e-3, "a cube stops the same walk at the cell face");
+  // The same slab from the floor is a 0.5 step up.
+  mc::client::PlayerState onto_slab = standing();
+  crossed(&onto_slab, 12, slab_path);
+  check_near(onto_slab.y, 64.5, 1e-4, "a grounded walk steps up onto a slab");
+  check(onto_slab.z > 1.0, "the walk crossed the slab's face instead of stopping at it");
 
-  std::printf("  shapes: slabs are their half, stairs base+step+corner, and a walk into a step stops at its face\n");
+  // The step is for a walk that started on the ground. The same face taken in
+  // mid-air is not a step: the move stops at the face and the body keeps
+  // falling, so a jump cannot climb a slab's side.
+  mc::client::PlayerState airborne = standing();
+  airborne.y = 64.2; // overlapping the slab's half vertically, off the floor
+  airborne.on_ground = false;
+  crossed(&airborne, 3, slab_path);
+  check_near(airborne.z, 0.7, 1e-3, "an airborne walk stops at the slab's face");
+  check(airborne.y < 64.5, "an airborne walk is not stepped onto the slab");
+
+  // A straight stair is two of those steps: the base, then the step.
+  const mc::client::ShapeQuery stair_path = path(mc::client::block_shape(
+      "minecraft:oak_stairs", "facing=south,half=bottom,shape=straight"));
+  mc::client::PlayerState up_stair = standing();
+  for (int i = 0; i < 60 && up_stair.y < 64.9; ++i)
+    mc::client::step_player(&up_stair, walk_into, 1.0 / 60.0, stair_path);
+  check_near(up_stair.y, 65.0, 1e-4, "a stair's base and its step are two 0.5 climbs");
+  check(up_stair.z > 1.1 && up_stair.z < 1.6, "the second climb happened at the step's face");
+
+  // A full cube is taller than the step, so the lifted move is blocked too and
+  // the walk stops where it always did: at the cell face.
+  mc::client::BlockShape cube;
+  cube.count = 1;
+  mc::client::PlayerState at_cube = standing();
+  crossed(&at_cube, 12, path(cube));
+  check_near(at_cube.z, 0.7, 1e-3, "a full cube still stops the walk at its face");
+  check_near(at_cube.y, 64.0, 1e-4, "a full cube is not stepped onto");
+
+  // And so is anything above the 0.6 step, even by a hair.
+  mc::client::BlockShape taller;
+  taller.count = 1;
+  taller.boxes[0].hi[1] = 0.65;
+  mc::client::PlayerState at_taller = standing();
+  crossed(&at_taller, 12, path(taller));
+  check_near(at_taller.z, 0.7, 1e-3, "a box above the step height stops the walk");
+  check_near(at_taller.y, 64.0, 1e-4, "a box above the step height is not climbed");
+
+  std::printf("  shapes: slabs are their half, stairs base+step+corner, and a grounded auto-step climbs a half but not a cube\n");
 }
 
 void check_reconciliation() {

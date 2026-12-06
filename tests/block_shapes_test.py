@@ -11,12 +11,12 @@ is at its own height. `--world-shapes` drives the frame loop itself on a fixed
 
   * the fall lands on the slab's own top — half a block above its base, where a
     cube would have put the feet a whole block up;
-  * the walk crosses from the slab onto the stair's base and stops at the step's
-    face, 0.8 into the stair's cell. The command can only set a block's default
-    state, so the stair faces north and the walk goes backwards; the step's far
-    face is at 0.5 from the cell's north edge, and the box's half width puts its
-    centre at 0.8. A full cube would have stopped the walk at 1.3, beyond the
-    cell, with the feet 0.5 higher.
+  * the walk crosses from the slab onto the stair's base at the same height, and
+    then climbs the step, another half block up, ending with the feet a whole
+    block above the stair's base just past the step's face. The command can
+    only set a block's default state, so the stair faces north and the walk
+    goes backwards. Without auto-step the walk would stop at the step's face
+    with the feet still at the base's half, which is what 14C-6 saw.
 
 The boxes themselves — all four facings, both halves, inner and outer corners —
 are pinned by `plusmc-client-player-test` (`check_shapes`); this run pins the
@@ -98,16 +98,18 @@ def main() -> int:
 
             # The slab's own top: half a block up, not the cube's whole one.
             assert 0.45 < slab_y < 0.55, (slab_y, report)
-            # Walking onto the stair kept that height: the base's top is the
-            # same half block, so the client is sliding over it, not stepping up.
-            assert 0.45 < step_y < 0.55, (step_y, report)
+            # The stair's base is the same half block as the slab, so crossing
+            # onto it is free; the step is a further 0.5, which the auto-step
+            # climbs. The feet therefore end a whole block above the stair's
+            # base, on the step's own top.
+            assert 0.95 < step_y < 1.05, (step_y, report)
             # The step occupies the north half of the stair's cell (the default
-            # facing), so the walk coming from the south stops with the box's
-            # centre 0.8 into the cell — half a block past the cell's south
-            # face, which is where a full cube would have stopped it (1.3).
-            assert 0.75 < step_z < 0.85, (step_z, report)
-            print(f"  slab top {slab_y:.2f} above its base, walk stopped at "
-                  f"z +{step_z:.2f} of the stair cell with feet {step_y:.2f} up")
+            # facing), and the climb happens when the box's centre reaches 0.8
+            # into the cell; the lifted move carries it a little past that, onto
+            # the step's top.
+            assert 0.6 < step_z < 0.85, (step_z, report)
+            print(f"  slab top {slab_y:.2f} above its base, walk climbed the stair "
+                  f"to z +{step_z:.2f} with feet {step_y:.2f} up")
             assert image.exists() and image.stat().st_size > 0
         finally:
             if proc is not None:

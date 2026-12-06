@@ -405,8 +405,21 @@ over a cube stops at 1.7; `block-shapes` (`block_shapes_test.py`,
 default stair in the air, the loop falls onto the slab's top (0.5, not the
 cube's 1.0) and walks backwards into the step, stopping 0.8 into the stair's
 cell where a cube would stop it at 1.3. Fences, walls and the rest are still
-cubes, and there is still no auto-step, so a slab is something to fall onto, not
-to walk up. Details: `docs/PHASE14.md` §2m.
+cubes. Details: `docs/PHASE14.md` §2m.
+**Status (14C-7):** a grounded walk auto-steps up to vanilla's 0.6
+(`kPlayerStepHeight`): a blocked horizontal sweep retries the same move lifted
+by the step height, then settles onto the shape's own top, so a slab's half and
+a stair's step are walked up while a full cube or anything over 0.6 still stops
+the walk. It runs inside `step_player`, on the same `ShapeQuery`, so a replayed
+input and a live frame step alike, and only from the ground: the same face
+taken in mid-air is not a step. `check_shapes` pins a slab climb, the stair's
+base-then-step climb to 65.0, an airborne walk refusing that slab face, and the
+cube and a 0.65 box stopping at the face with the feet unmoved; `block-shapes`
+now ends when the shape smoke's walk stands on the stair's own step top — feet
+1.0 above the stair's base at 0.78 into the cell, where 14C-6 stopped at the
+face with the feet at 0.5 — and a climb that never completes fails at 90 ticks
+with its own message instead of the 900-tick ceiling. Details:
+`docs/PHASE14.md` §2n.
 
 A window's content or slot packet touches the window's own state id and slots,
 never the player menu's. Details: `docs/PHASE14.md` §2k.

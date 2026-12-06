@@ -1066,18 +1066,17 @@ entry has no cell buffer, and a block update into it (a block placed in open
 air) was dropped — the store now materialises the section, and `id_at` reads a
 uniform section as its one palette entry.
 
-Not claimed: fences, walls, chests, doors and the rest are still the unit cube;
-a slab is not step-up-able (the client still has no auto-step), so at ground
-level it is a wall it can stop against, and the check stands on it only by
-falling onto it.
+Not claimed: fences, walls, chests, doors and the rest are still the unit cube.
+At that slice a slab was also not walk-up-able: the shapes were right and still
+stopped the walk. 14C-7 (§2n) adds vanilla's 0.6 step on this same query path,
+so the slab is climbed rather than fallen onto.
 
 The shapes are pinned by `ctest -R client-player` (`check_shapes`): every stair
 variant — 5 shapes × 4 facings × both halves — is rasterised onto the half-cell
 grid and compared with an 8-bit mask per variant taken from the 26.3 model data
 above, so a corner or hanging-half error fails with the variant's name; then the
-three slab types, and a walk that lands on a slab's top, stops at a stair's step
-face mid-cell — 2.2 — where the same walk over a cube stops at the cell face,
-1.7. The wire check is `ctest -R block-shapes`, which drives the frame loop
+three slab types, and a fall that lands on a slab's own top. The walk checks
+moved to 14C-7 (§2n) when the step changed what a walk into a stair does. The wire check is `ctest -R block-shapes`, which drives the frame loop
 (`--world-shapes`) while the server's own `/setblock` puts a slab and a default
 (north-facing) stair in the air above the spawn, the client `/tp`s above the
 slab, falls, and walks backwards into the stair's step:
@@ -1090,16 +1089,71 @@ $ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/p
 block shapes: all checks passed
 ```
 
-The fall lands at the slab's own top (0.5, not the cube's 1.0), the walk keeps
-that height across the stair's full half (its base's top is the same 0.5) and
-stops at the step's face — 0.8 into the cell, where a cube would have stopped it
-at 1.3, past the cell's far face. The command can only set a block's *default*
-state (the parser accepts integer and boolean properties, not enums), which is
-why the stair is the default facing; the other facings are the unit test's.
-Turning `_stairs` back into the cube (one `ends_with` mutation) fails the unit
-test's stair checks and this run at the step assertion — the walk then stops at
-1.3, the cube's face; the mutant was built and run, then the file was restored
-with `cp` and `cmp`.
+The fall lands at the slab's own top (0.5, not the cube's 1.0), and at that
+slice the walk kept that height across the stair's full half and stopped at the
+step's face — 0.8 into the cell, where a cube would have stopped it at 1.3, past
+the cell's far face. (14C-7 leaves the same contact point but climbs it: the same
+run now ends on the step's top, §2n.) The command can only set a block's
+*default* state (the parser accepts integer and boolean properties, not enums),
+which is why the stair is the default facing; the other facings are the unit
+test's. Turning `_stairs` back into the cube (one `ends_with` mutation) fails the
+unit test's stair checks and this run at the step assertion; the mutant was
+built and run, then the file was restored with `cp` and `cmp`.
+
+## 2n. Auto-step (14C-7)
+
+14C-6 gave every block its own faces, but a grounded walk still stopped at a
+slab or a stair: the shapes were right and still acted as walls. This slice is
+the 0.6 step vanilla gives the player (`maxUpStep`), taken on the same
+`ShapeQuery` path so a replayed input and a live frame step identically.
+
+`move_axis` now reports whether a box stopped it, and keeps its velocity rule
+behind a flag (`stop`) so a trial move does not zero the walk. `step_up` is
+the step: after a grounded horizontal sweep is blocked, it lifts a copy of the
+frame's starting state by `kPlayerStepHeight` (0.6), retries the same two axis
+sweeps there, and settles back down with the same bisecting sweep, landing on
+the shape's own top face rather than 0.1 above it. Three refusals keep it
+honest: an obstacle that blocks the lifted move too (a full cube from the floor,
+or any box over 0.6), a settle that finds no surface above the old feet, and a
+frame that did not start on the ground. `step_player` remembers whether the
+frame started on the ground before it clears `on_ground` for gravity — that
+saved flag is what the step is conditional on, so a walk into the same face in
+mid-air is not a step.
+
+The unit test (`check_shapes`) now walks rather than only falls: from the floor,
+a bottom slab's 0.5 is climbed (feet 64.5, and the walk crosses its face), a
+straight stair is climbed in two halves to 65.0, a full cube and a crafted
+0.65-high box still stop the walk at 0.7 with the feet at 64.0 — one pre-set
+`BoxShape` height pins that the threshold is 0.6 and not "any box" — and the
+same slab face taken from a body already overlapping it in mid-air stops at
+0.7 with the feet still below the top, pinning the grounded gate.
+
+The real-server check is the same `--world-shapes` scene as 14C-6 (`/setblock`
+a bottom slab and a default north-facing stair in the air, `/tp` above the slab,
+fall, then walk backwards into the stair), but it ends the first frame the feet
+stand on the step's own top — above `shape_slab_top + 0.49`, so a part-way
+climb cannot pass for one — instead of after a fixed 90 ticks. A walk that never
+gets there now fails at 90 ticks with `the walk did not climb the stair's step`,
+not at the 900-tick ceiling:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 58107
+  35 frames, 10 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk climbed the stair to z +0.78 with feet 1.00 up
+block shapes: all checks passed
+```
+
+The feet are a whole block above the stair's base — the base's own 0.5 plus the
+step's 0.5 — at 0.78 into the cell, where 14C-6 ended at 0.80 with the feet at
+0.50: the same contact, now climbed. Removing the `step_up` call stops the walk
+at 0.80 with the feet still at 0.50. A mutant doing exactly that (the lift
+reduced to zero) fails the four climb checks at 64.0 and never reaches the
+step: the smoke stands at the face until the 90-tick bound and
+reports `the walk did not climb the stair's step`, the `world_error` the test
+fails on. It was built and run, then restored with `cp` and `cmp`. Fences, walls, chests
+and the rest remain the unit cube, and there is no step-down: gravity still
+handles walking off a ledge.
 
 ## 3. Evidence
 
@@ -1693,8 +1747,10 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    teleport now has its smoke (`tests/position_reconcile_test.py`, which drives
    the loop and asks the server's `/tp` to move the player twice), and collision
    now uses a slab's and a stair's own boxes instead of one solid flag (§2m,
-   `--world-shapes`), with a real-server walk into a stair's step. Fences, walls
-   and the rest are still cubes, and auto-step is still missing.
+   `--world-shapes`), with a real-server walk into a stair's step. Auto-step is
+   done too (§2n, 14C-7): a grounded walk climbs a slab or a stair's step, and
+   the same server run now ends on the step's top. Fences, walls and the rest
+   are still cubes.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

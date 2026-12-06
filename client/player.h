@@ -89,6 +89,9 @@ constexpr double kPlayerSprintSpeed = 5.612;
 constexpr double kPlayerGravity = 32.0;
 constexpr double kPlayerJumpVelocity = 8.4;
 constexpr double kPlayerTerminalVelocity = 78.4;
+// Vanilla's `maxUpStep`: a grounded horizontal move climbs a surface up to this
+// much higher — a slab's half, a stair's step, or a full block from a slab top.
+constexpr double kPlayerStepHeight = 0.6;
 
 // True when the player's 0.6 x 1.8 x 0.6 box at (x, feet y, z) overlaps any
 // box of any cell the query describes. A box resting exactly on a shape's top
@@ -96,7 +99,8 @@ constexpr double kPlayerTerminalVelocity = 78.4;
 bool player_box_collides(double x, double y, double z, const ShapeQuery& shapes);
 
 // One input step. `dt` is in seconds; long frames are subdivided so a fast
-// fall cannot tunnel through a floor.
+// fall cannot tunnel through a floor, and a blocked walk while grounded tries
+// vanilla's auto-step before the vertical sweep.
 void step_player(PlayerState* player, const PlayerInput& input, double dt,
                  const ShapeQuery& shapes);
 

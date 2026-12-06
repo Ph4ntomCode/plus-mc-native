@@ -1333,9 +1333,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   // fixed 1/60 s step, but the geometry comes off the server. The client asks
   // its own /setblock for a bottom slab and a straight stair hanging in the air,
   // then /tp's itself above the slab: the fall must land on the slab's own top
-  // (half a block, not the cube's whole one), and a walk forward must stop at
-  // the stair's step face in the middle of its cell, where a full cube would
-  // have stopped it at the cell's near face.
+  // (half a block, not the cube's whole one), and a walk backwards must climb
+  // from the slab onto the stair's step, another half block up — the auto-step
+  // (0.6) crossing a face a stop-at-the-face client would not. The climb is the
+  // step's own top, not part of the way up it.
   const bool shapes_scripted = options.world_shapes && window == nullptr;
   int shape_tick = 0;
   int shape_phase = 0;
@@ -1597,12 +1598,23 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             }
             break;
           case 3:
-            // Ninety ticks is far more than the 0.7 blocks to the step; the
-            // client stops on the face and stays there.
-            if (shape_tick >= 90) {
+            // The step is another 0.5 above the base the walk is already on, so
+            // vanilla's 0.6 auto-step carries the player onto its top: the walk
+            // ends the first frame the feet are on that top, before the step's
+            // far edge is crossed. The threshold is the step's own 0.5, not a
+            // part-way height, so half a climb cannot pass for one.
+            if (player.on_ground && player.y > shape_slab_top + 0.49) {
               out.shape_step_z = player.z;
               out.shape_step_y = player.y;
               out.shape_final = true;
+              quit = true;
+            } else if (shape_tick > 90) {
+              // Long enough to cross the 0.8 to the face and climb it (about a
+              // dozen ticks); still at the base's height means the step was not
+              // taken. Name that here instead of leaving it to the 900-tick
+              // ceiling, whose message is about scenes that never settled at
+              // all.
+              out.world_error = "the walk did not climb the stair's step";
               quit = true;
             }
             break;

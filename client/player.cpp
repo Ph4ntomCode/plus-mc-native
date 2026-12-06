@@ -59,19 +59,21 @@ int quadrant_of(std::string_view name) {
   return -1;
 }
 
-// Move one axis and stop flush against the first blocking box. Reverting to the
-// last safe position and bisecting gives the same contact point a vanilla axis
-// sweep does, box by box. A zero velocity on contact is what lets the other
-// axis keep sliding along a wall.
-void move_axis(PlayerState* player, int axis, double delta, const ShapeQuery& shapes) {
+// Move one axis and stop flush against the first blocking box, returning whether
+// a box stopped it. Reverting to the last safe position and bisecting gives the
+// contact point a vanilla axis sweep does, box by box. A zero velocity on
+// contact is what lets the other axis keep sliding along a wall; a step's trial
+// move keeps it.
+bool move_axis(PlayerState* player, int axis, double delta, const ShapeQuery& shapes,
+               bool stop = true) {
   if (delta == 0.0)
-    return;
+    return false;
   double* position = axis == 0 ? &player->x : axis == 1 ? &player->y : &player->z;
   double* velocity = axis == 0 ? &player->vx : axis == 1 ? &player->vy : &player->vz;
   const double start = *position;
   *position = start + delta;
   if (!player_box_collides(player->x, player->y, player->z, shapes))
-    return;
+    return false;
 
   double low = 0.0;
   double high = 1.0;
@@ -84,9 +86,31 @@ void move_axis(PlayerState* player, int axis, double delta, const ShapeQuery& sh
       low = middle;
   }
   *position = start + delta * low;
-  *velocity = 0.0;
+  if (stop)
+    *velocity = 0.0;
   if (axis == 1 && delta < 0.0)
     player->on_ground = true;
+  return true;
+}
+
+// Vanilla's auto-step: after a grounded horizontal move is blocked, lift the box
+// by the step height, retry that move there, and settle back down. A taller
+// obstacle blocks the lifted move too, and a settle that finds no surface above
+// the old feet is refused, so only a real step is taken and a full cube still
+// walls the walk. The settle lands the player on the shape's own top face.
+bool step_up(PlayerState* player, const PlayerState& before, double dx, double dz,
+             const ShapeQuery& shapes) {
+  PlayerState lifted = before;
+  lifted.y += kPlayerStepHeight;
+  const bool blocked_x = move_axis(&lifted, 0, dx, shapes, false);
+  const bool blocked_z = move_axis(&lifted, 2, dz, shapes, false);
+  if (blocked_x || blocked_z)
+    return false;
+  move_axis(&lifted, 1, -kPlayerStepHeight, shapes, false);
+  if (lifted.y <= before.y + kEpsilon)
+    return false;
+  *player = lifted;
+  return true;
 }
 
 } // namespace
@@ -164,7 +188,9 @@ void step_player(PlayerState* player, const PlayerInput& input, double dt,
   }
   // Gravity is applied every frame, so a standing player makes a tiny downward
   // move and the floor contact re-grounds them. Walking off a ledge then has no
-  // extra state to clear.
+  // extra state to clear. The step has to remember whether the frame started on
+  // the ground, because that flag is cleared here before the sweeps run.
+  const bool grounded = player->on_ground;
   player->on_ground = false;
   player->vy -= kPlayerGravity * dt;
   player->vy = std::max(player->vy, -kPlayerTerminalVelocity);
@@ -175,8 +201,12 @@ void step_player(PlayerState* player, const PlayerInput& input, double dt,
   const double distance = std::max({std::abs(dx), std::abs(dy), std::abs(dz)});
   const int steps = std::max(1, static_cast<int>(std::ceil(distance / kMaxSubstep)));
   for (int step = 0; step < steps; ++step) {
-    move_axis(player, 0, dx / steps, shapes);
-    move_axis(player, 2, dz / steps, shapes);
+    const PlayerState before = *player;
+    bool blocked = move_axis(player, 0, dx / steps, shapes);
+    if (move_axis(player, 2, dz / steps, shapes))
+      blocked = true;
+    if (blocked && grounded)
+      step_up(player, before, dx / steps, dz / steps, shapes);
     move_axis(player, 1, dy / steps, shapes);
   }
 }

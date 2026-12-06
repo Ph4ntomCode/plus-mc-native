@@ -825,9 +825,9 @@ int main(int argc, char** argv) {
       }
       if (window_summary.shape_slab_y != 0.0)
         std::cout << "shapes: slab top " << window_summary.shape_slab_y << " (base "
-                  << window_summary.shape_cell[1] << "), walk into the stair at ("
+                  << window_summary.shape_cell[1] << "), walked up the stair at ("
                   << window_summary.shape_cell[0] << "," << window_summary.shape_cell[1]
-                  << "," << window_summary.shape_cell[2] << ") stopped at z "
+                  << "," << window_summary.shape_cell[2] << ") to z "
                   << window_summary.shape_step_z << " with feet " << window_summary.shape_step_y
                   << "\n";
       if (window_summary.interact_picks > 0)
