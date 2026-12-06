@@ -1331,17 +1331,22 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int reconcile_settled = 0;     // frames drawn after the second correction
   // The per-shape collision smoke (`--world-shapes`): the same frame loop on a
   // fixed 1/60 s step, but the geometry comes off the server. The client asks
-  // its own /setblock for a bottom slab and a straight stair hanging in the air,
-  // then /tp's itself above the slab: the fall must land on the slab's own top
-  // (half a block, not the cube's whole one), and a walk backwards must climb
-  // from the slab onto the stair's step, another half block up — the auto-step
-  // (0.6) crossing a face a stop-at-the-face client would not. The climb is the
-  // step's own top, not part of the way up it.
+  // its own /setblock for a bottom slab, a straight stair, a stone block level
+  // with the stair's step and a fence on it, all hanging in the air, then /tp's
+  // itself above the slab: the fall must land on the slab's own top (half a
+  // block, not the cube's whole one), a walk backwards must climb from the slab
+  // onto the stair's step, another half block up — the auto-step (0.6) crossing
+  // a face a stop-at-the-face client would not, on the step's own top, not part
+  // of the way up it — and the walk then continues onto the stone and stops at
+  // the fence's post, a 0.25-wide column the walk meets inside the cell rather
+  // than at its face.
   const bool shapes_scripted = options.world_shapes && window == nullptr;
   int shape_tick = 0;
   int shape_phase = 0;
-  int shape_slab[3] = {};  // the slab's cell
-  int shape_stair[3] = {}; // the stair's cell, one block +z
+  int shape_slab[3] = {};   // the slab's cell
+  int shape_stair[3] = {};  // the stair's cell, one block north of the slab
+  int shape_stone[3] = {};  // the full block north of the stair
+  int shape_fence[3] = {};  // the fence standing on the stone
   double shape_slab_top = 0.0;
   if (have_world && shapes_scripted) {
     // The middle of the spawn chunk, well above the surface: neither column is
@@ -1358,10 +1363,24 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     shape_stair[0] = x;
     shape_stair[1] = y;
     shape_stair[2] = z - 1;
+    // North of the stair, a full block whose top is level with the stair's own
+    // top (base +1) and a fence standing on it: the walk that climbed the step
+    // crosses onto the stone without another step and runs into the fence's
+    // post. A fence's collision is its post and 1.5 tall, so the walk stops at
+    // the post's face inside the cell and is not lifted over it.
+    shape_stone[0] = x;
+    shape_stone[1] = y;
+    shape_stone[2] = z - 2;
+    shape_fence[0] = x;
+    shape_fence[1] = y + 1;
+    shape_fence[2] = z - 2;
     shape_slab_top = static_cast<double>(y) + 0.5;
     out.shape_cell[0] = shape_stair[0];
     out.shape_cell[1] = shape_stair[1];
     out.shape_cell[2] = shape_stair[2];
+    out.shape_fence_cell[0] = shape_fence[0];
+    out.shape_fence_cell[1] = shape_fence[1];
+    out.shape_fence_cell[2] = shape_fence[2];
   }
   // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
   // frame lands late by the timer's own overshoot and quietly costs frames.
@@ -1484,9 +1503,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         // only interesting when the client has input the server has not seen.
         input.forward = true;
       } else if (shapes_scripted) {
-        // The shape smoke walks backwards (into the stair north of the slab)
-        // only once it is standing on the slab.
-        input.back = shape_phase == 3;
+        // The shape smoke walks backwards (into the stair north of the slab,
+        // then on into the fence) from the moment it stands on the slab.
+        input.back = shape_phase == 3 || shape_phase == 4;
       }
       // A scripted run steps at a fixed 1/60 s — ticks, not the wall clock, so
       // the snapshot a packet reconciles against is always inside the history
@@ -1561,10 +1580,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         char command[192];
         switch (shape_phase) {
           case 0:
-            // The two shapes first: the landing and the walk both need them.
-            // A plain name is the block's default state (a bottom slab, a stair
-            // facing north with `shape=straight`), which is exactly the geometry
-            // this smoke asks about.
+            // The shapes first: the landing and the walk both need them. A plain
+            // name is the block's default state (a bottom slab, a stair facing
+            // north with `shape=straight`, a stone cube, and a fence with no
+            // connections — its post), which is exactly the geometry this smoke
+            // asks about.
             if (shape_tick < 5)
               break;
             std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_slab",
@@ -1573,15 +1593,23 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_stairs",
                           shape_stair[0], shape_stair[1], shape_stair[2]);
             session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
+                          shape_stone[0], shape_stone[1], shape_stone[2]);
+            session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence",
+                          shape_fence[0], shape_fence[1], shape_fence[2]);
+            session.send_chat(command);
             shape_phase = 1;
             shape_tick = 0;
             break;
-          case 1:
-            // Both block updates are in the store; stand above the slab.
-            if (block_shape_at(world_store, shape_slab[0], shape_slab[1], shape_slab[2]).count >
-                    0 &&
-                block_shape_at(world_store, shape_stair[0], shape_stair[1], shape_stair[2])
-                        .count > 0) {
+          case 1: {
+            // Every block update is in the store; stand above the slab.
+            const int* const placed[] = {shape_slab, shape_stair, shape_stone, shape_fence};
+            bool all_placed = true;
+            for (const int* cell : placed)
+              all_placed =
+                  all_placed && block_shape_at(world_store, cell[0], cell[1], cell[2]).count > 0;
+            if (all_placed) {
               std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f",
                             shape_slab[0] + 0.5, shape_slab_top + 2.0, shape_slab[2] + 0.5);
               session.send_chat(command);
@@ -1589,6 +1617,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
               shape_tick = 0;
             }
             break;
+          }
           case 2:
             // The slab's own top is the landing: half a block above its base.
             if (player.on_ground && std::fabs(player.y - shape_slab_top) < 0.01) {
@@ -1606,8 +1635,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             if (player.on_ground && player.y > shape_slab_top + 0.49) {
               out.shape_step_z = player.z;
               out.shape_step_y = player.y;
-              out.shape_final = true;
-              quit = true;
+              // Keep walking: the step's top is level with the stone north of
+              // it, so the walk crosses onto the stone and reaches the fence.
+              shape_phase = 4;
+              shape_tick = 0;
             } else if (shape_tick > 90) {
               // Long enough to cross the 0.8 to the face and climb it (about a
               // dozen ticks); still at the base's height means the step was not
@@ -1615,6 +1646,23 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
               // ceiling, whose message is about scenes that never settled at
               // all.
               out.world_error = "the walk did not climb the stair's step";
+              quit = true;
+            }
+            break;
+          case 4:
+            // On the step's top and still walking north. The fence's post is
+            // 6..10 px into its cell, so the leading face is 0.375 in and a
+            // 0.3-wide box stops with its centre 0.675 into the cell — where a
+            // cube would have stopped it at 1.3, and a shape low enough to step
+            // would have been climbed. `on_ground` is the stone's or the step's
+            // top and `vz` zero is the sweep that hit the post.
+            if (player.on_ground && player.vz == 0.0 && shape_tick > 1) {
+              out.shape_fence_z = player.z;
+              out.shape_fence_y = player.y;
+              out.shape_final = true;
+              quit = true;
+            } else if (shape_tick > 90) {
+              out.world_error = "the walk did not stop at the fence's post";
               quit = true;
             }
             break;

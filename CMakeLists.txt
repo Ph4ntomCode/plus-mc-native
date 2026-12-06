@@ -1733,11 +1733,12 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/position_reconcile_test.py
               $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
     set_tests_properties(position-reconcile PROPERTIES LABELS "static")
-    # 14C-6/14C-7: per-shape collision and auto-step. The frame loop itself
-    # (--world-shapes) asks the server's own /setblock for a bottom slab and a
-    # straight stair, then falls onto the slab and walks into the stair: the feet
-    # stop half a block up on the slab's top and the walk climbs the stair's
-    # step to its top, not the cell boundary a cube would give.
+    # 14C-6..14C-8: per-shape collision, auto-step, fences and walls. The frame
+    # loop itself (--world-shapes) asks the server's own /setblock for a bottom
+    # slab, a straight stair, a stone block and a fence, then falls onto the slab
+    # and walks: the feet stop half a block up on the slab's top, the walk climbs
+    # the stair's step to its top, and it stops at the fence's post inside its
+    # cell, not the cell boundaries a cube would give.
     add_test(NAME block-shapes
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_shapes_test.py

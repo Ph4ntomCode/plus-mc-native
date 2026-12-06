@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-shape collision on the real client path (14C-6).
+"""Per-shape collision on the real client path (14C-6..14C-8).
 
 A client that treats every `blocksMotion()` block as a full cube is wrong for
-the shapes vanilla gives its own code: a slab is half a cell and a stair's step
-is at its own height. `--world-shapes` drives the frame loop itself on a fixed
-1/60 s step while the server owns the geometry: the client asks the server's own
-`/setblock` for a bottom slab and a straight stair hanging in the air, then
-`/tp`s above the slab and lets the loop fall and walk.
+the shapes vanilla gives its own code: a slab is half a cell, a stair's step is
+at its own height, and a fence is a 0.25-wide post (1.5 tall for collision).
+`--world-shapes` drives the frame loop itself on a fixed 1/60 s step while the
+server owns the geometry: the client asks the server's own `/setblock` for a
+bottom slab, a straight stair, a stone block level with the stair's top and a
+fence on it, all hanging in the air, then `/tp`s above the slab and lets the
+loop fall and walk.
 
   * the fall lands on the slab's own top — half a block above its base, where a
     cube would have put the feet a whole block up;
@@ -16,11 +18,16 @@ is at its own height. `--world-shapes` drives the frame loop itself on a fixed
     block above the stair's base just past the step's face. The command can
     only set a block's default state, so the stair faces north and the walk
     goes backwards. Without auto-step the walk would stop at the step's face
-    with the feet still at the base's half, which is what 14C-6 saw.
+    with the feet still at the base's half, which is what 14C-6 saw;
+  * the walk then crosses onto the stone (level with the step's top) and stops
+    at the fence's post: the feet stay a whole block above the base, but the
+    stop is 0.925 into the fence's cell rather than the cell's face at 1.3,
+    because the post is the 6..10 px column in the middle, not a cube.
 
-The boxes themselves — all four facings, both halves, inner and outer corners —
-are pinned by `plusmc-client-player-test` (`check_shapes`); this run pins the
-ones the server actually sent, through the client's own store and step.
+The boxes themselves — every stair variant, a fence's post and arms, a wall's
+post, arms and `up=false` shape — are pinned by `plusmc-client-player-test`
+(`check_shapes`) against the game's own collision data; this run pins the ones
+the server actually sent, through the client's own store and step.
 
 Run: block_shapes_test.py <plusmc-client> <plusmc>
 """
@@ -95,6 +102,9 @@ def main() -> int:
             slab_y = report["shape_slab_y"] - base
             step_y = report["shape_step_y"] - base
             step_z = report["shape_step_z"] - cell[2]
+            fence_cell = report["shape_fence_cell"]
+            fence_y = report["shape_fence_y"] - base
+            fence_z = report["shape_fence_z"] - fence_cell[2]
 
             # The slab's own top: half a block up, not the cube's whole one.
             assert 0.45 < slab_y < 0.55, (slab_y, report)
@@ -108,8 +118,16 @@ def main() -> int:
             # into the cell; the lifted move carries it a little past that, onto
             # the step's top.
             assert 0.6 < step_z < 0.85, (step_z, report)
+            # The fence's post is 6..10 px into its cell, so the 0.6-wide box
+            # stops with its centre 0.925 into the fence's cell, 0.375 short of
+            # the cell face a cube would have stopped it at (1.3). The feet are
+            # still on the stone, level with the stair's step: a 1.5-tall post
+            # is not something the 0.6 step lifts the walk over.
+            assert 0.9 < fence_z < 0.96, (fence_z, report)
+            assert 0.95 < fence_y < 1.05, (fence_y, report)
             print(f"  slab top {slab_y:.2f} above its base, walk climbed the stair "
-                  f"to z +{step_z:.2f} with feet {step_y:.2f} up")
+                  f"to z +{step_z:.2f} with feet {step_y:.2f} up, then stopped at the "
+                  f"fence post at z +{fence_z:.2f} with feet {fence_y:.2f} up")
             assert image.exists() and image.stat().st_size > 0
         finally:
             if proc is not None:

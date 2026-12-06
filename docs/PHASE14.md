@@ -1066,10 +1066,11 @@ entry has no cell buffer, and a block update into it (a block placed in open
 air) was dropped — the store now materialises the section, and `id_at` reads a
 uniform section as its one palette entry.
 
-Not claimed: fences, walls, chests, doors and the rest are still the unit cube.
-At that slice a slab was also not walk-up-able: the shapes were right and still
-stopped the walk. 14C-7 (§2n) adds vanilla's 0.6 step on this same query path,
-so the slab is climbed rather than fallen onto.
+Not claimed: fences, walls, chests, doors and the rest were still the unit cube
+at that slice — 14C-8 (§2o) gives fences and walls their own boxes. At that slice
+a slab was also not walk-up-able: the shapes were right and still stopped the
+walk. 14C-7 (§2n) adds vanilla's 0.6 step on this same query path, so the slab is
+climbed rather than fallen onto.
 
 The shapes are pinned by `ctest -R client-player` (`check_shapes`): every stair
 variant — 5 shapes × 4 facings × both halves — is rasterised onto the half-cell
@@ -1151,9 +1152,72 @@ at 0.80 with the feet still at 0.50. A mutant doing exactly that (the lift
 reduced to zero) fails the four climb checks at 64.0 and never reaches the
 step: the smoke stands at the face until the 90-tick bound and
 reports `the walk did not climb the stair's step`, the `world_error` the test
-fails on. It was built and run, then restored with `cp` and `cmp`. Fences, walls, chests
-and the rest remain the unit cube, and there is no step-down: gravity still
-handles walking off a ledge.
+fails on. It was built and run, then restored with `cp` and `cmp`. Fences, walls,
+chests and the rest were still the unit cube here — 14C-8 (§2o) takes the fences
+and walls. There is no step-down: gravity still handles walking off a ledge.
+
+## 2o. Fences and walls (14C-8)
+
+The last everyday non-cube states were still the unit cube: a fence walled off a
+whole cell and a wall did too, where vanilla gives each a post and an arm per
+connected side. Their *collision* shapes are not their models: the model draws a
+2-px rail and stops at the cell's top, while the collision box is a 4-px arm and
+stands 1.5 blocks tall — the invisible half above the rail that keeps a fence
+from being jumped. `block_shape` now builds both from the state's own properties
+and the same `ShapeQuery` path, so the step, a live frame and a replay all see
+the same faces:
+
+* `_fence` is a 6..10 px post (0.375..0.625) in both axes plus one 4-px arm per
+  side whose `north`/`east`/`south`/`west` is `true`, each from the edge to the
+  post; all 1.5 tall. A fence with no connections — which is what a bare
+  `/setblock oak_fence` gives — is just its post.
+* `_wall` is a 4..12 px post (0.25..0.75) while `up` is true, plus one 6-px arm
+  (0.3125..0.6875) per side that is not `none`. With the post an arm stops at
+  its face (4 px in from the edge); without it vanilla's arm reaches 11 px in,
+  which is what keeps a post-less run of wall continuous. Both are 1.5 tall,
+  and `low` and `tall` collide identically — the height is the model's
+  difference, not the collision's.
+
+The boxes come from the game's own collision data (the published 1.21.11
+collision shapes, whose geometry 26.3's fence and wall models still draw), not
+from the models, which is why the arms are 4 px and 6 px where the models show
+2 px and 6 px and why nothing stops at 1.0. Because a wall can be a post and
+four arms, `kMaxBlockBoxes` grew from 3 to 5.
+
+The unit test does not compare box *counts* — the client splits the shape
+differently from vanilla — but what the shape occupies: twelve states (a fence
+with none, one, two opposite and four connections; a wall's post, low arm, tall
+arm, opposite arms, four tall arms, the `up=false` empty shape and its
+post-less arms) are sampled on a 1/16 grid at five heights, and every sample
+must be covered exactly when one of vanilla's own boxes covers it. The two
+heights at 1.4 and 1.6 pin the 1.5, and the low/tall pair pins that the two
+collide alike. The walks are pinned too: into a fence post stops the 0.6-wide
+box at 1.075 (the post's face 0.375 in, where a cube stopped at 0.7) and into a
+wall post at 0.95 (its face 0.25 in); neither is climbed, because both are 1.5.
+
+`block-shapes` grew a fourth block north of the stair: a stone cube whose top is
+level with the stair's own top, and a fence on it. The walk that climbed the
+step now continues onto the stone without another step and stops at the fence's
+post, one cell further on:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 53797
+  47 frames, 14 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk climbed the stair to z +0.78 with feet 1.00 up, then stopped at the fence post at z +0.93 with feet 1.00 up
+block shapes: all checks passed
+```
+
+The fence's post is 6..10 px into its cell, so the walk stops 0.925 into that
+cell with the feet still at the step's height — where a cube would have stopped
+it at 1.3 and a shape low enough to step would have been climbed. Turning the
+fence back into the cube (one `ends_with` mutation) fails four of the unit
+test's fence-shape comparisons and its fence walk (the wall ones still pass,
+which is what a fence-only mutation should do), and the real-server run stops at
+1.3 and fails its assertion; the mutant was built and run, then the file was
+restored with `cp` and `cmp`.
+
+Fence gates, panes, chests, doors and the rest remain the unit cube.
 
 ## 3. Evidence
 
@@ -1749,8 +1813,10 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    now uses a slab's and a stair's own boxes instead of one solid flag (§2m,
    `--world-shapes`), with a real-server walk into a stair's step. Auto-step is
    done too (§2n, 14C-7): a grounded walk climbs a slab or a stair's step, and
-   the same server run now ends on the step's top. Fences, walls and the rest
-   are still cubes.
+   the same server run now ends on the step's top. Fences and walls have their
+   own boxes too (§2o, 14C-8): the walk continues off the step into a fence's
+   post and stops at the post's face, where a cube would have stopped it at the
+   cell's. Gates, panes, chests and the rest are still cubes.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

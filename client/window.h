@@ -182,15 +182,20 @@ struct WindowSummary {
   double reconcile_velocity_before = 0.0;
   double reconcile_velocity_after = 0.0;
   bool reconcile_final = false;
-  // Per-shape collision and auto-step (14C-6, 14C-7) as the shape smoke saw it:
-  // the stair's cell, the feet's height standing on the slab's own top, and the
-  // feet's height and z where the walk stepped onto the stair's step. Without
-  // the step the feet would stay half a block lower and the walk would stop at
-  // the step's face.
+  // Per-shape collision, auto-step, fences and walls (14C-6..14C-8) as the
+  // shape smoke saw it: the stair's cell, the feet's height standing on the
+  // slab's own top, the feet's height and z where the walk stepped onto the
+  // stair's step, and the fence's cell with the feet's height and z where its
+  // post stopped the walk. Without the step the feet would stay half a block
+  // lower and the walk would stop at the step's face; without the fence's own
+  // boxes the walk would have stopped at the cell's face instead of the post's.
   int shape_cell[3] = {};
   double shape_slab_y = 0.0;
   double shape_step_y = 0.0;
   double shape_step_z = 0.0;
+  int shape_fence_cell[3] = {};
+  double shape_fence_y = 0.0;
+  double shape_fence_z = 0.0;
   bool shape_final = false;
   // Blocks the streaming smoke run actually walked (a wall can stop it early)
   // and how long it waited for the server to finish the last batch.

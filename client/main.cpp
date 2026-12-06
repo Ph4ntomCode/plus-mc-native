@@ -661,6 +661,11 @@ int main(int argc, char** argv) {
                 << ",\"shape_slab_y\":" << window_summary.shape_slab_y
                 << ",\"shape_step_y\":" << window_summary.shape_step_y
                 << ",\"shape_step_z\":" << window_summary.shape_step_z
+                << ",\"shape_fence_cell\":[" << window_summary.shape_fence_cell[0]
+                << "," << window_summary.shape_fence_cell[1] << ","
+                << window_summary.shape_fence_cell[2] << "]"
+                << ",\"shape_fence_y\":" << window_summary.shape_fence_y
+                << ",\"shape_fence_z\":" << window_summary.shape_fence_z
                 << ",\"shape_final\":"
                 << (window_summary.shape_final ? "true" : "false")
                 << ",\"reconcile_velocity_before\":"
@@ -829,7 +834,13 @@ int main(int argc, char** argv) {
                   << window_summary.shape_cell[0] << "," << window_summary.shape_cell[1]
                   << "," << window_summary.shape_cell[2] << ") to z "
                   << window_summary.shape_step_z << " with feet " << window_summary.shape_step_y
-                  << "\n";
+                  << ", then stopped at the fence at ("
+                  << window_summary.shape_fence_cell[0] << ","
+                  << window_summary.shape_fence_cell[1] << ","
+                  << window_summary.shape_fence_cell[2] << ") at z +"
+                  << window_summary.shape_fence_z - window_summary.shape_fence_cell[2]
+                  << " with feet "
+                  << window_summary.shape_fence_y - window_summary.shape_cell[1] << " up\n";
       if (window_summary.interact_picks > 0)
         std::cout << "blocks: " << window_summary.interact_picks << " picks, "
                   << window_summary.interact_breaks << " broken ("

@@ -333,6 +333,36 @@ void apply_server_position(PlayerState* player, const ServerPosition& server,
   history->first = server.tick + 1;
 }
 
+namespace {
+
+// The four sides a fence or a wall can connect to, in the order their state
+// properties name them. `axis` is the one the arm runs along; `positive` is
+// whether its side is the cell's high end.
+struct Side {
+  const char* key;
+  int axis;
+  bool positive;
+};
+
+constexpr Side kSides[] = {{"north", 2, false}, {"east", 0, true},
+                           {"south", 2, true}, {"west", 0, false}};
+
+// One 1.5-tall arm on `side`, `across_lo`..`across_hi` wide in the other
+// horizontal axis and stopping `inset` in from the cell's edge on its own.
+void add_arm(BlockShape& shape, const Side& side, double across_lo, double across_hi,
+             double inset) {
+  CollisionBox& arm = shape.boxes[shape.count++];
+  arm.lo[1] = 0.0;
+  arm.hi[1] = 1.5;
+  const int across = side.axis == 0 ? 2 : 0;
+  arm.lo[across] = across_lo;
+  arm.hi[across] = across_hi;
+  arm.lo[side.axis] = side.positive ? 1.0 - inset : 0.0;
+  arm.hi[side.axis] = side.positive ? 1.0 : inset;
+}
+
+} // namespace
+
 BlockShape block_shape(std::string_view name, std::string_view props) {
   BlockShape shape;
   if (!mc::world::block_blocks_motion(name))
@@ -394,6 +424,50 @@ BlockShape block_shape(std::string_view name, std::string_view props) {
       eighth.hi[0] = eighth.lo[0] + 0.5;
       eighth.lo[2] = (corner == 2 || corner == 3) ? 0.5 : 0.0;
       eighth.hi[2] = eighth.lo[2] + 0.5;
+    }
+    return shape;
+  }
+  // `FenceBlock`/`CrossCollisionBlock`'s collision shapes: a 4-px post and a
+  // 4-px arm per connected side, all 1.5 blocks tall. The arms are wider than
+  // the 2-px rails the model draws — vanilla's collision does not follow the
+  // rail — and the 1.5 is the invisible half above the model that keeps a fence
+  // from being hopped. A lone fence is its post: 6..10 px in both axes, and an
+  // arm stops at the post's own face, which is the same 6 px on every side.
+  if (name.ends_with("_fence")) {
+    constexpr double kLo = 6.0 / 16.0;
+    constexpr double kHi = 10.0 / 16.0;
+    CollisionBox& post = shape.boxes[shape.count++];
+    post.lo[0] = post.lo[2] = kLo;
+    post.hi[0] = post.hi[2] = kHi;
+    post.hi[1] = 1.5;
+    for (const Side& side : kSides)
+      if (prop_value(props, side.key) == "true")
+        add_arm(shape, side, kLo, kHi, kLo);
+    return shape;
+  }
+  // `WallBlock`: the post is 4..12 px and only exists while `up`; every side
+  // that is not `none` adds a 5..11 px arm, also 1.5 tall. With the post the
+  // arm stops at its face, 4 px in from the edge; without it the arm reaches
+  // 11 px in from its edge, which is what keeps a post-less run of wall
+  // continuous. Both leave the arm `inset` in from the edge — 4 px or 11 px.
+  if (name.ends_with("_wall")) {
+    constexpr double kArmLo = 5.0 / 16.0;
+    constexpr double kArmHi = 11.0 / 16.0;
+    constexpr double kPostLo = 4.0 / 16.0;
+    constexpr double kPostHi = 12.0 / 16.0;
+    const bool up = prop_value(props, "up") != "false";
+    if (up) {
+      CollisionBox& post = shape.boxes[shape.count++];
+      post.lo[0] = post.lo[2] = kPostLo;
+      post.hi[0] = post.hi[2] = kPostHi;
+      post.hi[1] = 1.5;
+    }
+    const double inset = up ? kPostLo : kArmHi;
+    for (const Side& side : kSides) {
+      const std::string_view value = prop_value(props, side.key);
+      if (value.empty() || value == "none")
+        continue;
+      add_arm(shape, side, kArmLo, kArmHi, inset);
     }
     return shape;
   }

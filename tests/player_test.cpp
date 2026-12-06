@@ -247,7 +247,123 @@ void check_shapes() {
   check_near(at_taller.z, 0.7, 1e-3, "a box above the step height stops the walk");
   check_near(at_taller.y, 64.0, 1e-4, "a box above the step height is not climbed");
 
-  std::printf("  shapes: slabs are their half, stairs base+step+corner, and a grounded auto-step climbs a half but not a cube\n");
+  // Fences and walls (14C-8): vanilla's *collision* boxes, which are taller
+  // than the models (1.5 — the invisible half above the rail) and, for a
+  // fence, wider (a 4-px arm where the model draws a 2-px rail). Each state is
+  // compared with the game's own collision data on a 1/16 grid of sample
+  // points: a sample must be covered exactly when one of vanilla's boxes covers
+  // it, so the client's decomposition may differ but not what it occupies. The
+  // samples include 1.6, above both shapes, which pins the 1.5 height.
+  struct Rect {
+    double lo[3];
+    double hi[3];
+  };
+  const auto inside = [](const double lo[3], const double hi[3], const double point[3]) {
+    return point[0] > lo[0] && point[0] < hi[0] && point[1] > lo[1] && point[1] < hi[1] &&
+           point[2] > lo[2] && point[2] < hi[2];
+  };
+  const auto covered = [&inside](const mc::client::BlockShape& shape, const double point[3]) {
+    for (int i = 0; i < shape.count; ++i)
+      if (inside(shape.boxes[i].lo, shape.boxes[i].hi, point))
+        return true;
+    return false;
+  };
+  const auto union_covered = [&inside](const std::vector<Rect>& rects, const double point[3]) {
+    for (const Rect& rect : rects)
+      if (inside(rect.lo, rect.hi, point))
+        return true;
+    return false;
+  };
+  const auto matches_collision = [&](const char* name, const char* props,
+                                     const std::vector<Rect>& rects, const char* label) {
+    const mc::client::BlockShape shape = shape_of(name, props);
+    const double heights[] = {0.25, 0.75, 1.25, 1.4, 1.6};
+    for (const double y : heights) {
+      for (int zi = 0; zi < 16; ++zi) {
+        for (int xi = 0; xi < 16; ++xi) {
+          const double point[3] = {(xi + 0.5) / 16.0, y, (zi + 0.5) / 16.0};
+          if (covered(shape, point) == union_covered(rects, point))
+            continue;
+          std::fprintf(stderr, "FAIL: %s: (%.4f, %.2f, %.4f) is %s vanilla's collision shape\n",
+                       label, point[0], point[1], point[2],
+                       covered(shape, point) ? "outside" : "inside");
+          ++failures;
+          return;
+        }
+      }
+    }
+  };
+  const Rect fence_post{{6 / 16.0, 0.0, 6 / 16.0}, {10 / 16.0, 1.5, 10 / 16.0}};
+  const Rect fence_north{{6 / 16.0, 0.0, 0.0}, {10 / 16.0, 1.5, 10 / 16.0}};
+  const Rect fence_south{{6 / 16.0, 0.0, 6 / 16.0}, {10 / 16.0, 1.5, 1.0}};
+  const Rect fence_east{{10 / 16.0, 0.0, 6 / 16.0}, {1.0, 1.5, 10 / 16.0}};
+  const Rect fence_west{{0.0, 0.0, 6 / 16.0}, {6 / 16.0, 1.5, 10 / 16.0}};
+  matches_collision("minecraft:oak_fence",
+                    "east=false,north=false,south=false,waterlogged=false,west=false",
+                    {fence_post}, "a fence with no connections is its post");
+  matches_collision("minecraft:oak_fence",
+                    "east=false,north=true,south=false,waterlogged=false,west=false",
+                    {fence_post, fence_north}, "a fence's north arm");
+  matches_collision("minecraft:oak_fence",
+                    "east=false,north=true,south=true,waterlogged=false,west=false",
+                    {fence_post, fence_north, fence_south}, "a fence's opposite arms");
+  matches_collision("minecraft:oak_fence",
+                    "east=true,north=true,south=true,waterlogged=false,west=true",
+                    {fence_post, fence_north, fence_south, fence_east, fence_west},
+                    "a fence's four arms");
+
+  const Rect wall_post{{4 / 16.0, 0.0, 4 / 16.0}, {12 / 16.0, 1.5, 12 / 16.0}};
+  const Rect wall_north{{5 / 16.0, 0.0, 0.0}, {11 / 16.0, 1.5, 4 / 16.0}};
+  const Rect wall_south{{5 / 16.0, 0.0, 12 / 16.0}, {11 / 16.0, 1.5, 1.0}};
+  const Rect wall_east{{12 / 16.0, 0.0, 5 / 16.0}, {1.0, 1.5, 11 / 16.0}};
+  const Rect wall_west{{0.0, 0.0, 5 / 16.0}, {4 / 16.0, 1.5, 11 / 16.0}};
+  const Rect wall_north_freestanding{{5 / 16.0, 0.0, 0.0}, {11 / 16.0, 1.5, 11 / 16.0}};
+  const Rect wall_south_freestanding{{5 / 16.0, 0.0, 5 / 16.0}, {11 / 16.0, 1.5, 1.0}};
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=none,south=none,up=true,waterlogged=false,west=none",
+                    {wall_post}, "a wall with no connections is its post");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=low,south=none,up=true,waterlogged=false,west=none",
+                    {wall_post, wall_north}, "a low wall arm");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=tall,south=none,up=true,waterlogged=false,west=none",
+                    {wall_post, wall_north}, "a tall wall arm collides like a low one");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=low,south=low,up=true,waterlogged=false,west=none",
+                    {wall_post, wall_north, wall_south}, "a wall's opposite arms");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=tall,north=tall,south=tall,up=true,waterlogged=false,west=tall",
+                    {wall_post, wall_north, wall_south, wall_east, wall_west},
+                    "a wall's four tall arms");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=none,south=none,up=false,waterlogged=false,west=none",
+                    {}, "a wall without its post and arms occupies nothing");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=low,south=none,up=false,waterlogged=false,west=none",
+                    {wall_north_freestanding}, "a post-less wall arm reaches in further");
+  matches_collision("minecraft:cobblestone_wall",
+                    "east=none,north=low,south=low,up=false,waterlogged=false,west=none",
+                    {wall_north_freestanding, wall_south_freestanding},
+                    "a post-less pair of arms meets in the middle");
+
+  // A fence post and a wall post are both thinner than the cell, so a walk
+  // stops *inside* the block's cell rather than at its face, and both are 1.5
+  // tall: the 0.6 step does not lift the walk over them.
+  mc::client::PlayerState at_fence = standing();
+  crossed(&at_fence, 12,
+          path(shape_of("minecraft:oak_fence",
+                        "east=false,north=false,south=false,waterlogged=false,west=false")));
+  check_near(at_fence.z, 1.075, 1e-3, "a walk stops at a fence post's own face");
+  check_near(at_fence.y, 64.0, 1e-4, "a fence is too tall to step");
+  mc::client::PlayerState at_wall = standing();
+  crossed(&at_wall, 12,
+          path(shape_of("minecraft:cobblestone_wall",
+                        "east=none,north=none,south=none,up=true,waterlogged=false,west=none")));
+  check_near(at_wall.z, 0.95, 1e-3, "a walk stops at a wall post's own face");
+  check_near(at_wall.y, 64.0, 1e-4, "a wall is too tall to step");
+
+  std::printf("  shapes: slabs are their half, stairs base+step+corner, fences and walls"
+              " their posts and arms, and a grounded auto-step climbs a half but not a cube\n");
 }
 
 void check_reconciliation() {

@@ -420,6 +420,18 @@ now ends when the shape smoke's walk stands on the stair's own step top — feet
 face with the feet at 0.5 — and a climb that never completes fails at 90 ticks
 with its own message instead of the 900-tick ceiling. Details:
 `docs/PHASE14.md` §2n.
+**Status (14C-8):** fences and walls have their own boxes, taken from the game's
+collision data rather than its models: a fence is a 0.375..0.625 post plus a
+4-px arm per connected side, a wall a 0.25..0.75 post while `up` plus a 6-px arm
+per side that is not `none` (a post-less arm reaches 11 px in), and both stand
+1.5 tall — the invisible half above the rail that keeps them from being jumped,
+which also means `low` and `tall` walls collide alike. `check_shapes` samples
+twelve states on a 1/16 grid against vanilla's own boxes and walks into a fence
+post (stops at 1.075, where a cube stopped at 0.7) and a wall post (0.95),
+neither climbed; `block-shapes` now continues off the stair's step onto a stone
+block and into a fence, stopping 0.925 into the fence's cell with the feet at
+the step's height where a cube would have stopped at 1.3. Details:
+`docs/PHASE14.md` §2o.
 
 A window's content or slot packet touches the window's own state id and slots,
 never the player menu's. Details: `docs/PHASE14.md` §2k.
