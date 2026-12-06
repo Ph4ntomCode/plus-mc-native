@@ -10587,7 +10587,8 @@ void tick_projectiles_world(int64_t delta_ticks,
     // own skull.
     if (impact.explosion_power > 0.0f)
       explode_tnt(world, impact.x, impact.y, impact.z, impact.explosion_power,
-                  impact.projectile_entity_id, impact.owner_entity_id, "Wither",
+                  impact.projectile_entity_id, impact.owner_entity_id,
+                  shooter_name_for_entity(impact.owner_entity_id),
                   impact.explosion_resistance_cap);
   }
 
@@ -16547,6 +16548,17 @@ struct PendingPearlTeleport {
 std::mutex g_pearl_teleport_mutex;
 std::vector<PendingPearlTeleport> g_pending_pearl_teleports;
 
+// `WitherSkullEntity.onEntityHit`'s kill branch: the 8.0 that landed and left
+// the victim dead heals the skull's living *owner* 5.0
+// (`livingEntity.heal(5.0F)`), whatever the victim was. The mobs' lock must be
+// held: one call site is the mob sink itself, and the player's drain takes the
+// lock to find an owner it can only look up on the tick thread.
+void heal_skull_owner_locked(int32_t owner_entity_id) {
+  mc::world::Mob* owner = find_mob_locked(owner_entity_id);
+  if (owner != nullptr && owner->is_alive())
+    mc::world::mob_heal(*owner, mc::world::kWitherSkullKillHeal);
+}
+
 // One projectile striking one entity: the mob sink. Returns whether the hit
 // landed, which is the arrow's own `if (entity.hurt(...))` branch — a blocking
 // player's `false` is what deflects an arrow instead of burying it.
@@ -16609,17 +16621,12 @@ bool apply_projectile_impact(const mc::world::ProjectileImpact& impact) {
       return false;
     if (!attacker_is_player)
       mob->killed_by_player = false;
-    // `WitherSkullEntity.onEntityHit`'s other branch: the 8.0 that lands and
-    // leaves the victim dead heals the skull's living *owner* 5.0
-    // (`livingEntity.heal(5.0F)`) — the wither regains a quarter heart for a
-    // skull that finishes something off. A victim that survived takes
-    // `EnchantmentHelper.onTargetDamaged` instead, which this server has no
-    // enchantment hook for.
-    if (result.died && impact.kind == mc::world::ProjectileKind::kWitherSkull) {
-      mc::world::Mob* owner = find_mob_locked(attacker);
-      if (owner != nullptr && owner->is_alive())
-        mc::world::mob_heal(*owner, mc::world::kWitherSkullKillHeal);
-    }
+    // `WitherSkullEntity.onEntityHit`'s other branch: a skull that finishes
+    // something off heals its owner (see `heal_skull_owner_locked`). A victim
+    // that survived takes `EnchantmentHelper.onTargetDamaged` instead, which
+    // this server has no enchantment hook for.
+    if (result.died && impact.kind == mc::world::ProjectileKind::kWitherSkull)
+      heal_skull_owner_locked(attacker);
     // `AbstractArrow.onHitEntity` -> `doPostHurtEffects`, inside the branch that
     // the hurt landed in: a spectral arrow leaves 200 ticks of Glowing on the
     // victim. A mob shows it through the shared glowing flag (there is no effect
@@ -16725,9 +16732,7 @@ void drain_projectile_hits(PlayState& st) {
     if (!st.survival.is_alive() && hit.damage_type == "wither_skull" &&
         hit.owner_entity_id >= 0) {
       std::lock_guard<std::mutex> lock(g_mobs_mutex);
-      mc::world::Mob* owner = find_mob_locked(hit.owner_entity_id);
-      if (owner != nullptr && owner->is_alive())
-        mc::world::mob_heal(*owner, mc::world::kWitherSkullKillHeal);
+      heal_skull_owner_locked(hit.owner_entity_id);
     }
     // ...and `doPostHurtEffects`, which a spectral arrow answers with 200 ticks
     // of Glowing. It belongs to the *hurt* branch and not to the rest of what

@@ -8304,7 +8304,7 @@ the target and reports a `MobShot` of kind `kWitherSkull` every 40 ticks;
 outside that range it closes in. The session's shot loop launches a `Projectile`
 of kind `kWitherSkull` — a `WitherSkull` is an `AbstractHurtingProjectile`, so it
 flies at 0.6 with no gravity, 0.95 inertia and the flat 8 damage of
-`minecraft:wither_skull`, and its Add Entity carries entity type 148. It is not
+`minecraft:wither_skull`, and its Add Entity carries entity type 151. It is not
 an arrow and not a throwable: `tick_wither_skull` moves, resolves one hit and
 spends itself, and the projectile sink sends the `wither_skull` damage event.
 `wither-fight` asserts the Add Entity type and the player's damage event.

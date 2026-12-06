@@ -99,13 +99,6 @@ constexpr float kExplosionResistanceBias = 0.3f;
 // The ray fan: 16 samples per axis, and the boundary half of each is skipped,
 // so 16^3 - 14^3 = 1352 rays leave the centre.
 constexpr int kExplosionRaySamples = 16;
-// The blocks a blast may never open are the `minecraft:wither_immune` tag,
-// through `WitherBoss.canDestroy`: `!state.isAir() && !state.is(WITHER_IMMUNE)`.
-// It is the *tag* and not a resistance — the tag's `reinforced_deepslate` is
-// 1200 and its `moving_piston` is -1, so the 3,600,000 fifteen rows happen to
-// share is an approximation of the set, not the set itself. The generated mask
-// is `kBlockTagWitherImmune` (world/block_tag_table.h).
-
 // The world `ServerExplosion.calculateExplodedPositions` reads. `get_block` is
 // the cell's state (its *name* is looked up in the generated blast-resistance
 // table); `in_bounds` is `Level.isInWorldBounds` — a ray that leaves the world
@@ -121,8 +114,17 @@ struct ExplosionLevel {
   // obsidian (1200) — for every block `WitherBoss.canDestroy` allows, i.e.
   // everything outside `minecraft:wither_immune`. Negative caps nothing, which
   // is every blast but that one.
+  //
+  // The tag is the rule and not a resistance: `WitherBoss.canDestroy` is
+  // `!state.isAir() && !state.is(WITHER_IMMUNE)`, and the tag's
+  // `reinforced_deepslate` is 1200 and its `moving_piston` is -1, so the
+  // 3,600,000 fifteen of its rows happen to share is an approximation of the
+  // set, not the set itself. The generated mask is `kBlockTagWitherImmune`
+  // (world/block_tag_table.h).
   float resistance_cap = -1.0f;
-}; // `ServerExplosion.calculateExplodedPositions`: the blocks the blast destroys,
+};
+
+// `ServerExplosion.calculateExplodedPositions`: the blocks the blast destroys,
 // as a deterministic (sorted) canonical set. Vanilla hands this list on through
 // `Util.shuffle` before reading it, which is `explosion_shuffle` below — the
 // sort is only the seed order the shuffle walks, not the order the blast uses.
