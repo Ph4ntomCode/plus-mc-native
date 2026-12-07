@@ -507,6 +507,39 @@ BlockShape block_shape(std::string_view name, std::string_view props) {
     gate.hi[thin] = 10.0 / 16.0;
     return shape;
   }
+  // `DoorBlock`: one 3-px plane, full height in both halves — the state never
+  // reads `half` or `powered`, so both halves carry the same box. Shut, the
+  // panel stands flush against the edge *opposite* `facing` (a door facing east
+  // occupies the west part of its cell), thin in the facing's axis; open, the
+  // leaf has swung a quarter turn — clockwise for a `hinge=left`, the other way
+  // for `right` — and still collides, unlike an open gate.
+  if (name.ends_with("_door")) {
+    int facing = quadrant_of(prop_value(props, "facing"));
+    if (facing < 0) {
+      shape.count = 1;
+      return shape;
+    }
+    if (prop_value(props, "open") == "true")
+      facing = prop_value(props, "hinge") == "right" ? (facing + 3) % 4 : (facing + 1) % 4;
+    const int thin = facing == 0 || facing == 2 ? 2 : 0;
+    CollisionBox& panel = shape.boxes[shape.count++];
+    // North and west put their panel on the high-coordinate face.
+    panel.lo[thin] = (facing == 0 || facing == 3) ? 13.0 / 16.0 : 0.0;
+    panel.hi[thin] = panel.lo[thin] + 3.0 / 16.0;
+    return shape;
+  }
+  // `ChestBlock`/`EnderChestBlock`: vanilla insets the box one pixel on all four
+  // sides and stops it at 14 px high (`ChestBlock.SHAPE`), so a chest is
+  // neither a cube's width nor low enough for the 0.6 step. `facing`, `type` and
+  // `waterlogged` change only the model.
+  if (name == "minecraft:chest" || name.ends_with("_chest")) {
+    shape.count = 1;
+    CollisionBox& chest = shape.boxes[0];
+    chest.lo[0] = chest.lo[2] = 1.0 / 16.0;
+    chest.hi[0] = chest.hi[2] = 15.0 / 16.0;
+    chest.hi[1] = 14.0 / 16.0;
+    return shape;
+  }
   shape.count = 1;
   return shape;
 }

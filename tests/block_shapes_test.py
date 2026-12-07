@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-shape collision on the real client path (14C-6..14C-9).
+"""Per-shape collision on the real client path (14C-6..14C-11).
 
 A client that treats every `blocksMotion()` block as a full cube is wrong for
 the shapes vanilla gives its own code: a slab is half a cell, a stair's step is
@@ -30,11 +30,25 @@ loop fall and walk.
   * the pane is swapped for a closed gate, and the walk stops at its 4-px
     plane, 0.925 into the gate's cell instead of 1.3 — the plane is centred, so
     it stops where a fence's post would: a closed gate is a thin plane across
-    the cell (and 1.5 tall, so it is not stepped either).
+    the cell (and 1.5 tall, so it is not stepped either);
+  * the gate is swapped for a shut door and the loop teleports onto a stone
+    behind it: the command can only set the door's default state, a north-facing
+    lower half whose 3-px panel stands against the cell's south face. The
+    southward walk crosses the cell's boundary — 13 px of empty cell before the
+    panel — and stops 0.5125 in, where a cube's face at that boundary would have
+    stopped it 0.3 outside, 0.8125 short. The panel fills its cell, so it is not
+    stepped;
+  * the door is then taken away and a chest set beyond it, on the stone the
+    door stood on: the walk goes on north into the chest's 14-px box, which
+    vanilla insets 1 px from every side but the floor, and stops 1.2375 into
+    its cell — 1 px past where a cube's face at the cell boundary (1.3) would
+    have stopped it. Fourteen pixels is above the 0.6 step, so it is not
+    climbed.
 
 The boxes themselves — every stair variant, a fence's post and arms, a wall's
-post, arms and `up=false` shape, a pane's cross and a gate's plane and empty
-open state — are pinned by `plusmc-client-player-test` (`check_shapes`) against
+post, arms and `up=false` shape, a pane's cross, a gate's plane and empty open
+state, a door's four facings, both halves and both hinges of an open leaf, and
+a chest's box — are pinned by `plusmc-client-player-test` (`check_shapes`) against
 the game's own collision data; this run pins the ones the server actually sent,
 through the client's own store and step.
 
@@ -120,6 +134,12 @@ def main() -> int:
             gate_cell = report["shape_gate_cell"]
             gate_y = report["shape_gate_y"] - base
             gate_z = report["shape_gate_z"] - gate_cell[2]
+            door_cell = report["shape_door_cell"]
+            door_y = report["shape_door_y"] - base
+            door_z = report["shape_door_z"] - door_cell[2]
+            chest_cell = report["shape_chest_cell"]
+            chest_y = report["shape_chest_y"] - base
+            chest_z = report["shape_chest_z"] - chest_cell[2]
 
             # The slab's own top: half a block up, not the cube's whole one.
             assert 0.45 < slab_y < 0.55, (slab_y, report)
@@ -150,10 +170,26 @@ def main() -> int:
             # 1.3), and it is not stepped.
             assert 0.9 < gate_z < 0.96, (gate_z, report)
             assert 0.95 < gate_y < 1.05, (gate_y, report)
+            # The shut door's 3-px panel stands against the cell's south face,
+            # 13 px in from the north one, so the walk from behind it crosses the
+            # cell's boundary and stops 0.5125 in — a cube's face at that
+            # boundary would have stopped it 0.3 outside. The feet stay on the
+            # stone: the panel fills its cell, a whole block above the floor.
+            assert 0.48 < door_z < 0.55, (door_z, report)
+            assert 0.95 < door_y < 1.05, (door_y, report)
+            # The chest's box is inset 1 px from every side but the floor, so
+            # the walk stops with its centre 1.2375 into the cell: 1 px past the
+            # cube's face at the boundary (1.3), which is what proves the box
+            # is the chest's and not a cube's. Fourteen pixels is above the
+            # step, so the feet stay on the stone.
+            assert 1.2 < chest_z < 1.27, (chest_z, report)
+            assert 0.95 < chest_y < 1.05, (chest_y, report)
             print(f"  slab top {slab_y:.2f} above its base, walk climbed the stair "
                   f"to z +{step_z:.2f} with feet {step_y:.2f} up, stopped at the "
-                  f"fence at z +{fence_z:.2f}, the pane at z +{pane_z:.2f} and the "
-                  f"closed gate at z +{gate_z:.2f}, feet {gate_y:.2f} up")
+                  f"fence at z +{fence_z:.2f}, the pane at z +{pane_z:.2f}, the "
+                  f"closed gate at z +{gate_z:.2f}, the shut door at z "
+                  f"+{door_z:.2f} and the chest at z +{chest_z:.2f}, feet "
+                  f"{chest_y:.2f} up")
             assert image.exists() and image.stat().st_size > 0
         finally:
             if proc is not None:

@@ -8,7 +8,9 @@ and WASD/jump movement over that batch, and 14B-5b, the streaming world that
 replaces the batch as the player walks, are delivered here. 14B is complete, and
 so are 14C-1, block break/place (§2h), 14C-2, other entities (§2i), 14C-3, the
 player's inventory and the hotbar (§2j), and 14C-4, the container screens
-(§2k); the rest of 14C, 14D and 14E are not.**
+(§2k); 14C-5 to 14C-11 — position reconciliation, collision shapes, auto-step,
+fences and walls, panes and gates, doors and chests (§2l–§2r) — are done too.
+The rest of 14C, 14D and 14E are not.**
 
 The plan and the milestone gates are [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); this
 document records what was built, the two owner decisions behind it, and the
@@ -1279,7 +1281,101 @@ fails all five gate comparisons, both gate walks, and the server run stops at
 1.3. Both mutants were built and run, then the file was restored with `cp` and
 `cmp`.
 
-Chests and doors remain the unit cube.
+## 2q. Doors (14C-10)
+
+Doors were the last everyday thin state still a cube, and they are not a gate.
+`DoorBlock` has one shape per horizontal direction — a 3-px plane, full height
+in its cell — and never reads `half` or `powered`: the lower and upper blocks
+carry the same box, so a door is one box rather than two, and redstone changes
+only `open`.
+
+* Shut, the panel stands flush against the edge *opposite* `facing`, thin in
+  the facing's axis — the wiki's "a door facing east occupies the west part of
+  its block": `facing=north` is z 13..16 px (against the south face),
+  `facing=south` z 0..3, `facing=east` x 0..3 and `facing=west` x 13..16.
+* Open, the leaf has swung a quarter turn — `facing` turned one direction
+  clockwise for a `hinge=left`, counter-clockwise for a `hinge=right` — which
+  puts the same plane against a perpendicular edge. Unlike a gate, an open door
+  still collides: its shape is not empty, so a walk can be stopped by a door
+  standing open beside it.
+
+`kMaxBlockBoxes` stays 5; a door is one box.
+
+The unit test samples eight states on the same 1/16 grid: the four shut
+facings, the upper half (identical to the lower), both hinge directions of an
+open iron door and `powered` set (which changes nothing). The 1.6 sample pins
+the full-cell height and the 0.25 one that the panel starts at the floor. Two
+walks pin the plane: a shut north door's panel is against the cell's far face,
+so the walk passes where a cube's face would have stopped it and ends 1.5125 in
+(a cube: 0.7), while an open north door's swung plane is out of a northward
+walk's way, so the same walk crosses the cell.
+
+`block-shapes` continues past the gate. The command's state parser takes only
+int and bool properties — `facing` and `half` are enums it rejects — so the
+scene can set one door state, `/setblock <pos> oak_door`: the default
+north-facing lower half, whose panel stands against the cell's south face. The
+walk has to meet that panel from its own side, so the loop removes the gate,
+lays a stone under the door and one beyond it, teleports onto the far one and
+walks back south:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 59970
+  115 frames, 36 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk climbed the stair to z +0.78 with feet 1.00 up, stopped at the fence at z +0.93, the pane at z +0.86, the closed gate at z +0.93 and the shut door at z +0.51, feet 1.00 up
+block shapes: all checks passed
+```
+
+The door's offset is 0.5125 from its cell's north corner: the panel's 0.8125
+face less the 0.3 half-width, so the walk crosses the cell's boundary and stops
+inside it — a cube's face at that boundary would have left the centre 0.3
+outside, 0.8125 short. That is the one stop on the far side of a cell boundary.
+The teleport's landing is checked as the stone's own cell rather than its
+centre: the reconcile replays the ticks its history holds past the packet's
+tick, and two ticks of the earlier walking input leave the player a little off
+the point.
+
+Turning the door branch back into the cube (`ends_with("_door")` mutated to a
+name no state has) fails ten unit checks — the eight shape comparisons and
+both walks, the shut one stopping at 0.7 — and the real-server run never
+reaches its stop, reporting `the walk did not stop at the shut door's panel`
+with the walk held 0.3 outside the cell. The mutant was built and run, then the
+file was restored with `cp` and `cmp`.
+
+## 2r. Chests (14C-11)
+
+A chest is not a cube: `ChestBlock.SHAPE` is 1..15 px on both horizontal axes
+and 0..14 px high, so the box is inset 1 px from every side but the floor. The
+state's `facing`, `type` (single/left/right) and `waterlogged` change only the
+model, and `EnderChestBlock` and `TrappedChestBlock` share the same box. It was
+the last block this collision line had left as a cube, not the last non-cube in
+the game: barrels, farmland, snow layers and the rest still collide as cubes.
+
+`kMaxBlockBoxes` stays 5; a chest is one box — and so is a double chest, which
+is two chest blocks, each carrying this shape.
+
+The unit test samples the three chest kinds on the 1/16 grid against vanilla's
+box (`minecraft:chest`, `minecraft:trapped_chest` and `minecraft:ender_chest`)
+and walks into a chest: its near face is 1 px in, so the walk gets 1 px further
+than into a cube — 0.7625 against 0.7 — and stops there. Fourteen pixels is
+above the auto-step's 0.6, so the feet stay on the floor.
+
+`block-shapes` continues past the door. The loop removes the door and stands a
+chest in the cell beyond it, on the stone the door was laid on, then walks
+north again from the door's stop:
+
+```
+$ python3 tests/block_shapes_test.py build-fresh/plusmc-client build-fresh/src/plusmc
+  server listening on 57601
+  122 frames, 37 position packets sent, 49 chunks held
+  slab top 0.50 above its base, walk climbed the stair to z +0.78 with feet 1.00 up, stopped at the fence at z +0.93, the pane at z +0.86, the closed gate at z +0.93, the shut door at z +0.51 and the chest at z +1.24, feet 1.00 up
+block shapes: all checks passed
+```
+
+The chest's stop is 1.2375 from its cell's north corner: its 0.9375 near face
+plus the 0.3 half-width. A cube's face at the boundary would have stopped the
+centre at 1.3, so the walk crosses 1 px further in — the chest's inset is what
+the run measures, and its 0.875 height is why the walk is not stepped.
 
 ## 3. Evidence
 
@@ -1881,8 +1977,14 @@ above and this line count them separately, so 217 + 3 + 3 = 223.)
    cell's. Panes and fence gates have their own boxes too (§2p, 14C-9): the
    walk goes on past the fence into a pane's post and then a closed gate's
    centred plane, both inside their cells instead of at the cell faces a cube
-   gives, and an open gate has no collision at all. Chests and doors are still
-   cubes.
+   gives, and an open gate has no collision at all. Doors have their own boxes
+   too (§2q, 14C-10): one 3-px plane per facing, full height in both halves and
+   blind to `half` and `powered`, swung a quarter turn when open. The walk meets
+   one from behind, where the empty 13 px before its panel let it cross a cell
+   boundary a cube would have stopped it at. Chests have their own boxes too
+   (§2r, 14C-11): vanilla's 14-px box, inset 1 px from every side but the floor,
+   which lets the walk continue 1 px past a cube's face and is too tall for the
+   step. Barrels and the rest are still cubes.
 
 The server-side registry half of `docs/PHASE12.md` lands with step 3, when there
 is something that draws it.

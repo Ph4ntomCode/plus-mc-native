@@ -7,8 +7,8 @@
 // reconciliation in 14C. What this file owns is the input slice the roadmap
 // asks for -- walk/sprint on the ground, a jump under gravity, and an AABB that
 // stops the camera at walls, floors and the shapes slabs, stairs, fences,
-// walls, panes and fence gates actually have (`block_shape`). Chests, doors and
-// the rest are still a full cube.
+// walls, panes, fence gates, doors and chests actually have (`block_shape`).
+// The rest are still a full cube.
 //
 // Everything here is pure: no SDL, no window and no file access, so the test
 // can step a player over a synthetic floor without a server.
@@ -57,7 +57,7 @@ struct CollisionBox {
 
 // A stair can be three boxes: the full half, the quarter on its facing side,
 // and the eighth an inner corner adds. A wall, a fence or a pane can be five:
-// its post and one arm per connected side. A gate is one.
+// its post and one arm per connected side. A gate, a door or a chest is one.
 constexpr int kMaxBlockBoxes = 5;
 
 // A cell's shape. `count` 0 means the cell does not stop the player at all.
@@ -77,9 +77,12 @@ struct BlockShape {
 // *collision* height of 1.5 — the invisible half block above the model that
 // keeps them from being hopped. A pane (glass, stained glass, iron or copper
 // bars) is its 7..9 px cross, one block tall. A closed fence gate is a 4-px
-// plane across the cell, 1.5 tall; open it has no boxes. Every other block is
-// the unit cube: chests, doors and the rest are still coarse (docs/PHASE14.md
-// §2m–§2p).
+// plane across the cell, 1.5 tall; open it has no boxes. A door is a 3-px
+// plane, full height in both halves: shut it stands against the edge opposite
+// its `facing`, open it has swung a quarter turn (clockwise for a left hinge)
+// and still collides. A chest (trapped and ender alike) is vanilla's 14-px box,
+// inset 1 px on every side but the floor and 14 px tall. Every other block is
+// the unit cube (docs/PHASE14.md §2m–§2r).
 BlockShape block_shape(std::string_view name, std::string_view props);
 
 // A world-cell shape query. The window binds this to the decoded chunks; the

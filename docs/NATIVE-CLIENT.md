@@ -447,6 +447,31 @@ stones and a pane, records the stop 0.8625 into the pane's cell, swaps it for a
 closed gate and records the stop 0.925 into the gate's cell with the feet still
 at the step's height. Details: `docs/PHASE14.md` §2p.
 
+**Status (14C-10):** doors have their own boxes. `DoorBlock` is one 3-px plane,
+full height in both halves and blind to `half` and `powered`: shut it stands
+flush against the edge opposite `facing` (a door facing east occupies the west
+part of its cell), and open the leaf has swung a quarter turn — clockwise for a
+left hinge, the other way for a right one — and still collides, unlike an open
+gate. `check_shapes` samples the four facings, both halves, both hinges and
+`powered` against vanilla's boxes and pins the walks: a shut north door stops
+the box at 1.5125, past where a cube's face would, and an open north door's
+swung plane is out of the walk's way.
+`block-shapes` now continues past the gate: the loop takes it away, lays the
+door's stones, teleports behind the door (the command can set only its default
+state) and walks south into the panel, recording the stop 0.5125 into the cell —
+across the boundary a cube would have stopped it at. Details:
+`docs/PHASE14.md` §2q.
+
+**Status (14C-11):** chests have their own boxes. `ChestBlock.SHAPE` is 1..15 px
+on both horizontal axes and 0..14 px high, so the box is inset 1 px from every
+side but the floor; `facing`, `type` and `waterlogged` change only the model, and
+the trapped and ender chests share the box. `check_shapes` samples all three
+kinds on the 1/16 grid against vanilla's box and pins a walk that stops 0.7625
+in — 1 px past a cube's 0.7 — with the feet still on the floor, since 14 px is
+above the 0.6 step. `block-shapes` takes the shut door away, stands a chest in
+the cell beyond it and walks on: the stop is 1.2375 into the chest's cell where
+a cube's face would have stopped it at 1.3. Details: `docs/PHASE14.md` §2r.
+
 A window's content or slot packet touches the window's own state id and slots,
 never the player menu's. Details: `docs/PHASE14.md` §2k.
 

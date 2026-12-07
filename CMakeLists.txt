@@ -1733,13 +1733,15 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/position_reconcile_test.py
               $<TARGET_FILE:plusmc-client> $<TARGET_FILE:plusmc>)
     set_tests_properties(position-reconcile PROPERTIES LABELS "static")
-    # 14C-6..14C-9: per-shape collision, auto-step, fences, walls, panes and
-    # gates. The frame loop itself (--world-shapes) asks the server's own
-    # /setblock for a bottom slab, a straight stair, a stone block and a fence,
-    # then falls onto the slab and walks: the feet stop half a block up on the
-    # slab's top, the walk climbs the stair's step to its top, and it stops at
-    # the fence's post, a pane's post and a closed gate's plane inside their
-    # cells, not the cell boundaries a cube would give.
+    # 14C-6..14C-11: per-shape collision, auto-step, fences, walls, panes,
+    # gates and doors. The frame loop itself (--world-shapes) asks the server's
+    # own /setblock for a bottom slab, a straight stair, a stone block and a
+    # fence, then falls onto the slab and walks: the feet stop half a block up
+    # on the slab's top, the walk climbs the stair's step to its top, and it
+    # stops at the fence's post, a pane's post, a closed gate's plane and a shut
+    # door's 3-px panel, not the cell boundaries a cube would give — the door
+    # being walked into from behind, where the empty 13 px before its panel let
+    # the walk cross a boundary a cube would have stopped it at.
     add_test(NAME block-shapes
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_shapes_test.py

@@ -428,9 +428,80 @@ void check_shapes() {
                         "facing=north,in_wall=false,open=true,powered=false")));
   check(through_gate.z > 2.5, "an open gate has no collision to stop the walk");
 
+  // Doors (14C-10): one 3-px plane, full height in both halves (`half` and
+  // `powered` change nothing). Shut, it is flush against the edge opposite
+  // `facing`; open, it has swung a quarter turn — clockwise for a left hinge —
+  // and still collides, unlike a gate.
+  const Rect door_north{{0.0, 0.0, 13 / 16.0}, {1.0, 1.0, 1.0}};
+  const Rect door_south{{0.0, 0.0, 0.0}, {1.0, 1.0, 3 / 16.0}};
+  const Rect door_east{{0.0, 0.0, 0.0}, {3 / 16.0, 1.0, 1.0}};
+  const Rect door_west{{13 / 16.0, 0.0, 0.0}, {1.0, 1.0, 1.0}};
+  matches_collision("minecraft:oak_door",
+                    "facing=north,half=lower,hinge=left,open=false,powered=false",
+                    {door_north}, "a shut north door is a 3-px plane on the south face");
+  matches_collision("minecraft:oak_door",
+                    "facing=south,half=lower,hinge=left,open=false,powered=false",
+                    {door_south}, "a shut south door stands against the north face");
+  matches_collision("minecraft:oak_door",
+                    "facing=east,half=lower,hinge=right,open=false,powered=true",
+                    {door_east}, "a shut east door stands against the west face");
+  matches_collision("minecraft:oak_door",
+                    "facing=west,half=lower,hinge=left,open=false,powered=false",
+                    {door_west}, "a shut west door stands against the east face");
+  matches_collision("minecraft:oak_door",
+                    "facing=north,half=upper,hinge=left,open=false,powered=true",
+                    {door_north}, "the upper half carries the lower half's plane");
+  matches_collision("minecraft:iron_door",
+                    "facing=north,half=lower,hinge=left,open=true,powered=false",
+                    {door_east}, "an open left-hinged door swings clockwise");
+  matches_collision("minecraft:iron_door",
+                    "facing=north,half=lower,hinge=right,open=true,powered=false",
+                    {door_west}, "an open right-hinged door swings the other way");
+  matches_collision("minecraft:oak_door",
+                    "facing=east,half=upper,hinge=left,open=true,powered=true",
+                    {door_south}, "an open east door's plane lands on the south edge");
+
+  // A shut door's panel is 3 px against the far face, so a walk from the other
+  // side passes the cell's face and stops 1.5125 in — where a cube stopped it
+  // at 0.7 — and is not stepped, the plane being a whole block in its cell. An
+  // open door's swung plane is turned out of the walk's way.
+  mc::client::PlayerState at_door = standing();
+  crossed(&at_door, 20,
+          path(shape_of("minecraft:oak_door",
+                        "facing=north,half=lower,hinge=left,open=false,powered=false")));
+  check_near(at_door.z, 1.5125, 1e-3, "a walk stops at a shut door's 3-px panel");
+  check_near(at_door.y, 64.0, 1e-4, "a door is a whole block in both halves");
+  mc::client::PlayerState through_door = standing();
+  crossed(&through_door, 40,
+          path(shape_of("minecraft:oak_door",
+                        "facing=north,half=lower,hinge=left,open=true,powered=false")));
+  check(through_door.z > 2.5, "an open door's swung plane is out of the walk's way");
+
+  // Chests (14C-11): `ChestBlock.SHAPE` is 1..15 px on both horizontal axes and
+  // 0..14 px high, so the box is inset from every side but the floor. `facing`,
+  // `type` and `waterlogged` are model only, and the trapped and ender chests
+  // use the same box.
+  const Rect chest_box{{1 / 16.0, 0.0, 1 / 16.0}, {15 / 16.0, 14 / 16.0, 15 / 16.0}};
+  matches_collision("minecraft:chest", "facing=north,type=single,waterlogged=false",
+                    {chest_box}, "a chest is the 14-px box vanilla gives it");
+  matches_collision("minecraft:trapped_chest", "facing=east,type=left,waterlogged=true",
+                    {chest_box}, "a trapped chest shares the chest's box");
+  matches_collision("minecraft:ender_chest", "facing=north,waterlogged=false", {chest_box},
+                    "an ender chest shares the chest's box");
+
+  // The near face is 1 px in, so the walk gets 1 px further than it would into
+  // a cube (0.7625 against 0.7); 14 px is above the 0.6 step, so the feet stay
+  // on the floor.
+  mc::client::PlayerState at_chest = standing();
+  crossed(&at_chest, 20,
+          path(shape_of("minecraft:chest",
+                        "facing=north,type=single,waterlogged=false")));
+  check_near(at_chest.z, 0.7625, 1e-3, "a walk stops at a chest's inset face");
+  check_near(at_chest.y, 64.0, 1e-4, "a chest is too tall to step");
+
   std::printf("  shapes: slabs are their half, stairs base+step+corner, fences, walls,"
-              " panes and gates their own boxes, and a grounded auto-step climbs a half"
-              " but not a cube\n");
+              " panes, gates, doors and chests their own boxes, and a grounded"
+              " auto-step climbs a half but not a cube\n");
 }
 
 void check_reconciliation() {

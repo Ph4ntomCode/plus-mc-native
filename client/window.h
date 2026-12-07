@@ -182,15 +182,18 @@ struct WindowSummary {
   double reconcile_velocity_before = 0.0;
   double reconcile_velocity_after = 0.0;
   bool reconcile_final = false;
-  // Per-shape collision, auto-step, fences, walls, panes and gates
-  // (14C-6..14C-9) as the shape smoke saw it: the stair's cell, the feet's
+  // Per-shape collision, auto-step, fences, walls, panes, gates, doors and
+  // chests (14C-6..14C-11) as the shape smoke saw it: the stair's cell, the feet's
   // height standing on the slab's own top, the feet's height and z where the
   // walk stepped onto the stair's step, the fence's cell with the feet's height
-  // and z where its post stopped the walk, and then the pane's and the closed
-  // gate's cells with the feet's height and z their boxes stopped the walk at.
-  // Without the step the feet would stay half a block lower and the walk would
-  // stop at the step's face; without the fence's, pane's or gate's own boxes
-  // the walk would have stopped at the cell's face instead of the thin box's.
+  // and z where its post stopped the walk, and then the pane's, the closed
+  // gate's and the shut door's cells with the feet's height and z their boxes
+  // stopped the walk at. Without the step the feet would stay half a block
+  // lower and the walk would stop at the step's face; without the fence's,
+  // pane's, gate's or door's own boxes the walk would have stopped at a cell's
+  // face instead of the thin box's — and the door's panel is the one stop on
+  // the far side of a cell's boundary, while the chest's inset box stops the
+  // walk 1 px past where a cube's face would.
   int shape_cell[3] = {};
   double shape_slab_y = 0.0;
   double shape_step_y = 0.0;
@@ -204,6 +207,12 @@ struct WindowSummary {
   int shape_gate_cell[3] = {};
   double shape_gate_y = 0.0;
   double shape_gate_z = 0.0;
+  int shape_door_cell[3] = {};
+  double shape_door_y = 0.0;
+  double shape_door_z = 0.0;
+  int shape_chest_cell[3] = {};
+  double shape_chest_y = 0.0;
+  double shape_chest_z = 0.0;
   bool shape_final = false;
   // Blocks the streaming smoke run actually walked (a wall can stop it early)
   // and how long it waited for the server to finish the last batch.

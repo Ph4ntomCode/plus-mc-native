@@ -1341,8 +1341,15 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   // the fence's post, a 0.25-wide column the walk meets inside the cell rather
   // than at its face. The fence is then taken away and the walk continues over
   // two more stones into a pane's post and then into a closed gate's 4-px plane
-  // — the last two thin blocks, where a cube would stop the walk at the cell's
-  // face instead.
+  // — two thin blocks, where a cube would stop the walk at the cell's face
+  // instead. The gate is taken away in turn and a shut door set north of it;
+  // the loop teleports behind the door and walks back south into it, where the
+  // default (north-facing) state's 3-px panel stands against the cell's south
+  // face and stops the walk 0.5125 in — the one stop on the far side of a
+  // cell's boundary. Finally the door is taken away and a chest stands beyond
+  // it: the walk goes on into the chest's 14-px box, which is inset 1 px from
+  // every side but the floor and so stops it 1.2375 into the cell (a cube:
+  // 1.3).
   const bool shapes_scripted = options.world_shapes && window == nullptr;
   int shape_tick = 0;
   int shape_phase = 0;
@@ -1352,6 +1359,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int shape_fence[3] = {};  // the fence standing on the stone
   int shape_pane[3] = {};   // the pane two cells north of the fence
   int shape_gate[3] = {};   // the closed gate north of the pane
+  int shape_door[3] = {};   // the shut door's lower half, north of the gate
+  int shape_chest[3] = {};  // the chest north of the shut door
   double shape_slab_top = 0.0;
   if (have_world && shapes_scripted) {
     // The middle of the spawn chunk, well above the surface: neither column is
@@ -1388,6 +1397,17 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     shape_gate[0] = x;
     shape_gate[1] = y + 1;
     shape_gate[2] = z - 5;
+    // North again, a shut door with a stone beyond it to stand on: the walk
+    // meets the panel from its own side, where the 13 px of empty cell before it
+    // is what a cube's face does not have.
+    shape_door[0] = x;
+    shape_door[1] = y + 1;
+    shape_door[2] = z - 6;
+    // Beyond the door: the walk that stopped at the panel carries on into this
+    // chest once the door is gone. It stands on the stone the door was laid on.
+    shape_chest[0] = x;
+    shape_chest[1] = y + 1;
+    shape_chest[2] = z - 7;
     shape_slab_top = static_cast<double>(y) + 0.5;
     out.shape_cell[0] = shape_stair[0];
     out.shape_cell[1] = shape_stair[1];
@@ -1401,6 +1421,12 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     out.shape_gate_cell[0] = shape_gate[0];
     out.shape_gate_cell[1] = shape_gate[1];
     out.shape_gate_cell[2] = shape_gate[2];
+    out.shape_door_cell[0] = shape_door[0];
+    out.shape_door_cell[1] = shape_door[1];
+    out.shape_door_cell[2] = shape_door[2];
+    out.shape_chest_cell[0] = shape_chest[0];
+    out.shape_chest_cell[1] = shape_chest[1];
+    out.shape_chest_cell[2] = shape_chest[2];
   }
   // Deadlines, not per-frame sleeps: sleeping "the rest of 16.67 ms" every
   // frame lands late by the timer's own overshoot and quietly costs frames.
@@ -1524,11 +1550,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         input.forward = true;
       } else if (shapes_scripted) {
         // The shape smoke walks backwards (into the stair north of the slab,
-        // then on into the fence, the pane and the gate) while a walk is due;
-        // the waits for the server's blocks stand still, so a block that has
-        // not arrived yet cannot let the walk off the end of the stones.
+        // then on into the fence, the pane, the gate and the door) while a walk
+        // is due; the waits for the server's blocks stand still, so a block
+        // that has not arrived yet cannot let the walk off the end of the
+        // stones.
         input.back = shape_phase == 3 || shape_phase == 4 || shape_phase == 6 ||
-                     shape_phase == 8;
+                     shape_phase == 8 || shape_phase == 13;
+        // ...and the door is walked into from its own side, southwards.
+        input.forward = shape_phase == 11;
       }
       // A scripted run steps at a fixed 1/60 s — ticks, not the wall clock, so
       // the snapshot a packet reconciles against is always inside the history
@@ -1779,10 +1808,126 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                 player.z < static_cast<double>(shape_gate[2]) + 1.0) {
               out.shape_gate_z = player.z;
               out.shape_gate_y = player.y;
+              shape_phase = 9;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the walk did not stop at the closed gate";
+              quit = true;
+            }
+            break;
+          case 9:
+            // Take the gate away, lay a stone under the door and one beyond it
+            // and set it. The command takes only int and bool properties, so
+            // this is the default north-facing lower half, its panel against
+            // the cell's south face.
+            if (shape_tick == 1) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
+                            shape_gate[0], shape_gate[1], shape_gate[2]);
+              session.send_chat(command);
+              for (int step = 0; step < 2; ++step) {
+                std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
+                              shape_door[0], shape_door[1] - 1, shape_door[2] - step);
+                session.send_chat(command);
+              }
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_door",
+                            shape_door[0], shape_door[1], shape_door[2]);
+              session.send_chat(command);
+              break;
+            }
+            // The stones are there too: the box crosses into the door's cell to
+            // reach the panel, so the stop needs a floor under it.
+            if (block_shape_at(world_store, shape_gate[0], shape_gate[1],
+                               shape_gate[2]).count == 0 &&
+                block_shape_at(world_store, shape_door[0], shape_door[1] - 1,
+                               shape_door[2] - 1).count > 0 &&
+                block_shape_at(world_store, shape_door[0], shape_door[1] - 1,
+                               shape_door[2]).count > 0 &&
+                block_shape_at(world_store, shape_door[0], shape_door[1],
+                               shape_door[2]).count > 0) {
+              // Stand on the far stone: the walk has to meet the panel from its
+              // own side to see the 3 px.
+              std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f",
+                            shape_door[0] + 0.5, static_cast<double>(shape_door[1]),
+                            shape_door[2] - 0.5);
+              session.send_chat(command);
+              shape_phase = 10;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the shut door never replaced the gate";
+              quit = true;
+            }
+            break;
+          case 10:
+            // Only once the server's position packet has put the feet on that
+            // stone does the southward walk start. The reconcile replays the
+            // ticks its history holds past the packet's tick, so the landing can
+            // be a little off the teleport's centre: accept the stone's cell.
+            if (player.on_ground &&
+                std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
+                player.z < static_cast<double>(shape_door[2]) - 0.1 &&
+                player.z > static_cast<double>(shape_door[2]) - 1.1) {
+              shape_phase = 11;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the teleport behind the door never landed";
+              quit = true;
+            }
+            break;
+          case 11:
+            // The panel stands against the cell's south face, 13 px in from the
+            // north one, so the 0.6-wide box crosses the boundary and stops with
+            // its centre 0.5125 in — the panel's 0.8125 face less the 0.3
+            // half-width, where a cube's face at the boundary would have left it
+            // 0.3 outside. The feet still on the door's own floor is what
+            // separates this stop from one reached after falling off the stones.
+            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+                std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
+                player.z > static_cast<double>(shape_door[2]) + 0.4) {
+              out.shape_door_z = player.z;
+              out.shape_door_y = player.y;
+              shape_phase = 12;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the walk did not stop at the shut door's panel";
+              quit = true;
+            }
+            break;
+          case 12:
+            // Take the door away and stand a chest in the cell beyond it, on the
+            // stone the door was laid on: the walk can then go on north.
+            if (shape_tick == 1) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
+                            shape_door[0], shape_door[1], shape_door[2]);
+              session.send_chat(command);
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d chest",
+                            shape_chest[0], shape_chest[1], shape_chest[2]);
+              session.send_chat(command);
+              break;
+            }
+            if (block_shape_at(world_store, shape_door[0], shape_door[1],
+                               shape_door[2]).count == 0 &&
+                block_shape_at(world_store, shape_chest[0], shape_chest[1],
+                               shape_chest[2]).count > 0) {
+              shape_phase = 13;
+              shape_tick = 0;
+            } else if (shape_tick > 120) {
+              out.world_error = "the chest never replaced the shut door";
+              quit = true;
+            }
+            break;
+          case 13:
+            // The chest's near face is inset 1 px from the cell's boundary, so
+            // the walk gets past where a cube's face would have stopped it:
+            // its centre ends 1.2375 into the cell (a cube: 1.3). Fourteen
+            // pixels is above the 0.6 step, so the feet stay on the stone.
+            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+                player.z < static_cast<double>(shape_chest[2]) + 1.3) {
+              out.shape_chest_z = player.z;
+              out.shape_chest_y = player.y;
               out.shape_final = true;
               quit = true;
             } else if (shape_tick > 120) {
-              out.world_error = "the walk did not stop at the closed gate";
+              out.world_error = "the walk did not stop at the chest's inset face";
               quit = true;
             }
             break;

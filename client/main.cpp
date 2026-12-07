@@ -676,6 +676,16 @@ int main(int argc, char** argv) {
                 << window_summary.shape_gate_cell[2] << "]"
                 << ",\"shape_gate_y\":" << window_summary.shape_gate_y
                 << ",\"shape_gate_z\":" << window_summary.shape_gate_z
+                << ",\"shape_door_cell\":[" << window_summary.shape_door_cell[0]
+                << "," << window_summary.shape_door_cell[1] << ","
+                << window_summary.shape_door_cell[2] << "]"
+                << ",\"shape_door_y\":" << window_summary.shape_door_y
+                << ",\"shape_door_z\":" << window_summary.shape_door_z
+                << ",\"shape_chest_cell\":[" << window_summary.shape_chest_cell[0]
+                << "," << window_summary.shape_chest_cell[1] << ","
+                << window_summary.shape_chest_cell[2] << "]"
+                << ",\"shape_chest_y\":" << window_summary.shape_chest_y
+                << ",\"shape_chest_z\":" << window_summary.shape_chest_z
                 << ",\"shape_final\":"
                 << (window_summary.shape_final ? "true" : "false")
                 << ",\"reconcile_velocity_before\":"
@@ -862,7 +872,21 @@ int main(int argc, char** argv) {
                   << window_summary.shape_gate_cell[2] << ") at z +"
                   << window_summary.shape_gate_z - window_summary.shape_gate_cell[2]
                   << " with feet "
-                  << window_summary.shape_gate_y - window_summary.shape_cell[1] << " up\n";
+                  << window_summary.shape_gate_y - window_summary.shape_cell[1]
+                  << " up, then stopped at a shut door at ("
+                  << window_summary.shape_door_cell[0] << ","
+                  << window_summary.shape_door_cell[1] << ","
+                  << window_summary.shape_door_cell[2] << ") at z +"
+                  << window_summary.shape_door_z - window_summary.shape_door_cell[2]
+                  << " with feet "
+                  << window_summary.shape_door_y - window_summary.shape_cell[1]
+                  << " up, then stopped at a chest at ("
+                  << window_summary.shape_chest_cell[0] << ","
+                  << window_summary.shape_chest_cell[1] << ","
+                  << window_summary.shape_chest_cell[2] << ") at z +"
+                  << window_summary.shape_chest_z - window_summary.shape_chest_cell[2]
+                  << " with feet "
+                  << window_summary.shape_chest_y - window_summary.shape_cell[1] << " up\n";
       if (window_summary.interact_picks > 0)
         std::cout << "blocks: " << window_summary.interact_picks << " picks, "
                   << window_summary.interact_breaks << " broken ("
