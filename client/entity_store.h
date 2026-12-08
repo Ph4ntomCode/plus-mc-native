@@ -4,9 +4,11 @@
 //
 // The server's tracked-entity relay sends three shapes for a mob or an item:
 // Add Entity (the pairing burst, which is also the re-pair after a visibility
-// gap), Entity Position Sync (the authoritative position, sent every tick the
-// entity moves), and Remove Entities (when the relationship ends). The client
-// keeps the result in one small map.
+// gap), Entity Position Sync (the authoritative position, sent on the ticks the
+// entity moved and its `EntityType.updateInterval` is due — every tick for the
+// pre-rate arm, every third for most mobs, every twentieth for a drop), and
+// Remove Entities (when the relationship ends). The client keeps the result in
+// one small map and draws an entity where its last sync put it.
 //
 // It decodes nothing else, deliberately: Set Entity Data's body is ignored (a
 // packet is framed, so skipping a body cannot misalign the stream), and the

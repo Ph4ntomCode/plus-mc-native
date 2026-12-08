@@ -1350,6 +1350,15 @@ int main(int argc, char** argv) {
   mc::server::set_entity_tracking(entity_tracking_range, entity_hysteresis,
                                   static_cast<double>(settings.view_distance) * 16.0,
                                   entity_visibility);
+  // The per-type sync rate gate (world/entity_update_interval.h): a tracked
+  // entity's movement goes out on the ticks its `EntityType.updateInterval`
+  // names, not on every tick it moved. PLUSMC_ENTITY_SYNC_RATES=0 is the
+  // pre-rate arm in the same binary — the trajectory wire tests read one sync
+  // per tick, and an A/B of the rates needs both arms of one build.
+  bool entity_sync_rates = true;
+  if (const char* esr = std::getenv("PLUSMC_ENTITY_SYNC_RATES"))
+    entity_sync_rates = std::string(esr) != "0";
+  mc::server::set_entity_sync_rates(entity_sync_rates);
   // Hosting-panel gates: whitelist + ops. A missing/empty ops.json leaves
   // every player administrable (the fresh-world bootstrap); once ops exist,
   // the gameplay commands become operator-only.

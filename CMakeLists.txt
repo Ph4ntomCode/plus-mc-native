@@ -1377,6 +1377,19 @@ if(BUILD_TESTING)
   add_test(NAME region-entities
     COMMAND plusmc-region-entities-test)
 
+  # The per-type entity sync rate: `EntityType.updateInterval()` and the
+  # `ServerEntity.sendChanges` rule the relay applies (world/entity_update_interval.h,
+  # docs/MOB_VISIBILITY.md). Pins the ids to protocol/ids.h and the rule to
+  # vanilla's `tickCount % interval == 0`, tick 0 included. Server-free.
+  add_executable(plusmc-entity-update-interval-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/entity_update_interval_test.cpp)
+  target_link_libraries(plusmc-entity-update-interval-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-entity-update-interval-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME entity-update-interval
+    COMMAND plusmc-entity-update-interval-test)
+
   # Phase 5 ordered item 3 follow-up: the same scheduler, but on the loop it
   # actually runs — the scheduled-tick drain's region snapshot. The meta names
   # each run's lane count (the parallel arm for every lane-stable run, so the

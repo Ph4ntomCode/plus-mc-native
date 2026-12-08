@@ -74,6 +74,7 @@
 #include "world/effect.h"
 #include "world/enchantment.h"
 #include "world/entity_tracking_table.h"
+#include "world/entity_update_interval.h"
 #include "world/experience_orb.h"
 #include "world/fire.h"
 #include "world/fluid.h"
@@ -2629,6 +2630,13 @@ std::atomic<double> g_entity_tracking_hysteresis{8.0};
 // a type whose own range reaches past the streamed chunks is still only paired
 // inside them. 0 = no clamp.
 std::atomic<double> g_entity_tracking_view_blocks{0.0};
+// Whether the relay applies each type's `EntityType.updateInterval` to its
+// movement packets (world/entity_update_interval.h). `PLUSMC_ENTITY_SYNC_RATES=0`
+// is the pre-rate arm — a moved entity's position sync every tick — kept in the
+// same binary for the A/B and for the wire tests that read a trajectory tick by
+// tick. It is orthogonal to `PLUSMC_ENTITY_VISIBILITY`: that knob picks who is
+// told, this one picks how often.
+std::atomic<bool> g_entity_sync_rates{true};
 
 // The block radius vanilla tracks `type_id` at, as this server applies it.
 double entity_tracking_range(uint32_t type_id) {
@@ -3333,10 +3341,14 @@ void couple_orb_population(const std::vector<mc::world::ExperienceOrb>& orbs,
 // player who took it. Runs on the server's tick thread while session threads
 // award orbs, hence the registry lock.
 void tick_experience_orbs(int64_t delta_ticks,
-                          const std::shared_ptr<mc::world::WorldInterface>& world) {
+                          const std::shared_ptr<mc::world::WorldInterface>& world,
+                          int64_t tick_base) {
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the survival clock
   if (delta_ticks > kMaxCatchUpTicks)
     delta_ticks = kMaxCatchUpTicks;
+  // The tick the batch ends on: the one a sync built from its final state is
+  // sent for (vanilla's `ServerEntity.sendChanges` runs once per server tick).
+  const int64_t last_tick = tick_base + delta_ticks - 1;
 
   // Everyone in play as an orb sees them. Player.takeXpDelay rides along on the
   // copy — it is a *tick* countdown, so it is advanced by the sub-tick loop
@@ -3434,6 +3446,16 @@ void tick_experience_orbs(int64_t delta_ticks,
           break;
         }
   }
+  // The type's own rate (`EntityType.updateInterval`): an orb's movement sync
+  // is due on the ticks divisible by 20, not on every tick it moved. The
+  // pre-rate arm keeps the old per-tick relay for the A/B (see
+  // world/entity_update_interval.h).
+  static std::map<int32_t, OrbSync> pending_syncs;
+  for (const int32_t id : removed)
+    pending_syncs.erase(id);
+  mc::world::schedule_movement_syncs(
+      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+      [](const OrbSync&) { return mc::protocol::kExperienceOrbEntityTypeId; });
   // The live orbs as the sweep reads them, copied out under the registry lock
   // (lock order orbs -> players), and the batch's payloads built once per orb
   // rather than once per (player, orb).
@@ -6011,10 +6033,12 @@ void couple_item_population(const std::vector<mc::world::ItemEntity>& items,
 // touches, which are *queued* rather than applied (the inventory is a session's).
 // Runs on the server's tick thread while sessions spawn drops, hence the lock.
 void tick_item_entities_world(int64_t delta_ticks,
-                              const std::shared_ptr<mc::world::WorldInterface>& world) {
+                              const std::shared_ptr<mc::world::WorldInterface>& world,
+                              int64_t tick_base) {
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
   if (delta_ticks > kMaxCatchUpTicks)
     delta_ticks = kMaxCatchUpTicks;
+  const int64_t last_tick = tick_base + delta_ticks - 1;
 
   // Everyone in play as a drop sees them. A spectator (gamemode 3) is not a
   // collector: Player.aiStep's `getHealth() > 0 && !isSpectator()`.
@@ -6098,6 +6122,15 @@ void tick_item_entities_world(int64_t delta_ticks,
     }
   }
 
+  // Every drop is `minecraft:item` (update interval 20), so the movement sync
+  // rides the type's rate. The stack updates and the pickups are not movement:
+  // they are built and sent whichever tick they happen on.
+  static std::map<int32_t, ItemSync> pending_syncs;
+  for (const int32_t id : removed)
+    pending_syncs.erase(id);
+  mc::world::schedule_movement_syncs(
+      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+      [](const ItemSync&) { return mc::protocol::kItemEntityTypeId; });
   // The population as the sweep reads it, copied under the item lock so the
   // sweep itself needs only the registry lock (lock order items -> players).
   std::vector<ItemTrack> tracked_items;
@@ -6933,6 +6966,8 @@ int32_t spawn_mob(const mc::world::GeneratedMob& type, double x, double y, doubl
 // One sync per mob per batch, not one per sub-tick.
 struct MobSync {
   int32_t entity_id = 0;
+  // The network type id, so the relay can apply the type's update interval.
+  uint32_t type_id = 0;
   double x = 0.0, y = 0.0, z = 0.0;
   double vx = 0.0, vy = 0.0, vz = 0.0;
   float yaw = 0.0f;
@@ -7069,8 +7104,11 @@ void merge_mob_report(MobBatch& batch, const std::vector<mc::world::Mob>& mobs,
     const mc::world::Mob* mob = find_mob(id);
     if (mob == nullptr)
       continue;
-    const MobSync sync{mob->entity_id, mob->x,  mob->y,   mob->z,        mob->vx,
-                       mob->vy,        mob->vz, mob->yaw, mob->on_ground};
+    const MobSync sync{mob->entity_id,
+                       mob->type != nullptr ? static_cast<uint32_t>(mob->type->entity_type_id)
+                                            : 0u,
+                       mob->x,  mob->y,   mob->z,        mob->vx, mob->vy,
+                       mob->vz, mob->yaw, mob->on_ground};
     bool replaced = false;
     for (MobSync& existing : batch.syncs)
       if (existing.entity_id == id) {
@@ -7442,6 +7480,7 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb clock
   if (delta_ticks > kMaxCatchUpTicks)
     delta_ticks = kMaxCatchUpTicks;
+  const int64_t last_tick = tick_base + delta_ticks - 1;
   const mc::world::MobEnvironment env = mob_environment(world);
   MobBatch batch;
   if (region_tick_config().enabled)
@@ -7586,6 +7625,17 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
       tracked_mobs.push_back(track_of(mob));
   }
 
+  // Per type, not per batch: `EntityType.updateInterval` is 3 for most mobs
+  // and 2 for the allay, so the batch is filtered by the type each sync carries
+  // (the interval is a property of the entity type, not of the relay).
+  static std::map<int32_t, MobSync> pending_syncs;
+  for (const mc::world::MobDeath& death : deaths)
+    pending_syncs.erase(death.entity_id);
+  for (const int32_t id : despawned)
+    pending_syncs.erase(id);
+  mc::world::schedule_movement_syncs(
+      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+      [](const MobSync& s) { return s.type_id; });
   // The batch's payloads, built once per mob rather than once per (player,
   // mob): every field of every one of them is the mob's, and the viewer loop
   // below only decides who receives it. Before this, a mob's position packet
@@ -10017,12 +10067,14 @@ void merge_cloud_report(std::vector<CloudSync>& cloud_syncs, std::vector<int32_t
 // the entity work, because a potion's harm can kill a mob and a mob's death is
 // resolved by tick_mobs on the *next* batch, exactly as a sword kill's is.
 void tick_potions_world(int64_t delta_ticks,
-                        const std::shared_ptr<mc::world::WorldInterface>& world) {
+                        const std::shared_ptr<mc::world::WorldInterface>& world,
+                        int64_t tick_base) {
   constexpr int64_t kMaxCatchUpTicks = 20; // one second, like the orb and mob clocks
   if (delta_ticks > kMaxCatchUpTicks)
     delta_ticks = kMaxCatchUpTicks;
   if (delta_ticks <= 0)
     return;
+  const int64_t last_tick = tick_base + delta_ticks - 1;
   {
     std::lock_guard<std::mutex> lock(g_potions_mutex);
     if (g_projectiles.empty() && g_clouds.empty())
@@ -10141,6 +10193,16 @@ void tick_potions_world(int64_t delta_ticks,
   for (const mc::world::PotionApplication& application : applications)
     apply_potion_application(application);
 
+  // A bottle's type is 10 — `minecraft:splash_potion` and
+  // `minecraft:lingering_potion` share the interval — and that is the rate its
+  // movement sync rides. Clouds are data updates, not movement, so their
+  // packets are not filtered here (their type never streams a position anyway).
+  static std::map<int32_t, PotionSync> pending_syncs;
+  for (const int32_t id : removed)
+    pending_syncs.erase(id);
+  mc::world::schedule_movement_syncs(
+      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+      [](const PotionSync&) { return mc::protocol::kSplashPotionEntityTypeId; });
   // The batch's payloads, built once per entity rather than once per (player,
   // entity).
   std::vector<EntityPayload> sync_packets;
@@ -10452,6 +10514,9 @@ void register_projectile(const mc::world::Projectile& projectile) {
 
 struct ProjectileSync {
   int32_t entity_id = 0;
+  // The network type id (arrow, spectral arrow, snowball, ...), so the relay
+  // can apply the type's update interval.
+  uint32_t type_id = 0;
   double x = 0.0, y = 0.0, z = 0.0;
   double vx = 0.0, vy = 0.0, vz = 0.0;
   // An arrow also needs its synched data resent on any tick the in-ground
@@ -10474,9 +10539,10 @@ void merge_projectile_report(std::vector<ProjectileSync>& syncs, std::vector<int
       if (projectile.entity_id != id)
         continue;
       syncs.push_back(
-          ProjectileSync{id, projectile.x, projectile.y, projectile.z, projectile.vx, projectile.vy,
-                         projectile.vz, mc::world::projectile_is_arrow(projectile.kind),
-                         projectile.critical, projectile.in_ground, projectile.in_ground_changed});
+          ProjectileSync{id, projectile_entity_type_id(projectile.kind), projectile.x, projectile.y,
+                         projectile.z, projectile.vx, projectile.vy, projectile.vz,
+                         mc::world::projectile_is_arrow(projectile.kind), projectile.critical,
+                         projectile.in_ground, projectile.in_ground_changed});
       break;
     }
   }
@@ -10496,6 +10562,7 @@ void tick_projectiles_world(int64_t delta_ticks,
     delta_ticks = kMaxCatchUpTicks;
   if (delta_ticks <= 0)
     return;
+  const int64_t last_tick = tick_base + delta_ticks - 1;
   {
     std::lock_guard<std::mutex> lock(g_thrown_mutex);
     if (g_thrown_projectiles.empty())
@@ -10601,6 +10668,17 @@ void tick_projectiles_world(int64_t delta_ticks,
     for (const mc::world::Projectile& projectile : g_thrown_projectiles)
       tracked.push_back(track_of(projectile));
   }
+  // The projectile's own type's rate — 20 for an arrow or a spectral arrow, 10
+  // for a thrown item or a wither skull. A changed in-ground datum is synched
+  // data, and vanilla's dirty-data clause forces that tick's send, so a sync
+  // carrying it is kept whatever the interval says.
+  static std::map<int32_t, ProjectileSync> pending_syncs;
+  for (const int32_t id : removed)
+    pending_syncs.erase(id);
+  mc::world::schedule_movement_syncs(
+      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+      [](const ProjectileSync& s) { return s.type_id; },
+      [](const ProjectileSync& s) { return s.ground_datum; });
   // The batch's payloads, built once per projectile rather than once per
   // (player, projectile).
   std::vector<EntityPayload> sync_packets;
@@ -27196,6 +27274,10 @@ void set_entity_tracking(double range_override, int hysteresis, double view_bloc
   g_entity_tracking_view_blocks.store(view_blocks, std::memory_order_relaxed);
 }
 
+void set_entity_sync_rates(bool enabled) {
+  g_entity_sync_rates.store(enabled, std::memory_order_relaxed);
+}
+
 // The natural spawn pass's account (declared in session.h; its counters live
 // beside the pass, above). Defined out here because the shutdown path calls it:
 // the pass's own translation-unit region is anonymous on purpose, and this is
@@ -28679,10 +28761,10 @@ void tick_world(int64_t delta_ticks) {
   // not a container, and the void world has nothing to land on but still has to
   // let them fall, merge and expire. Passed as a shared_ptr so the tick holds
   // the world alive while it probes blocks.
-  tick_experience_orbs(delta_ticks, world);
+  tick_experience_orbs(delta_ticks, world, tick_base);
   // Dropped items next, on the same footing and for the same reason — and the
   // one entity here whose *pickup* is resolved by a session thread.
-  tick_item_entities_world(delta_ticks, world);
+  tick_item_entities_world(delta_ticks, world, tick_base);
   // Mobs next, for the same reason: they are entities, not containers, so they
   // tick (and fall) in the void world too.
   tick_mobs_world(delta_ticks, world, tick_base);
@@ -28700,7 +28782,7 @@ void tick_world(int64_t delta_ticks) {
   // tick_mobs, which is exactly how a sword kill's is deferred. Ordering them
   // before the block ticks also means a water bottle thrown this tick douses a
   // fire before the fire gets to spread from the cell it was doused out of.
-  tick_potions_world(delta_ticks, world);
+  tick_potions_world(delta_ticks, world, tick_base);
   // Then the arrows and thrown items, on the same footing and for the same
   // reason: a flying arrow's damage to a mob is resolved by the next batch's
   // tick_mobs.

@@ -293,6 +293,11 @@ def main():
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The arrow's flight is read from its position syncs, one per tick on the
+    # pre-rate arm. An arrow's `EntityType.updateInterval` is 20, so the default
+    # arm can report a whole flight in one sync; the cadence is pinned end to
+    # end in `entity_relay_visibility_test.py`'s arrow step.
+    env["PLUSMC_ENTITY_SYNC_RATES"] = "0"
 
     proc = None
     try:

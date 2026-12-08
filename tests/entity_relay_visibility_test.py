@@ -24,7 +24,10 @@ weather cycle frozen and the survival clock packet-driven:
     B walks back: the orb is removed from its stream.
   * With B far again, A fires a full-draw arrow and throws a splash potion. A
     sees each spawn (and the arrow's synched data / the throwable stack data)
-    and every position sync for the ids; B's stream contains neither id.
+    and every position sync for the ids; B's stream contains neither id. The
+    arrow's movement also rides its **type's update interval** (20 ticks,
+    `EntityType.updateInterval`): the spawn window carries at most one position
+    sync for it, where the pre-rate relay sent one per tick.
 
 Then the whole script runs again with `PLUSMC_ENTITY_VISIBILITY=0`: the far
 player must see every one of those spawns and be told to remove nothing when it
@@ -592,6 +595,18 @@ def run_arm(binary, data_root, fixtures, gated):
             "the orb's Add Entity came without its value"
         assert abs(orbs[0]["x"] - PIG_AT[0]) < 4.0, (
             f"the orb is at x={orbs[0]['x']:.1f}, not near the pig at {PIG_AT[0]:.1f}")
+        # An orb's `EntityType.updateInterval` is 20, so half a second at A can
+        # carry at most one position sync for it; the pre-rate relay would carry
+        # about ten. The item and potion sites ride the same helper, and the
+        # arrow step below checks the projectile site the same way.
+        orb_window = pump(a, timeout=0.5)
+        orb_syncs = [sync_id(body) for body in all_of(orb_window, CB_ENTITY_POSITION_SYNC)
+                     if sync_id(body) == orb_eid]
+        assert len(orb_syncs) <= 1, (
+            f"orb {orb_eid} was sent {len(orb_syncs)} position syncs in half a "
+            f"second: its type's update interval is 20 ticks, not one")
+        step(f"   OK the orb's movement rode its 20-tick interval "
+             f"({len(orb_syncs)} sync(s) in the window)")
         if gated:
             assert not spawn_of(b.seen, TYPE_XP_ORB), (
                 f"B, 70 blocks away, was told about the orbs: {spawn_of(b.seen, TYPE_XP_ORB)}")
@@ -642,6 +657,17 @@ def run_arm(binary, data_root, fixtures, gated):
         shot = await_entity_data(a, shot, arrow_eid)
         assert has_entity_data(shot, arrow_eid), \
             "the arrow's Add Entity came without its in-ground/crit data"
+        # The type's update interval, end to end: an arrow's is 20, so this
+        # window (the few ticks around the release) can carry at most the one
+        # sync that lands on a tick divisible by 20 — the pre-rate relay sent
+        # one per tick the arrow moved. See world/entity_update_interval.h.
+        arrow_syncs = [sync_id(body) for body in all_of(shot, CB_ENTITY_POSITION_SYNC)]
+        arrow_syncs = [i for i in arrow_syncs if i == arrow_eid]
+        assert len(arrow_syncs) <= 1, (
+            f"arrow {arrow_eid} was sent {len(arrow_syncs)} position syncs in its "
+            f"spawn window: its type's update interval is 20 ticks, not one")
+        step(f"   OK the arrow's movement rode its 20-tick interval "
+             f"({len(arrow_syncs)} sync(s) in the window)")
         far = pump(b, timeout=0.8)
         if gated:
             assert not spawn_of(far, TYPE_ARROW), (

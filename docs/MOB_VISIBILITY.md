@@ -30,7 +30,11 @@ This document covers the entity half of that gate. Two kinds were the first
 slices: **mobs** and **item drops**. The rest of the relational fan-out joined the
 same map afterwards: **experience orbs**, **primed TNT**, **arrows and the three
 thrown items**, and **thrown potions with the lingering clouds they leave**.
-Every kind now has a viewer set, a pairing burst and a sweep.
+Every kind now has a viewer set, a pairing burst and a sweep, and the entity
+relay sends each movement packet on the ticks its type's
+`EntityType.updateInterval()` names rather than on every tick the entity moved
+(§ "The per-type sync rate"). The translated T0/T1 mob path has its own writer
+and is not part of that rate — see "What is not modelled".
 
 ## What changes on the wire
 
@@ -115,6 +119,66 @@ viewers.
   where it logged in, so `tests/tnt_wire_test.py` walks its mid-fuse viewer to
   the scene before reading the pairing.
 
+### The per-type sync rate
+
+The viewer set decides *who* is told; a type's `EntityType.updateInterval()`
+decides *how often*. Vanilla's `ServerEntity.sendChanges` gates its move/rotate
+block on `this.tickCount % this.updateInterval == 0`, with two escape clauses:
+`hasImpulse`, and a dirty synched datum, which forces the block early. The
+builder defaults the interval to 3, and a type overrides it: an arrow, a
+spectral arrow, an experience orb and a dropped item 20; a snowball, an egg, an
+ender pearl, a potion, a wither skull and primed TNT 10; the allay and the
+player 2; a cloud `Integer.MAX_VALUE`, i.e. no stream at all (it is the one such
+type this engine carries; frames, paintings and the rest have no relay here).
+
+Before this slice the relay sent a moved entity's position every tick, so the
+per-type *ranges* were ported (`world/entity_tracking_table.h`) but not the
+rates. Each kind now filters its movement syncs through
+`entity_sync_due(type, last_tick)` (`world/entity_update_interval.h`) before it
+builds the packets: a mob on its own type (3, the allay 2), an orb, a drop, an
+arrow on 20, a thrown item, a bottle or a wither skull on 10. `last_tick` is the
+batch's final server tick, so every entity of one type shares a phase; vanilla's
+phase is its per-pairing `ServerEntity.tickCount`, which is a fixed offset
+between two entities and not something the wire shows. The rate, which is what
+the type asks for, is the port.
+
+Two kinds are deliberately not filtered:
+
+* **Primed TNT.** Its fuse is a synched datum written every tick, so vanilla's
+dirty-data clause forces `sendChanges` — position included — every tick too. Its
+10 is in the table, but applying it to the movement packet would be a
+divergence, not a port.
+* **The player relay.** See "What is not modelled" below.
+
+Movement only: stack counts, the TNT fuse, an arrow's in-ground datum, the
+shared-flags byte and a cloud's radius are synched data, not positions, and are
+built and sent on whichever tick they change. A projectile sync that carries a
+changed in-ground datum is kept whatever the interval says, which is vanilla's
+`dataDirty` escape written out.
+
+A gate on fresh movement alone would still miss the position an entity comes
+to rest at: a report's `moved` list names only the entities that moved on *that*
+tick, so an entity that walks through tick 19 and stops is absent from tick 20's
+list, and the gate would never send the position it stopped at — a drop that lands between multiples of 20 would sit mid-air on the
+client for its whole life. `schedule_movement_syncs` keeps the latest unsent
+sync per entity and sends it on the entity's next due tick, which is vanilla's
+`ServerEntity` comparison against its last sent position written as state; the
+entry is dropped when a later move replaces it or the entity is removed, and it
+cannot outlive the entity by more than one interval. The unit test covers the
+keep/drain pair; the wire tests check the rate, not the resend.
+
+The values come from the vanilla source, not the 26.2 probe: `updateInterval` is
+`EntityType.Builder` code and the probe's `entity_types.tsv` has no column for
+it. They are taken from `EntityTypes.java` (1.21.11, cross-checked against
+1.20.1, where every override is identical) with the builder's default of 3 for
+everything else. `tests/entity_update_interval_test.cpp` (ctest
+`entity-update-interval`) pins the ids against `protocol/ids.h` — so a registry
+renumbering cannot silently give arrows the item interval — and the rule to
+tick 0 being due, every multiple after it, and nothing in between. The
+end-to-end half is `tests/entity_relay_visibility_test.py`: both of its arms run
+the default gate and assert an arrow's spawn window carries at most one position
+sync for it, where the pre-rate relay sent one per tick.
+
 ### Ranges and hysteresis
 
 Tracking uses vanilla's own per-type range: `EntityType.clientTrackingRange()`
@@ -155,6 +219,13 @@ absence produces the same packets is a gate nobody has shown to do anything.
 The two ranges are server-wide rather than per-session (`SessionSettings`) because
 the sweeps run on the tick thread, which has no session to read settings from;
 `src/main.cpp` publishes them once at boot.
+
+`PLUSMC_ENTITY_SYNC_RATES=0` is the same idea one axis over: it restores the
+pre-rate relay — a moved entity's position every tick — in the same binary, and
+leaves the *audience* untouched. The two knobs are orthogonal, so the trajectory
+wire tests that read one position sync per tick (`projectile_wire_test.py`,
+`skeleton_arrow_test.py`, `item_pickup_test.py`) select the pre-rate arm
+explicitly, and an A/B of the rates is two runs of one build.
 
 ## The deterministic numbers
 
@@ -243,7 +314,9 @@ same contract for the four later kinds, in two arms:
    30 blocks: paired with the orb; walks out: removed.
 3. With B far, A fires a full-draw arrow and throws a splash potion. A sees each
    Add Entity with its synched data and every position sync for the id; B's
-   stream contains neither id.
+   stream contains neither id. The arrow's own window also pins its **type
+   rate**: its `EntityType.updateInterval` is 20 ticks, so it carries at most
+   one position sync for it — the pre-rate relay would have sent one per tick.
 4. `PLUSMC_ENTITY_VISIBILITY=0` runs the same scene and the far player must see
    all four spawns (and no view is ever removed from it).
 
@@ -304,7 +377,11 @@ Read it as two statements:
 * **The traffic follows it.** Clientbound traffic per bot is 1.3–1.5 KiB/s with
   the gate and 28–41 KiB/s without — 20–30x — for the same scene and population
   count. The loaded TPS is unchanged (both arms are chunk-generation-bound at
-  this size), so this is a traffic result, not a TPS one.
+  this size), so this is a traffic result, not a TPS one. Both numbers predate
+  the per-type sync rates (§ "The per-type sync rate"): a mob's movement now
+  goes out every third tick, so a mob-populated scene's clientbound traffic is
+  lower than this record. The ratio shape, the deterministic columns and the
+  wire tests do not depend on it.
 
 The item line has no soak record of its own: the bot driver does not break blocks
 or drop stacks, so a `--mobs` scene produces no items to measure. Its numbers are
@@ -360,9 +437,24 @@ Not claimed:
   up to 250 ms later; a mob's sweep would pair it on the next tick. Vanilla has
   no such lag (its tracked-entity check is per tick), which is the cost of not
   running a players × entities check for kinds that are usually gone in a second.
-* **`updateInterval`.** Vanilla also gives some types a per-type sync interval
-  (`EntityType.updateInterval`, 20 ticks for an arrow, 2 for a player); this
-  server sends a moved entity's sync every tick, so the per-type *ranges* are
-  ported but not the per-type *rates*.
+* **The player relay's 2-tick interval.** `EntityType.updateInterval` for a
+  player is 2 and it is in the table, but the player-to-player relay
+  (`relay_stance`) is delta-encoded and runs on the mover's own movement packet:
+  dropping one would leave every viewer at the position before it until the
+  player moved again. Vanilla can gate because `ServerEntity` runs on the server
+  tick and keeps a last-sent anchor per tracked entity; this relay keeps the
+  anchor (`relay_x/y/z`) but has no per-player flush to fall back on, so it
+  still relays every movement packet. Porting it needs that flush, not more
+  table data.
+* **The translated (T0/T1) mob relay.** The canonical relay above is not the
+  only writer of mob positions: `track_mobs` sends a translated client an
+  absolute position sync for every nearby mob at join and on each of that
+  client's movement or rotation packets. It is driven by the player's packet
+  clock, not the server tick, and
+  it sends mobs that did not move at all — a coarser relay than even the
+  pre-rate canonical one. Gating it needs the same per-player flush the player
+  relay does, so this slice leaves it alone; a translated client still sees one
+  position per movement packet. What this document measures is the canonical
+  relay's rate.
 * **Passenger ranges.** Vanilla widens a vehicle's range to the widest of its
   passengers (`TrackedEntity.getEffectiveRange`); this engine has no passengers.

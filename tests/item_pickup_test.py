@@ -449,6 +449,12 @@ def main():
     env["PLUSMC_KEEPALIVE_MS"] = "60000"
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
+    # The fall assertions read one position sync per tick ("it fell through N
+    # syncs"); a drop's `EntityType.updateInterval` is 20, so the default arm
+    # sends at most one before it lands. The cadence is pinned end to end in
+    # `entity_relay_visibility_test.py`'s arrow step; this test keeps the
+    # per-tick arm it was written against.
+    env["PLUSMC_ENTITY_SYNC_RATES"] = "0"
 
     proc = None
     try:

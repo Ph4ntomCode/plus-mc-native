@@ -847,14 +847,34 @@ def main():
         packets = drain(bot, 0.8)
         assert "Teleported to" in feedback(packets), feedback(packets)
         moved = []
+        sync_times = []
         for _ in range(60):
             packets = drain(bot, 0.15)
             for body in all_of(packets, CB_ENTITY_POSITION_SYNC):
                 sync = read_position_sync(body)
                 if sync["entity"] == mob["entity"]:
                     moved.append(sync)
+                    sync_times.append(time.time())
             time.sleep(0.05)
         assert moved, "the zombie never moved: no entity_position_sync for it"
+        # The wire's rate, not just its presence: a zombie's
+        # `EntityType.updateInterval` is 3, so it reports ~6.7 times a second at
+        # 20 TPS. The window is the one the mob was *moving* in (first sync to
+        # last — it stops when it reaches the player), so the idle tail is not
+        # in the average. The ceiling is the discriminator (per-tick is ~20/s);
+        # the floor is a count rather than a rate, because a starved box ticks
+        # the world slower and a rate floor would turn load into a failure.
+        moving_seconds = max(sync_times[-1] - sync_times[0], 1e-9)
+        sync_rate = (len(moved) - 1) / moving_seconds
+        assert len(moved) >= 4, (
+            f"the zombie reported only {len(moved)} position syncs while it "
+            f"moved: it should report every third tick")
+        assert sync_rate <= 12.0, (
+            f"the zombie reported {sync_rate:.1f} position syncs/s over its "
+            f"{moving_seconds:.1f}s of movement: its type's update interval is 3 "
+            f"(~6.7/s), and 20/s is the per-tick relay")
+        step(f"  OK {sync_rate:.1f} syncs/s while moving: the mob's 3-tick "
+             f"interval, not one per tick")
         travelled = max(math.hypot(s["x"] - mob["x"], s["z"] - mob["z"]) for s in moved)
         last = moved[-1]
         gap = math.hypot(last["x"] - PLAYER_X, last["z"] - PLAYER_Z)

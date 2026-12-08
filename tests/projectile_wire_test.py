@@ -954,6 +954,15 @@ def main():
     env["PLUSMC_KEEPALIVE_TIMEOUT_MS"] = "300000"
     env["PLUSMC_DAY_CYCLE"] = "0"
     env["PLUSMC_SURVIVAL_CLOCK"] = "packet"
+    # The trajectory assertions read the arrow's position syncs as its own tick
+    # clock ("the first sync is exactly one launch step from the spawn"), which
+    # is the pre-rate relay's shape: a type's `EntityType.updateInterval` sends
+    # one movement packet per interval (20 ticks for an arrow), so a flight can
+    # carry a single sync. This test is about the integration order, not the
+    # cadence — the cadence is pinned end to end in
+    # `entity_relay_visibility_test.py`'s arrow step — so it runs the
+    # pre-rate arm.
+    env["PLUSMC_ENTITY_SYNC_RATES"] = "0"
     # No natural spawn pass. A mob standing in a shot's arc is not an arrow's
     # landing, it is the arrow's *removal* — `AbstractArrow.onHitEntity` discards
     # a non-piercing arrow whose hit landed — so a step that reads a flight's

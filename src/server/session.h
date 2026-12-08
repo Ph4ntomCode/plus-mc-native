@@ -552,6 +552,14 @@ std::string chunk_share_report();
 // tracked entity to every player, in the same binary.
 void set_entity_tracking(double range_override, int hysteresis, double view_blocks, bool enabled);
 
+// `PLUSMC_ENTITY_SYNC_RATES`: the per-type `EntityType.updateInterval` gate on
+// the entity relay's *movement* packets (world/entity_update_interval.h),
+// default on. False is the pre-rate arm — every moved entity's position every
+// tick — which the trajectory wire tests and an A/B of the rates on one binary
+// ask for. Orthogonal to the tracking gate above: that one picks who is told,
+// this one picks how often.
+void set_entity_sync_rates(bool enabled);
+
 // The load-independent numbers the entity relays report on shutdown: how many
 // payloads the tick built, how many client writes they became, how many
 // tracking relationships started, and the largest viewer set an entity ever had.
