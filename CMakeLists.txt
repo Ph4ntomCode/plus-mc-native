@@ -898,6 +898,18 @@ if(BUILD_TESTING)
   add_test(NAME potion
     COMMAND plusmc-potion-test)
 
+  # The chat fan-out's outbound queue (server/outbound_mailbox.h): a pump
+  # blocked inside a stalled peer's socket write must not delay a publisher,
+  # and one wedged peer must not delay another player's chat.
+  add_executable(plusmc-outbound-mailbox-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/outbound_mailbox_test.cpp)
+  target_link_libraries(plusmc-outbound-mailbox-test PRIVATE plusmc-core)
+  if(WARNINGS_AS_ERRORS OR PLUSMC_WERROR)
+    target_compile_options(plusmc-outbound-mailbox-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME outbound-mailbox
+    COMMAND plusmc-outbound-mailbox-test)
+  set_tests_properties(outbound-mailbox PROPERTIES TIMEOUT 60)
+
   # The milestone G follow-up: thrown potions — `ThrowablePotionItem.use`'s
   # launch, `ThrowableProjectile.tick`'s gravity/drag/clip, the three impact
   # branches (a water bottle, a splash potion's 4 x 2 x 4 falloff, a lingering
@@ -2319,6 +2331,15 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/join_test.py
                   $<TARGET_FILE:plusmc>)
+        # A stalled peer cannot delay another player's chat: the broadcast fills
+        # each session's outbound mailbox and that session's own pump writes it,
+        # so a client that stops reading blocks only itself. Needs a real join
+        # (registry data), so it lives beside `join`.
+        add_test(NAME chat-isolation
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/chat_isolation_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(chat-isolation PROPERTIES TIMEOUT 180)
         # The forwarded address at the ops surface: a full join through the live
         # proxy, with the address the proxy names distinct from its own socket
         # peer, asserting the join and disconnect lines carry it. (The login

@@ -40,6 +40,7 @@
 #include "server/advancement_packets.h"
 #include "server/commands.h"
 #include "server/content_channel.h"
+#include "server/outbound_mailbox.h"
 #include "server/entity_packets.h"
 #include "server/hosting.h"
 #include "server/mods_advert.h"
@@ -137,8 +138,14 @@ struct InventoryMirror {
   std::shared_ptr<const std::vector<mc::world::ItemStack>> snapshot;
 };
 
+// The outbound broadcast queue: see server/outbound_mailbox.h, and
+// tests/outbound_mailbox_test.cpp for the contract it has to keep.
+
 struct Player {
   mc::net::Stream* io = nullptr; // raw connection or per-session cipher stream
+  // This session's outbound broadcast queue. Null only for a registry entry
+  // built by hand (tests); every real player has one before it is registered.
+  std::shared_ptr<OutboundMailbox> outbox;
   std::string name;
   // `/reply`'s other side. It lives on the registry entry rather than the
   // session's PlayState because the recipient's session updates it when a
@@ -372,6 +379,42 @@ struct Player {
 
 std::mutex g_players_mutex;
 std::vector<Player> g_players;
+
+// Hands one server-authored packet to every player in play.
+//
+// The registry lock is held only while the recipients' mailboxes are copied out
+// of `g_players`. Nothing here touches a socket: the frame is compressed once
+// per distinct threshold and appended to each mailbox, and each session's own
+// pump thread is the only writer of that session's transport. A peer that has
+// stopped reading fills only its own box. Returns the number of recipients, so
+// a caller that reports a player count does not read the registry unlocked.
+size_t fan_out_players(const std::vector<uint8_t>& payload) {
+  std::vector<std::pair<std::shared_ptr<OutboundMailbox>, int>> recipients;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    recipients.reserve(g_players.size());
+    for (const Player& player : g_players) {
+      if (player.outbox)
+        recipients.emplace_back(player.outbox, player.threshold);
+    }
+  }
+  // One deflate per distinct threshold (the thresholds in play are one in
+  // practice), then one copy into each mailbox.
+  std::vector<std::pair<int, std::vector<uint8_t>>> frames;
+  for (const auto& recipient : recipients) {
+    const std::shared_ptr<OutboundMailbox>& box = recipient.first;
+    const int threshold = recipient.second;
+    auto it = std::find_if(frames.begin(), frames.end(), [threshold](const auto& entry) {
+      return entry.first == threshold;
+    });
+    if (it == frames.end()) {
+      frames.emplace_back(threshold, mc::protocol::encode_frame(payload, threshold));
+      it = frames.end() - 1;
+    }
+    box->enqueue(it->second);
+  }
+  return recipients.size();
+}
 
 // Every player in play, canonical and translated, as names or UUID strings.
 // Defined with the translated registry below; `/list` needs it before that
@@ -1081,6 +1124,8 @@ void forget_tracked_viewer_locked(mc::net::Stream* io);
 // cannot be torn down mid-broadcast. The plugin leave event fires after the
 // scope, and only when the join was announced.
 void drop_registry_entry(mc::net::Stream& io, const Player& p, bool announced) {
+  const std::vector<uint8_t> despawn = make_remove_entities(p);
+  const std::vector<uint8_t> remove = make_player_remove(p);
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (auto it = g_players.begin(); it != g_players.end();) {
@@ -1105,10 +1150,13 @@ void drop_registry_entry(mc::net::Stream& io, const Player& p, bool announced) {
       // destroyed, and a stale pointer in a survivor's viewer set would be a write
       // to a dead session on that survivor's next movement packet.
       o.viewers.erase(&io);
-      write(*o.io, o.threshold, despawn);
-      write(*o.io, o.threshold, remove);
     }
   }
+  // Queued like every other broadcast. Written here, under the registry lock, a
+  // survivor that had stopped reading held the leaving player's teardown — and
+  // with it every other session — for the send timeout.
+  fan_out_players(despawn);
+  fan_out_players(remove);
   // Fire after the registry lock is released: a handler may call an accessor,
   // which takes the same lock. `p` is the registry entry's own copy, so the
   // name outlives the erased vector entry. A join that failed before it was
@@ -1869,6 +1917,9 @@ struct RaidState {
 struct PlayState {
   mc::net::Stream* io = nullptr;
   int threshold = -1;
+  // The registry entry's broadcast queue (see OutboundMailbox); the pump below
+  // is the session's only writer for server-authored packets.
+  std::shared_ptr<OutboundMailbox> outbox;
   const SessionSettings* settings = nullptr;
   std::string name; // player name (chat prefix / logs)
   // The client's language as a `common.locale` index and the latest keep-alive
@@ -26530,6 +26581,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // InventoryMirror): created before registration so no plugin read can find a
   // registered player whose inventory has no mirror yet.
   auto inventory_mirror = std::make_shared<InventoryMirror>();
+  // Created before registration for the same reason the mirror is: a broadcast
+  // that finds the entry must find a queue, not a null. The session's own pump
+  // thread drains it.
+  auto outbox = std::make_shared<OutboundMailbox>();
   Player me{.io = &io,
             .name = name,
             .threshold = threshold,
@@ -26549,6 +26604,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   me.world = settings.dimension;
   me.permission_level = player_permission_level(settings, name);
   me.locale = player_locale_index(locale);
+  me.outbox = outbox;
   {
     // Register, then announce presence. Writes to other players happen under
     // the registry lock (lock order players -> write) so a recipient cannot
@@ -26866,6 +26922,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   PlayState st;
   st.io = &io;
   st.threshold = threshold;
+  st.outbox = outbox;
   st.settings = &settings;
   st.name = name;
   st.locale = me.locale;
@@ -26928,11 +26985,25 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
                                 [&st](const std::string& text) { send_feedback(st, text); });
   presence.announced = true;
 
-  std::thread ka_thread([&st] {
+  std::thread ka_thread([&st, outbox] {
     std::unique_lock<std::mutex> lk(st.ka_mu);
     for (;;) {
-      if (st.ka_cv.wait_for(lk, std::chrono::milliseconds(200), [&] { return st.ka_stop; }))
+      lk.unlock();
+      // This thread is the session's writer for server-authored packets as well
+      // as its keep-alive: it wakes at once when a broadcast is queued and
+      // otherwise on the 200 ms cadence the keep-alive and the chunk drain have
+      // always used. Nothing else writes this transport on another session's
+      // behalf, which is what keeps a stalled peer from delaying anyone.
+      outbox->wait(200);
+      lk.lock();
+      if (st.ka_stop)
         break;
+      if (!outbox->pump(*st.io)) {
+        st.ka_stop = true;
+        break;
+      }
+      if (const uint64_t dropped = outbox->take_dropped(); dropped > 0)
+        log::debug(st.name, " dropped ", dropped, " broadcast packet(s) while not reading");
       const int64_t now = monotonic_ms();
       if (st.ka_pending >= 0 && now - st.ka_last_sent_ms >= st.settings->keep_alive_timeout_ms) {
         log::info(st.name, " timed out (no keep-alive response)");
@@ -27043,6 +27114,9 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     publish_inventory_snapshot(st);
   }
 
+  // Close the box first: it wakes the pump at once, and it is also what stops a
+  // queued frame from being written after the play loop has finished.
+  outbox->close();
   {
     std::lock_guard<std::mutex> lock(st.ka_mu);
     st.ka_stop = true;
@@ -27135,30 +27209,15 @@ int deliver_player_message(const std::string& player, const mc::net::ComponentNo
 int deliver_broadcast_message(const std::string& text) {
   if (!plugin_line_ok(text))
     return -2;
-  const std::vector<uint8_t> payload = system_chat_line(text);
-  std::lock_guard<std::mutex> players_lock(g_players_mutex);
-  for (const Player& p : g_players)
-    write(*p.io, p.threshold, payload);
-  return static_cast<int>(g_players.size());
+  return static_cast<int>(fan_out_players(system_chat_line(text)));
 }
 
 void broadcast_system_chat(const std::string& rendered) {
-  const std::vector<uint8_t> payload = system_chat_line(rendered);
-
-  // Writes to registry members happen under the registry lock (order players
-  // -> write) so no recipient can tear down its transport mid-broadcast.
-  std::lock_guard<std::mutex> players_lock(g_players_mutex);
-  for (const auto& player : g_players)
-    write(*player.io, player.threshold, payload);
+  fan_out_players(system_chat_line(rendered));
 }
 
 void broadcast_server_message(const std::string& rendered) {
-  const std::vector<uint8_t> payload = system_chat_line(rendered);
-  {
-    std::lock_guard<std::mutex> players_lock(g_players_mutex);
-    for (const Player& player : g_players)
-      write(*player.io, player.threshold, payload);
-  }
+  fan_out_players(system_chat_line(rendered));
   // Translated play peers have their own registry and their own System Chat
   // packet id, so the canonical broadcast above cannot reach them.
   std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
@@ -27173,10 +27232,7 @@ void broadcast_server_message(const std::string& rendered) {
 // *every* player — the one who earned it included — not to the earner alone.
 void broadcast_advancement_announcement(const mc::world::GeneratedAdvancementDisplay& display,
                                         const std::string& player) {
-  const std::vector<uint8_t> payload = mc::server::make_advancement_announcement(display, player);
-  std::lock_guard<std::mutex> players_lock(g_players_mutex);
-  for (const auto& recipient : g_players)
-    write(*recipient.io, recipient.threshold, payload);
+  fan_out_players(mc::server::make_advancement_announcement(display, player));
 }
 
 } // namespace
