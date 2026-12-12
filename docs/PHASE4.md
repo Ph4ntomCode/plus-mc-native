@@ -570,9 +570,22 @@ loot, no experience and no death event.
 - **`checkDespawn`'s roll is a uniform draw against 1/800**, not
   `nextInt(800) == 0` on the same stream: the same distribution, a different
   sequence, so a byte-for-byte replay against a vanilla server would diverge.
-- **Nothing burns in daylight yet.** `isDarkEnoughToSpawn` gates *spawning*; the
-  undead's sunlight damage is a separate piece of the damage pipeline and is not
-  here, so a zombie the night spawned lives through the morning.
+- **Sunlight burns the `minecraft:burn_in_daylight` tag's ten types.** `Mob.aiStep`
+  calls `burnUndead` for that tag (bogged, drowned, phantom, skeleton, stray,
+  wither skeleton, zombie, zombie horse, zombie nautilus and zombie villager).
+  The session reads the pack's generated tag from `world/tag_members.h` and hands
+  the mob tick a membership predicate, so the ten names have one owner. The gate
+  is vanilla's: `f = (15 - skyDarken) / 15` from the clear-sky clock, `f > 0.5`,
+  an eye under sky light 15, no rain at the feet or top, no water (a waterlogged
+  cell counts) at the feet or eye, then `nextFloat() * 30 < (f - 0.4) * 2` —
+  0.04 at the full f = 1, less at dawn and dusk — which ignites for eight seconds
+  and lets the existing `on_fire` countdown do the damage. `mob_test.cpp` pins
+  the ignition, the 160-tick countdown, the eight `on_fire` points and every
+  refusal (night, a roofed eye, rain, water, a waterlogged cell, a chicken, a
+  fire-immune wither skeleton, a dim f = 0.4 and a high roll); `fire-wire`
+  summons a zombie in the open at noon and waits for the on-fire shared flag.
+  The helmet branch (a head item wears instead of the mob catching) is not
+  modelled, because a mob here carries no equipment.
 
 ## Milestone D — fluids (done)
 

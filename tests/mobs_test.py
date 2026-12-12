@@ -316,9 +316,9 @@ def read_entity_data(body, wanted=None):
     """[varint eid] then [u8 index][varint serializer][value]... to 0xFF.
 
     `wanted` filters by entity id and returns None for anyone else's data: this
-    decoder knows the FLOAT and INT serializers the mob health uses, and the
-    server also sends other entities' data (a player's own, an item drop's), which
-    it has no business guessing at.
+    decoder knows the BYTE, FLOAT and INT serializers the shared flags and the
+    mob health use, and the server also sends other entities' data (a player's
+    own, an item drop's), which it has no business guessing at.
     """
     eid, pos = rd_varint(body, 0)
     if wanted is not None and eid != wanted:
@@ -330,7 +330,9 @@ def read_entity_data(body, wanted=None):
         if index == 0xFF:
             break
         serializer, pos = rd_varint(body, pos)
-        if serializer == FLOAT_SERIALIZER:
+        if serializer == 0:  # BYTE (the shared flags)
+            pos += 1
+        elif serializer == FLOAT_SERIALIZER:
             values[index] = struct.unpack(">f", body[pos:pos + 4])[0]
             pos += 4
         elif serializer == 1:  # INT
@@ -816,6 +818,15 @@ def main():
         # The write was byte-identical to the one echoed a moment ago in creative,
         # so the silence here is the gate and not a truncated packet.
         step("  OK no slot echo (hotbar 2 left alone)")
+
+        # The zombie below is the AI's, not the sun's: the daylight gate would
+        # burn it during the chase and break the health checks. `fire-wire` owns
+        # that behaviour, so this test pins the world clock at midnight first.
+        step("-> /time set midnight")
+        send_chat_command(bot, "time set midnight")
+        packets = drain(bot, 0.6)
+        assert "Set time to 18000" in feedback(packets), feedback(packets)
+        step("  OK the world clock is at 18000 (night)")
 
         # --- 1. /summon -------------------------------------------------------
         step("-> /summon zombie 1")

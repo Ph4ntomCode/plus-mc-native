@@ -6502,6 +6502,21 @@ void set_weather_parameters(int clear_time, int weather_time, bool raining, bool
   g_weather.set_parameters(clear_time, weather_time, raining, thundering);
 }
 
+// `EntityTypeTags.test` against the generated `/tags` table the session already
+// carries: the daylight rule reads the pack's own ten `burn_in_daylight` names
+// instead of a second copy in the mob tick.
+bool entity_type_in_tag(std::string_view tag, std::string_view type) {
+  for (const mc::world::GeneratedTagMembers& row : mc::world::kEntityTypeTagRows) {
+    if (tag != row.name)
+      continue;
+    for (std::size_t i = 0; i < row.member_count; ++i)
+      if (type == row.members[i])
+        return true;
+    return false;
+  }
+  return false;
+}
+
 // Everyone in play, as the simulation sees them. Creative and spectator
 // players are not targetable (EntitySelector.NO_CREATIVE_OR_SPECTATOR), and
 // neither is a corpse.
@@ -6536,7 +6551,19 @@ mc::world::MobEnvironment mob_environment(const std::shared_ptr<mc::world::World
     env.is_raining_at = [w = world](int x, int y, int z) {
       return weather_is_raining_at(w, x, y, z);
     };
+    // `Level.canSeeSky(pos)`: sky light 15 is the light engine's answer. The
+    // day factor is `getLightLevelDependentMagicValue`'s sky half, sampled from
+    // the clear-sky clock: noon is 1, night 4/15. The daylight tag is the pack's
+    // generated `burn_in_daylight` row.
+    env.can_see_sky = [w = world](int x, int y, int z) {
+      return w->light_level(mc::world::LightLayer::kSky, x, y, z) >= 15;
+    };
+    const int darken = mc::world::sky_darken_for(world_time_ticks(), 0.0f, 0.0f);
+    env.sun_light = static_cast<double>(15 - darken) / 15.0;
   }
+  env.burns_in_daylight = [](std::string_view type) {
+    return entity_type_in_tag("minecraft:burn_in_daylight", type);
+  };
   env.unit_random = mob_unit;
   return env;
 }

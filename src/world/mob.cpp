@@ -1602,6 +1602,148 @@ void dragon_step(Mob& mob, const MobEnvironment& env, const MobPlayer* target) {
   mob.goal = MobGoal::RangedAttack;
 }
 
+// `WitherBoss.shootSkullAt(headIndex, x, y, z, charged)` at the index
+// `mobTick`'s side-head loop hands it: `ix + 1`, ix = 1..2, so 2 and 3. `getHeadY`
+// for those is 2.2 above the feet (the main head's 3.0 is the eye this engine
+// already shoots from) and `getHeadX`/`getHeadZ` put them 1.3 blocks out along
+// `bodyYaw + 180` and `bodyYaw + 360` degrees — the second on the main head's
+// bearing, which is vanilla's own index arithmetic rather than a slip; a skull is
+// a point, so the heads need not clear each other. `bodyYaw` here is the wither's
+// facing, which its ranged branch turns to the target; vanilla's body yaw follows
+// its velocity, and a wither standing at range has none. The aim is the point the
+// caller computed, and the muzzle is the skull's own 0.6 — it has no arc.
+MobShot wither_side_shot(const Mob& mob, int index, double target_x, double target_y,
+                         double target_z, bool charged) {
+  const double theta = (static_cast<double>(mob.yaw) + 180.0 * (index - 1)) / kRadToDeg;
+  MobShot shot;
+  shot.mob_entity_id = mob.entity_id;
+  shot.kind = MobShotKind::kWitherSkull;
+  shot.charged = charged;
+  shot.x = mob.x + std::cos(theta) * kWitherSideHeadOffset;
+  shot.y = mob.y + kWitherSideHeadHeight;
+  shot.z = mob.z + std::sin(theta) * kWitherSideHeadOffset;
+  const double dx = target_x - shot.x;
+  const double dz = target_z - shot.z;
+  shot.yaw = facing_yaw(dx, dz);
+  shot.pitch = static_cast<float>(
+      -std::atan2(target_y - shot.y, std::sqrt(dx * dx + dz * dz)) * kRadToDeg);
+  return shot;
+}
+
+// `HEAD_TARGET_PREDICATE` inside its `expand(20.0, 8.0, 20.0)`: attackable, and
+// inside both the box and the predicate's own twenty-block distance.
+bool wither_side_candidate(const Mob& mob, const MobPlayer& player) {
+  if (!player.can_be_targeted)
+    return false;
+  const double dx = player.x - mob.x;
+  const double dy = player.y - mob.y;
+  const double dz = player.z - mob.z;
+  return std::abs(dx) <= kWitherSideHeadSeekRadius &&
+         std::abs(dy) <= kWitherSideHeadSeekHeight &&
+         std::abs(dz) <= kWitherSideHeadSeekRadius &&
+         dx * dx + dy * dy + dz * dz <= kWitherSideHeadSeekRadius * kWitherSideHeadSeekRadius;
+}
+
+// `WitherBoss.mobTick`'s side-head loop. Each head owns one target and two
+// clocks; a check that finds its target alive, inside thirty blocks and in sight
+// fires a black skull and buys the head forty-odd ticks of quiet. A head with
+// nothing to shoot climbs its counter instead, and the check that passes fifteen
+// looses a *blue* skull at a random point round the wither. The difficulty gate
+// vanilla puts round that branch (`NORMAL || HARD`) has nothing to read here —
+// this server carries no difficulty, the same reason the skull's Wither II is
+// the Normal row. Only players can be heads' targets: this module's targeting is
+// player-shaped, where vanilla's predicate also takes mobs.
+void wither_side_heads(Mob& mob, const MobEnvironment& env, MobTickReport* report) {
+  for (int head = 0; head < 2; ++head) {
+    if (mob.age < mob.wither_side_check_at[head])
+      continue;
+    mob.wither_side_check_at[head] =
+        mob.age + ranged_int(env, kWitherSideHeadRecheckMin, kWitherSideHeadRecheckMax);
+    const int index = head + 2;
+    if (mob.wither_side_idle[head]++ > kWitherSideHeadIdleChecks) {
+      report->shots.push_back(
+          wither_side_shot(mob, index,
+                           ranged(env, mob.x - kWitherSideHeadIdleSpread,
+                                  mob.x + kWitherSideHeadIdleSpread),
+                           ranged(env, mob.y - kWitherSideHeadIdleRise,
+                                  mob.y + kWitherSideHeadIdleRise),
+                           ranged(env, mob.z - kWitherSideHeadIdleSpread,
+                                  mob.z + kWitherSideHeadIdleSpread),
+                           /*charged=*/true));
+      mob.wither_side_idle[head] = 0;
+    }
+    const MobPlayer* target = find_player(env, mob.wither_side_target[head]);
+    if (target == nullptr) {
+      // `getTargets(...).get(this.random.nextInt(list.size()))`: one of the
+      // candidates at random, not the nearest.
+      std::vector<const MobPlayer*> candidates;
+      for (const MobPlayer& player : env.players)
+        if (wither_side_candidate(mob, player))
+          candidates.push_back(&player);
+      if (!candidates.empty()) {
+        const int pick = ranged_int(env, 0, static_cast<int>(candidates.size()) - 1);
+        mob.wither_side_target[head] = candidates[static_cast<size_t>(pick)]->entity_id;
+      }
+      continue;
+    }
+    const double dx = target->x - mob.x;
+    const double dy = target->y - mob.y;
+    const double dz = target->z - mob.z;
+    if (!target->can_be_targeted ||
+        dx * dx + dy * dy + dz * dz > kWitherSideHeadRange * kWitherSideHeadRange ||
+        !mob_has_line_of_sight(mob, env, target->x, player_eye_y(*target), target->z)) {
+      mob.wither_side_target[head] = -1;
+      continue;
+    }
+    // `shootSkullAt(headIndex, LivingEntity)`: the aim point is the target's own
+    // y plus half its standing eye height, and only the main head ever rolls the
+    // charged skull's 1-in-1000.
+    report->shots.push_back(wither_side_shot(mob, index, target->x,
+                                             target->y + static_cast<double>(target->eye_height) * 0.5,
+                                             target->z, /*charged=*/false));
+    mob.wither_side_check_at[head] =
+        mob.age + ranged_int(env, kWitherSideHeadIntervalMin, kWitherSideHeadIntervalMax);
+    mob.wither_side_idle[head] = 0;
+  }
+}
+
+// `Mob.burnUndead` and `Mob.isSunBurnTick`: the tag and fire immunity are the
+// type half, and the session's predicate owns the tag's ten names. `f` is
+// `getLightLevelDependentMagicValue()`'s sky half; a cell without sky is refused
+// by `can_see_sky`, and rain or water (a waterlogged block included) is
+// `isInWaterOrRain`. The draw is vanilla's `nextFloat() * 30 < (f - 0.4) * 2`,
+// which is 0.04 at the full f = 1.
+bool sun_burn_tick(const Mob& mob, const MobEnvironment& env) {
+  if (mob.type == nullptr || !env.can_see_sky || !env.unit_random ||
+      !env.burns_in_daylight || mob.type->fire_immune ||
+      !env.burns_in_daylight(mob.type->name))
+    return false;
+  const double f = env.sun_light;
+  if (f <= 0.5)
+    return false;
+  const int fx = static_cast<int>(std::floor(mob.x));
+  const int fy = static_cast<int>(std::floor(mob.y));
+  const int fz = static_cast<int>(std::floor(mob.z));
+  const int ey = static_cast<int>(std::floor(mob_eye_y(mob)));
+  if (!env.can_see_sky(fx, ey, fz))
+    return false;
+  const int top = static_cast<int>(std::floor(mob.y + mob.body_height()));
+  if (env.is_raining_at &&
+      (env.is_raining_at(fx, fy, fz) || env.is_raining_at(fx, top, fz)))
+    return false;
+  if (env.get_block) {
+    const auto is_water = [](const BlockStateKey& state) {
+      return state.name == "minecraft:water" ||
+             state.properties.find("waterlogged=true") != std::string::npos;
+    };
+    if (is_water(env.get_block(fx, fy, fz)) || is_water(env.get_block(fx, ey, fz)))
+      return false;
+  }
+  // The draw runs after the free gates (vanilla short-circuits after the light
+  // test), so a dark, wet or fire-immune tick consumes nothing.
+  return env.unit_random() < kMobSunBurnChance * ((f - 0.4) / 0.6);
+}
+
 } // namespace
 
 MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
@@ -1719,6 +1861,17 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       }
       continue;
     }
+
+    // --- `WitherBoss.mobTick`'s passive regeneration --------------------
+    // The shield above is that method's `if`; this is its `else`, which ends
+    // with `if (this.age % 20 == 0) this.heal(1.0F)` — one health a second for
+    // a living wither, with or without a target. The charge's own half heals 10
+    // every 10 ticks (the ramp the shield draws as one line), so the two never
+    // land on the same tick. `mob_heal` clamps at the type's maximum, which is
+    // the only thing that stops a full boss from gaining; the tick's health diff
+    // is what tells a client.
+    if (mob_is_wither(mob) && mob.age % kWitherRegenerationTicks == 0)
+      mob_heal(mob, kWitherRegenerationHeal);
 
     // --- `Villager.customServerAiStep`'s merchant block (milestone L) ---
     // The 40-tick countdown `rewardTradeXp` arms. It only runs while nobody is
@@ -1920,6 +2073,11 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       stroll(mob, env, &walk, &dir_x, &dir_z);
     }
 
+    // `WitherBoss.mobTick`'s side heads, after the main head's goal has had its
+    // say this tick and before anything moves.
+    if (mob_is_wither(mob))
+      wither_side_heads(mob, env, &report);
+
     if (!dragon)
       move_mob(mob, env, dir_x, dir_z, walk);
 
@@ -1983,6 +2141,15 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
       record_death(mob);
       continue;
     }
+
+    // `Mob.aiStep`'s daylight half (`Mob.burnUndead`): a `burn_in_daylight` type
+    // in the open catches for eight seconds. `ignite_seconds` only raises the
+    // countdown, so a tick that passes the 0.04 gate keeps the full eight
+    // seconds; a tick that fails lets the existing `on_fire` clock run. The
+    // first point lands on the next tick, because `Burning::tick` already ran
+    // for this one.
+    if (sun_burn_tick(mob, env))
+      mob.burning.ignite_seconds(8.0f);
 
     // The flags the clients draw, both of them through SynchedEntityData.set
     // (which only fires on a change): the flames of `setSharedFlagOnFire` and

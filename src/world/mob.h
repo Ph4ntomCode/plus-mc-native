@@ -202,6 +202,9 @@ constexpr int kMobDespawnTicks = 600;
 constexpr double kMobDespawnChance = 1.0 / 800.0;
 // PathNavigation.followThePath's node reach: bbWidth * 0.75, floored at 0.5.
 constexpr double kMobWaypointReach = 0.5;
+// `Mob.isSunBurnTick`'s `nextFloat() * 30 < (f - 0.4) * 2` at the full sky
+// light of 15 (f = 1): a 0.04 chance a tick, one draw from the caller's stream.
+constexpr double kMobSunBurnChance = 0.04;
 
 // ---- the world a mob ticks in ----------------------------------------------
 
@@ -238,8 +241,19 @@ struct MobEnvironment {
   // `Entity.applyEffectsFromBlocks`'s `isInRain` -> `clearFire`. Empty means no
   // weather, which leaves a mob burning exactly as it did before there was any.
   std::function<bool(int, int, int)> is_raining_at;
-  // One uniform draw in [0, 1): target scans, stroll directions and attack
-  // timing. The caller owns the randomness so a test can pin it.
+  // `Level.canSeeSky(pos)`: the eye's raw sky light, the open-sky half of
+  // `Mob.isSunBurnTick`. Empty means no sky, so a bare unit test is dark.
+  std::function<bool(int, int, int)> can_see_sky;
+  // `getLightLevelDependentMagicValue()`'s sky half: the overworld's clear-sky
+  // daylight fraction, `(15 - skyDarken) / 15`. Noon is 1, night is 0.2667;
+  // `sun_burn_tick` gates at 0.5 and scales the 0.04 chance by it.
+  double sun_light = 0.0;
+  // `EntityTypeTags.BURN_IN_DAYLIGHT` membership. The session owns the generated
+  // tag table, so the world module asks this instead of carrying a second copy
+  // of the ten names. Empty refuses every type.
+  std::function<bool(std::string_view)> burns_in_daylight;
+  // One uniform draw in [0, 1): target scans, stroll directions, attack timing
+  // and the daylight gate. The caller owns the randomness so a test can pin it.
   std::function<double()> unit_random;
   // `Level.getMinY()`: the dimension's lowest build height. `Entity
   // .checkBelowWorld` discards an entity whose feet fall more than 64 blocks
@@ -266,10 +280,15 @@ enum class MobGoal : uint8_t {
 // `WitherBoss.invulnerableTicks`: 220 ticks of spawn shield, during which the
 // boss takes no damage and its health climbs to full; the shield ends in a
 // power-7 blast. After it, the wither stands at range and looses one skull every
-// 40 ticks at a target inside 40 blocks. The arrow armour is the half-health
-// line `mob_wither_arrow_immune` answers.
+// 40 ticks at a target inside 40 blocks, and between fights it regenerates a
+// health a second. The arrow armour is the half-health line
+// `mob_wither_arrow_immune` answers.
 constexpr int kWitherShieldTicks = 220;
 constexpr float kWitherShieldExplosionPower = 7.0f;
+// `WitherBoss.mobTick`'s other half: 1.0 on every tick whose `age` is a multiple
+// of 20, with no health gate — `heal` clamps at the type's maximum.
+constexpr int kWitherRegenerationTicks = 20;
+constexpr float kWitherRegenerationHeal = 1.0f;
 constexpr int kWitherSkullIntervalTicks = 40;
 constexpr double kWitherSkullRange = 40.0;
 // `WitherBoss.performRangedAttack`'s main head: `random.nextFloat() < 0.001f`
@@ -277,6 +296,26 @@ constexpr double kWitherSkullRange = 40.0;
 // is one draw on the tick's own stream, before the launch's six, exactly where
 // vanilla takes it.
 constexpr double kWitherSkullChargedChance = 0.001;
+// `WitherBoss.mobTick`'s side heads: two more heads, each with its own target
+// and its own clocks. A head re-checks `10 + nextInt(10)` ticks after the last
+// one, fires at a target it can see inside 30 blocks (`squaredDistanceTo >
+// 900.0` refuses), then waits `40 + nextInt(20)`; a head that spends seventeen
+// checks with no shot at a target looses a blue skull at a random point round
+// the wither instead. Targets are acquired from `expand(20, 8, 20)` and one of
+// the candidates is picked at random. Their skulls leave from `getHeadY` and
+// `getHeadX` — 2.2 above the feet, 1.3 blocks out — never the eye.
+constexpr int kWitherSideHeadRecheckMin = 10;
+constexpr int kWitherSideHeadRecheckMax = 19; // `10 + nextInt(10)`
+constexpr int kWitherSideHeadIntervalMin = 40;
+constexpr int kWitherSideHeadIntervalMax = 59; // `40 + nextInt(20)`
+constexpr int kWitherSideHeadIdleChecks = 16;  // `idle++ > 15`
+constexpr double kWitherSideHeadRange = 30.0;
+constexpr double kWitherSideHeadSeekRadius = 20.0;
+constexpr double kWitherSideHeadSeekHeight = 8.0;
+constexpr double kWitherSideHeadHeight = 2.2;
+constexpr double kWitherSideHeadOffset = 1.3;
+constexpr double kWitherSideHeadIdleSpread = 10.0; // the random point's half-width
+constexpr double kWitherSideHeadIdleRise = 5.0;    // ...and its half-height
 
 // `EnderDragon`'s fight, reduced to the phases this engine simulates: a long
 // circling turn, a dive at the target, a landing at half health and a takeoff
@@ -380,6 +419,13 @@ struct Mob {
   // reported. `wither_shot_cooldown` is the 40-tick skull cadence.
   int wither_shield_ticks = 0;
   int wither_shot_cooldown = 0;
+  // `WitherBoss.getTrackedEntityId(1..2)` and the two clocks `mobTick` keeps for
+  // each side head: `skullCooldowns` (the age its next check is due) and
+  // `chargedSkullCooldowns` (checks spent with no shot at a target — the check
+  // that passes 15 fires a blue skull at a random point and starts over).
+  int32_t wither_side_target[2] = {-1, -1};
+  int wither_side_check_at[2] = {0, 0};
+  int wither_side_idle[2] = {0, 0};
 
   // ---- the ender dragon's encounter state ----
   // `EnderDragon`'s phase manager, reduced to four states: 0 circles, 1 charges
@@ -629,7 +675,7 @@ enum class MobShotKind : uint8_t {
 struct MobShot {
   int32_t mob_entity_id = 0;
   MobShotKind kind = MobShotKind::kArrow;
-  double x = 0.0, y = 0.0, z = 0.0; // the shooter's eye position
+  double x = 0.0, y = 0.0, z = 0.0; // where the shot leaves: an eye, or a side head
   float yaw = 0.0f, pitch = 0.0f;
   // `WitherSkull.setDangerous`: the 1-in-1000 blue skull. False for an arrow,
   // which has no such bit.

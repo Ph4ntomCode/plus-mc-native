@@ -1328,6 +1328,85 @@ void test_fire_burns_a_mob() {
   CHECK_NEAR(immune[0].health, immune[0].type->max_health, 1e-6);
 }
 
+void test_sun_burns_a_zombie() {
+  // `Mob.burnUndead`/`Mob.isSunBurnTick`: a `minecraft:burn_in_daylight` type
+  // on a clear daytime cell catches for eight seconds; the first `on_fire`
+  // point lands on the next tick, because `Burning::tick` runs before the
+  // daylight block. The forced 0 roll passes the 0.04 gate; a second phase with
+  // roll 1 lets the countdown run down to the eight points.
+  MobEnvironment env = flat_world();
+  env.sun_light = 1.0;
+  env.can_see_sky = [](int, int, int) { return true; };
+  env.burns_in_daylight = [](std::string_view name) {
+    return name == "minecraft:zombie" || name == "minecraft:wither_skeleton";
+  };
+  env.unit_random = [] { return 0.0; };
+  std::vector<Mob> mobs{make_mob("zombie", 0.5, 1.0, 0.5)};
+  CHECK(!mobs[0].burning.on_fire());
+  const MobTickReport lit = tick_mobs(mobs, env);
+  CHECK(mobs[0].burning.on_fire());
+  CHECK_EQ(mobs[0].burning.remaining_ticks, 160); // `igniteForSeconds(8.0F)`
+  CHECK_EQ(lit.flags_changed.size(), 1);           // the shared on-fire bit
+  CHECK_NEAR(mobs[0].health, 20.0f, 1e-3);         // baseTick hurts next tick
+
+  // A failing gate must not pin the countdown: 160 ticks are eight 1.0
+  // `minecraft:on_fire` hits, and the fire ends at 0.
+  env.unit_random = [] { return 1.0; };
+  int on_fire_hits = 0;
+  for (int i = 0; i < 200; ++i) {
+    const MobTickReport report = tick_mobs(mobs, env);
+    for (int32_t id : report.hurt)
+      if (id == mobs[0].entity_id)
+        ++on_fire_hits;
+  }
+  CHECK(!mobs[0].burning.on_fire());
+  CHECK_EQ(mobs[0].burning.remaining_ticks, 0);
+  CHECK_EQ(on_fire_hits, 8);
+  CHECK_NEAR(mobs[0].health, 12.0f, 1e-3);
+
+  // Every other gate: night, a roofed eye, rain, water, a type outside the tag
+  // and a fire-immune type in it leave the mob unlit and at full health.
+  auto stays_cool = [](MobEnvironment e, const char* name) {
+    std::vector<Mob> one{make_mob(name, 0.5, 1.0, 0.5)};
+    for (int i = 0; i < 40; ++i)
+      tick_mobs(one, e);
+    CHECK(!one[0].burning.on_fire());
+    CHECK_NEAR(one[0].health, one[0].type->max_health, 1e-3);
+  };
+  MobEnvironment base = flat_world();
+  base.sun_light = 1.0;
+  base.can_see_sky = [](int, int, int) { return true; };
+  base.burns_in_daylight = [](std::string_view name) {
+    return name == "minecraft:zombie" || name == "minecraft:wither_skeleton";
+  };
+  base.unit_random = [] { return 0.0; };
+  MobEnvironment night = base;
+  night.sun_light = 0.0;
+  stays_cool(night, "zombie");
+  MobEnvironment roofed = base;
+  roofed.can_see_sky = [](int, int, int) { return false; };
+  stays_cool(roofed, "zombie");
+  MobEnvironment rain = base;
+  rain.is_raining_at = [](int, int, int) { return true; };
+  stays_cool(rain, "zombie");
+  MobEnvironment wet = base;
+  wet.get_block = [](int, int, int) { return BlockStateKey{"minecraft:water", ""}; };
+  stays_cool(wet, "zombie");
+  MobEnvironment waterlogged = base;
+  waterlogged.get_block = [](int, int, int) {
+    return BlockStateKey{"minecraft:oak_slab", "waterlogged=true"};
+  };
+  stays_cool(waterlogged, "zombie");
+  MobEnvironment dim = base;
+  dim.sun_light = 0.4;
+  stays_cool(dim, "zombie");
+  stays_cool(base, "chicken");
+  stays_cool(base, "wither_skeleton"); // in the tag, fire-immune
+  MobEnvironment high = base;
+  high.unit_random = [] { return 0.5; };
+  stays_cool(high, "zombie");
+}
+
 void test_spectral_glow_on_a_mob() {
   // `SpectralArrow.doPostHurtEffects` -> `mob.addEffect(new MobEffectInstance(
   // MobEffects.GLOWING, this.duration, 0))`, `DEFAULT_DURATION = 200`. The
@@ -2564,6 +2643,136 @@ void test_wither_encounter() {
   CHECK(!mob_wither_arrow_immune(dragon));
 }
 
+void test_wither_regeneration() {
+  // `WitherBoss.mobTick`'s else branch: `if (this.age % 20 == 0) heal(1.0F)`.
+  // `age` is `Entity.tickCount`, so a wound heals on the twentieth tick of the
+  // mob's life and the fortieth — one health a second, in whole hearts.
+  Mob wither = make_mob("wither", 0.5, 1.0, 0.5);
+  wither.health = 200.0f;
+  MobEnvironment env = flat_world();
+  std::vector<Mob> mobs{wither};
+  for (int i = 0; i < kWitherRegenerationTicks - 1; ++i)
+    tick_mobs(mobs, env);
+  CHECK_EQ(mobs.size(), 1);
+  CHECK_NEAR(mobs[0].health, 200.0f, 1e-6);
+  tick_mobs(mobs, env);
+  CHECK_NEAR(mobs[0].health, 201.0f, 1e-6);
+  for (int i = 0; i < kWitherRegenerationTicks - 1; ++i)
+    tick_mobs(mobs, env);
+  CHECK_NEAR(mobs[0].health, 201.0f, 1e-6);
+  tick_mobs(mobs, env);
+  CHECK_NEAR(mobs[0].health, 202.0f, 1e-6);
+
+  // The clamp is the type's maximum, not a gate on the call: a wither a half
+  // heart short tops out, and one already there stays there.
+  mobs[0].health = mobs[0].type->max_health - 0.5f;
+  for (int i = 0; i < kWitherRegenerationTicks; ++i)
+    tick_mobs(mobs, env);
+  CHECK_NEAR(mobs[0].health, mobs[0].type->max_health, 1e-6);
+  for (int i = 0; i < kWitherRegenerationTicks; ++i)
+    tick_mobs(mobs, env);
+  CHECK_NEAR(mobs[0].health, mobs[0].type->max_health, 1e-6);
+
+  // A mob that is not the wither has no such clock.
+  Mob pig = make_mob("pig", 2.5, 1.0, 0.5, 2);
+  if (pig.type != nullptr) {
+    pig.health = pig.type->max_health * 0.5f;
+    const float wounded = pig.health;
+    std::vector<Mob> pen{pig};
+    for (int i = 0; i < kWitherRegenerationTicks * 3; ++i)
+      tick_mobs(pen, env);
+    CHECK_NEAR(pen[0].health, wounded, 1e-6);
+  }
+}
+
+void test_wither_side_heads() {
+  // `WitherBoss.mobTick`'s skullCooldowns loop. Every draw is pinned to zero, so
+  // a re-check is the ten ticks the range's low end is, a shot buys forty, and an
+  // idle skull lands on the low corner of its random point.
+  Mob wither = make_mob("wither", 0.5, 1.0, 0.5);
+  MobEnvironment env = flat_world();
+  env.unit_random = [] { return 0.0; };
+  env.players.push_back(player_at(6.5, 1.0, 0.5));
+  std::vector<Mob> mobs{wither};
+
+  // The first tick is the target scan (the ranged tests' own ordering) and the
+  // second the main head's volley: it has a target in range at once and its
+  // forty-tick clock starts at zero. A side head only *acquires* on its first
+  // check, so nothing leaves them yet.
+  MobTickReport report = tick_mobs(mobs, env);
+  CHECK(report.shots.empty());
+  report = tick_mobs(mobs, env);
+  CHECK_EQ(report.shots.size(), 1);
+  // A zero draw turns the main head's own 1-in-1000 roll up blue
+  // (`test_wither_charged_skull` owns that lever); a side head never rolls one
+  // for a target, which is what the two shots below are.
+  CHECK_EQ(mobs[0].wither_shot_cooldown, kWitherSkullIntervalTicks);
+
+  // Their next check is the eleventh tick (10 + nextInt(10) with the draw at
+  // zero) and both fire: 2.2 above the feet, 1.3 out along bodyYaw + 180 and
+  // + 360. The wither faces +x here (`facing_yaw(6, 0)` is -90), so the two
+  // heads land at z + 1.3 and z - 1.3.
+  while (mobs[0].age < 11)
+    report = tick_mobs(mobs, env);
+  CHECK_EQ(report.shots.size(), 2);
+  for (const MobShot& shot : report.shots) {
+    CHECK(!shot.charged);
+    CHECK_NEAR(shot.x, 0.5, 1e-6);
+    CHECK_NEAR(shot.y, 1.0 + kWitherSideHeadHeight, 1e-6);
+  }
+  CHECK_NEAR(std::min(report.shots[0].z, report.shots[1].z), -0.8, 1e-6);
+  CHECK_NEAR(std::max(report.shots[0].z, report.shots[1].z), 1.8, 1e-6);
+  // `shootSkullAt(headIndex, LivingEntity)`: the aim point is the target's y
+  // plus half its standing eye height, so the two shots share a body and not a
+  // bearing.
+  const double aim_y = 1.0 + 1.62 * 0.5;
+  for (const MobShot& shot : report.shots) {
+    const double dx = 6.5 - shot.x;
+    const double dz = 0.5 - shot.z;
+    CHECK_NEAR(static_cast<double>(shot.yaw),
+               std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
+    CHECK_NEAR(static_cast<double>(shot.pitch),
+               -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 /
+                   3.14159265358979323846,
+               1e-4);
+  }
+
+  // With nothing to shoot at a head climbs its counter once per check, and the
+  // check that passes fifteen fires a blue skull at a random point instead: the
+  // seventeenth check before it is silent, and the two heads' clocks agree, so
+  // both fire on the 171st tick with every draw at zero.
+  Mob idle = make_mob("wither", 0.5, 1.0, 0.5, 2);
+  MobEnvironment empty = flat_world();
+  empty.unit_random = [] { return 0.0; };
+  std::vector<Mob> alone{idle};
+  std::vector<MobShot> idle_shots;
+  double px = 0.0, py = 0.0, pz = 0.0;
+  for (int i = 0; i < 200 && idle_shots.empty(); ++i) {
+    px = alone[0].x;
+    py = alone[0].y;
+    pz = alone[0].z;
+    MobTickReport tick = tick_mobs(alone, empty);
+    idle_shots = std::move(tick.shots);
+  }
+  CHECK_EQ(alone[0].age, 171);
+  CHECK_EQ(idle_shots.size(), 2);
+  for (const MobShot& shot : idle_shots) {
+    CHECK(shot.charged);
+    CHECK_NEAR(shot.y, py + kWitherSideHeadHeight, 1e-6);
+    CHECK_NEAR(std::hypot(shot.x - px, shot.z - pz), kWitherSideHeadOffset, 1e-6);
+    // `MathHelper.nextDouble(random, mob.x - 10, mob.x + 10)` (and ±5 on y): the
+    // low corner of the box, which is where a zero draw puts it.
+    const double dx = (px - kWitherSideHeadIdleSpread) - shot.x;
+    const double dz = (pz - kWitherSideHeadIdleSpread) - shot.z;
+    CHECK_NEAR(static_cast<double>(shot.yaw),
+               std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
+    CHECK_NEAR(static_cast<double>(shot.pitch),
+               -std::atan2((py - kWitherSideHeadIdleRise) - shot.y, std::hypot(dx, dz)) *
+                       180.0 / 3.14159265358979323846,
+               1e-4);
+  }
+}
+
 int main() {
   test_table();
   test_place_and_gravity();
@@ -2594,12 +2803,15 @@ int main() {
   test_despawn_scan_order();
   test_hurt_then_tick_reports_hurt();
   test_fire_burns_a_mob();
+  test_sun_burns_a_zombie();
   test_spectral_glow_on_a_mob();
   test_attack_reach();
   test_ranged_attack();
   test_dragon_flight();
   test_dragon_perch();
   test_wither_encounter();
+  test_wither_regeneration();
+  test_wither_side_heads();
   test_mob_loot();
   test_animal_food_table();
   test_feeding();

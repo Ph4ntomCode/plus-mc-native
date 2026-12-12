@@ -30,7 +30,10 @@ test lays itself with real `use_item_on` packets:
     douses the cell the bottle was in — block_update at (0, 66, 0) back to state
     0, air;
   * ...and extinguishes the player who was standing in it: a second shared-flags
-    packet with the on-fire bit clear, and no further `in_fire` damage.
+    packet with the on-fire bit clear, and no further `in_fire` damage;
+  * a zombie in the open at noon catches fire from the sky (`Mob.burnUndead`),
+    which is the on-fire bit of the zombie's own shared flags: the world tick
+    drives this, not the packet survival clock.
 
 Fire has two clocks and this test uses both. The player's own burning countdown
 is a *survival*-tick quantity, and the server counts packets for it
@@ -60,6 +63,7 @@ ITEM_SPLASH_POTION = 1442
 
 # minecraft:entity_type protocol ids (src/protocol/ids.h).
 ET_SPLASH_POTION = 108
+ET_ZOMBIE = 154
 
 # minecraft:damage_type wire ids (src/world/damage_table.h).
 DMG_IN_FIRE = 21  # minecraft:in_fire,  index 21 in kDamageTypes
@@ -107,6 +111,10 @@ SB_KEEP_ALIVE = 0x1C
 SHARED_FLAGS_INDEX = 0
 FLAG_ON_FIRE = 0x01
 SER_BYTE = 0
+SER_INT = 1
+SER_LONG = 2
+SER_FLOAT = 3
+SER_STRING = 4
 
 # The floor the test lays: 3x3 stone at y=65, so the player's feet stand at 66
 # and the fire `FlintAndSteelItem.useOn` places lands in the player's own cell.
@@ -336,10 +344,12 @@ def read_set_health(body):
 
 
 def read_shared_flags(body, wanted):
-    """Set Entity Data for *one* entity, whose only accessors are BYTE-serialized
-    (the shared flags this test watches and the second-skin model-parts mask the
-    join sends). Another entity's packet returns None before anything is read, so
-    the packet's other serializers never reach this decoder."""
+    """Set Entity Data for *one* entity; returns its BYTE-serialized accessors.
+    The player's packets carry only bytes, but a mob's initial data also carries
+    its health (FLOAT), and the on-fire change can share the packet with it, so
+    the other primitive widths are skipped rather than refused. An unknown
+    serializer is still an error: silently stepping past it would desync every
+    accessor after it."""
     eid, pos = rd_varint(body, 0)
     if eid != wanted:
         return None
@@ -350,9 +360,18 @@ def read_shared_flags(body, wanted):
         if index == 0xFF:
             break
         serializer, pos = rd_varint(body, pos)
-        assert serializer == SER_BYTE, f"entity data index {index}: serializer {serializer}"
-        values[index] = body[pos]
-        pos += 1
+        if serializer == SER_BYTE:
+            values[index] = body[pos]
+            pos += 1
+        elif serializer in (SER_INT, SER_LONG):
+            _, pos = rd_varint(body, pos)
+        elif serializer == SER_FLOAT:
+            pos += 4
+        elif serializer == SER_STRING:
+            length, pos = rd_varint(body, pos)
+            pos += length
+        else:
+            raise AssertionError(f"entity data index {index}: serializer {serializer}")
     assert pos == len(body), f"set_entity_data: {len(body) - pos} trailing byte(s)"
     return values
 
@@ -841,6 +860,41 @@ def main():
             f"Unbreaking III saves 3 of 4 points, so 20 uses must wear fewer "
             f"than 20: {damage}")
         step(f"  OK the Unbreaking III flint and steel wore {damage} of 20 uses")
+
+        # --- 6. a zombie catches fire from the sky ----------------------------
+        # `Mob.burnUndead` + `Mob.isSunBurnTick`: a `minecraft:burn_in_daylight`
+        # type on an open daytime cell catches for eight seconds. The 0.04 gate
+        # means about 1.25 s on average; the 8 s bound below leaves a 0.14%
+        # chance of a false red. The world tick (real time) drives it, not the
+        # packet survival clock, so this is a wall-clock wait.
+        step("-> noon: a zombie in the open must catch fire from the sky")
+        h.command("gamemode creative FireBot")
+        h.command("time set noon")
+        h.command("weather clear")
+        packets = h.command("summon zombie 1")
+        seen = list(packets)
+        spawns = [read_spawn(b) for b in all_of(packets, CB_SPAWN_ENTITY)]
+        zombie = next((s for s in spawns if s["type"] == ET_ZOMBIE), None)
+        assert zombie is not None, f"no sunlight zombie was spawned: {spawns}"
+
+        def zombie_on_fire(batch):
+            for body in all_of(batch, CB_SET_ENTITY_DATA):
+                read = read_shared_flags(body, zombie["entity"])
+                if read is not None and read.get(SHARED_FLAGS_INDEX, 0) & FLAG_ON_FIRE:
+                    return True
+            return False
+
+        on_fire = zombie_on_fire(seen)
+        for _ in range(80):
+            if on_fire:
+                break
+            packets = h.observe(drain(bot, 0.1))
+            seen.extend(packets)
+            on_fire = zombie_on_fire(packets)
+        assert on_fire, (
+            "a burn_in_daylight zombie in the open at noon must show the on-fire "
+            "shared flag")
+        step(f"  OK zombie {zombie['entity']} is on fire (shared flags, index 0)")
 
         bot.close()
         print("fire: all steps passed")

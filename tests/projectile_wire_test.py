@@ -1278,6 +1278,9 @@ def main():
         h.observe(drain(bot, 0.3))
         assert bot.position == (-24.0, 80.0, -8.0), bot.position
         feet = bot.position
+        # The daylight rule would ignite the zombie this test reads its flags
+        # from; `fire-wire` owns that behavior, so the mob steps run at midnight.
+        h.command("time set midnight")
         summon = h.command("summon zombie 1", timeout=0.6)
         mob = next((s for s in spawns(summon) if s["type"] == ET_ZOMBIE), None)
         assert mob is not None, f"no zombie spawn: {spawn_summary(summon)}"
@@ -1381,6 +1384,7 @@ def main():
         use_item(bot, yaw=math.degrees(math.atan2(-ring_x, ring_z)), pitch=0.0)
         h.observe(drain(bot, 0.25))
         h.observe(advance(bot, 19))
+        h.command("time set midnight")
         summon = h.command("summon zombie 1", timeout=0.4)
         zombie = next((s for s in spawns(summon) if s["type"] == ET_ZOMBIE), None)
         assert zombie is not None, f"no zombie spawn: {spawn_summary(summon)}"
@@ -1570,6 +1574,7 @@ def main():
         h.command("tp -24 80 -8")
         h.observe(drain(bot, 0.3))
         assert bot.position == (-24.0, 80.0, -8.0), bot.position
+        h.command("time set midnight")
         summon = h.command("summon zombie 1", timeout=0.6)
         zombie = next((s for s in spawns(summon) if s["type"] == ET_ZOMBIE), None)
         assert zombie is not None, f"no zombie spawn: {spawn_summary(summon)}"
