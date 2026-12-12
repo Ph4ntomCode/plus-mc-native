@@ -2371,6 +2371,14 @@ int placement_source_slot(const PlayState& st, uint32_t hand) {
   return -1;
 }
 
+// `EnchantmentHelper.processDurabilityChange`'s one uniform draw per point, out
+// of the session's own thread-local stream (vanilla draws from `level.random`).
+// A wear runs on the session's thread and never under the registry lock.
+double durability_roll() {
+  static thread_local std::mt19937 rng{std::random_device{}()};
+  return std::uniform_real_distribution<double>(0.0, 1.0)(rng);
+}
+
 // Damages the main-hand tool by one for a block broken in survival and reports
 // whether the item broke. Vanilla only damages items that carry a tool
 // component (a bare hand, a torch or armour is unaffected).
@@ -2379,7 +2387,14 @@ bool damage_main_hand_tool(PlayState& st) {
   if (!stack.has_tool())
     return false;
   const int32_t item = stack.item;
-  const bool broke = stack.damage_by(1);
+  // Unbreaking's save, for the non-armour half of the pack's item_damage
+  // component: a tool's point is removed with chance `level / (level + 1)`.
+  // A saved point leaves the stack untouched, so there is nothing to resync.
+  const int wear = mc::world::process_durability_change(
+      stack, 1, /*armor=*/false, stack.remaining_durability(), durability_roll);
+  if (wear <= 0)
+    return false;
+  const bool broke = stack.damage_by(wear);
   st.inventory.set(st.held_slot, stack);
   // `ServerPlayer.onEquippedItemBroken` -> `awardStat(Stats.ITEM_BROKEN...)`,
   // which `ItemStack.hurtAndBreak` reaches when the item hits its max damage.
@@ -2400,7 +2415,13 @@ bool damage_item_at(PlayState& st, int slot) {
   if (stack.empty() || info == nullptr || (info->flags & mc::world::kItemIsDamageable) == 0)
     return false;
   const int32_t item = stack.item;
-  const bool broke = stack.damage_by(1);
+  // The same Unbreaking save as the tool path: a use is one point, and a
+  // non-armour item removes it with chance `level / (level + 1)`.
+  const int wear = mc::world::process_durability_change(
+      stack, 1, /*armor=*/false, stack.remaining_durability(), durability_roll);
+  if (wear <= 0)
+    return false;
+  const bool broke = stack.damage_by(wear);
   st.inventory.set(slot, stack);
   // The same `onEquippedItemBroken` award as the tool path above: flint and
   // steel wears out and a new one is not conjured.
@@ -16514,7 +16535,15 @@ bool hurt_armor_piece(PlayState& st, int inv_slot, int amount) {
   if (stack.empty() || !stack.is_damageable())
     return false;
   const int32_t item = stack.item;
-  const bool broke = stack.damage_by(amount);
+  // Unbreaking's armour half: `2 * level / (5 * level + 5)` of each point is
+  // removed, the pack's own fraction for `#minecraft:enchantable/armor`. Every
+  // caller of this helper is an armour slot (the hit's four, or the Thorns
+  // item half), so the flag is not the caller's to get wrong.
+  const int wear = mc::world::process_durability_change(
+      stack, amount, /*armor=*/true, stack.remaining_durability(), durability_roll);
+  if (wear <= 0)
+    return false;
+  const bool broke = stack.damage_by(wear);
   st.inventory.set(inv_slot, stack);
   if (broke) {
     award_item_stat(st.name, mc::world::kStatBroken, item);

@@ -5,6 +5,7 @@
 // slice's boundary and docs/PHASE4.md for what is pinned against the 26.2
 // server.
 #include "world/worldgen_structure_piece.h"
+#include "world/worldgen_chest_facing.h"
 
 #include <algorithm>
 #include <array>
@@ -759,7 +760,8 @@ void add_dispenser_loot(Chunk& chunk, int32_t world_x, int32_t world_y, int32_t 
 // `StructurePiece.reorient`: the chest faces away from its only solid
 // horizontal neighbour; when every horizontal cell is solid the fallback
 // probes north, south, east and west in turn.
-const char* reoriented_chest_facing(Chunk& chunk, int32_t local_x, int32_t y, int32_t local_z) {
+const char* reoriented_chest_facing(const Chunk& chunk, int32_t local_x, int32_t y,
+                                    int32_t local_z) {
   constexpr const char* kDirections[4] = {"north", "east", "south", "west"};
   constexpr int32_t kDx[4] = {0, 1, 0, -1};
   constexpr int32_t kDz[4] = {-1, 0, 1, 0};
@@ -1225,6 +1227,15 @@ public:
 };
 
 } // namespace
+
+// The one chest rule outside this file's own writers: `MonsterRoomFeature`
+// places its chests in `worldgen_feature.cpp`, not through a `WgStructurePiece`,
+// but vanilla still reorients them with the same `StructurePiece.reorient`.
+// The wrapper is the exported name so the two writers cannot drift apart.
+const char* wg_reoriented_chest_facing(const Chunk& chunk, int32_t local_x, int32_t y,
+                                       int32_t local_z) {
+  return reoriented_chest_facing(chunk, local_x, y, local_z);
+}
 
 struct WgGeneratedHeights::Impl {
   explicit Impl(const WgOverworldGenerator& generator_in) : generator(generator_in) {}

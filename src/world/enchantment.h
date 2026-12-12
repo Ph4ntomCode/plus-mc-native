@@ -46,6 +46,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 #include "world/damage_table.h"
@@ -210,5 +211,31 @@ int victim_post_attack_effects(const EquipmentEntry* equipment, int count, Thorn
 // names: vanilla tests the tag, not a registry entry this engine happens to have.
 MeleeEnchantments item_melee_enchantments(const ItemStack& stack, std::string_view victim_type,
                                           std::string_view attacker_type);
+
+// --- durability -------------------------------------------------------------
+
+// EnchantmentHelper.processDurabilityChange: the points Unbreaking saves from
+// one wear. In 26.2 the enchantment's `minecraft:item_damage` component carries
+// two `remove_binomial` entries (see
+// data/vanilla/26.2/data/minecraft/enchantment/unbreaking.json): every item but
+// armour removes a point with chance `level / (level + 1)`, and
+// `#minecraft:enchantable/armor` removes with `2 * level / (5 * level + 5)`.
+// One point is one draw, in the order the wear charges them, so the result is
+// `amount` minus the points the draws removed.
+//
+// `armor` is the data's own split, which the caller knows from the slot it is
+// charging (an armour slot or a hand). `remaining` is the stack's remaining
+// durability: the walk stops once the unsaved points are enough to break the
+// item, because it is cleared whatever the rest of the draws say. Without that
+// stop a saturating `/damage` (INT_MAX points) would walk for hours. A `remaining`
+// of 0 means the stack is already broken; 0 is returned because there is nothing
+// left to charge. A negative one means the caller does not know, and the walk
+// runs all `amount` points.
+//
+// A level above the enchantment's max_level is clamped. `/enchant` cannot make
+// one, but a client's component patch can, and a chance of 1 would mean no point
+// ever lands while the loop still walked every one of them.
+int process_durability_change(const ItemStack& stack, int amount, bool armor, int remaining,
+                              const std::function<double()>& roll);
 
 } // namespace mc::world

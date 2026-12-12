@@ -15,7 +15,9 @@
 //     BYPASSES_EFFECTS / BYPASSES_ENCHANTMENTS / BYPASSES_RESISTANCE tags in
 //     vanilla's order,
 //   * the minecraft:enchantments item component: the value type, the sorting,
-//     same_item's isSameItemSameComponents rule, and the wire bytes both ways.
+//     same_item's isSameItemSameComponents rule, and the wire bytes both ways,
+//   * EnchantmentHelper.processDurabilityChange: Unbreaking's two per-point
+//     save chances (tools and armour), the level clamp and the break stop.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -309,6 +311,75 @@ void test_magic_absorb_gates() {
   CHECK_NEAR(damage_after_magic_absorb(*generic, 10.0f, 25.0f, 1.0f), 2.0f, 1e-4);
 }
 
+// EnchantmentHelper.processDurabilityChange: the two `minecraft:item_damage`
+// remove_binomial entries the 26.2 pack gives Unbreaking. Tools save L/(L+1)
+// of each point, armour 2L/(5L+5); one point is one draw, and the walk stops
+// once the item is certain to break.
+void test_unbreaking() {
+  const GeneratedEnchantment* def = enchantment_by_name("minecraft:unbreaking");
+  CHECK(def != nullptr);
+  if (!def)
+    return;
+  CHECK(def->max_level == 3);
+  const int32_t id = enchantment_id_of(*def);
+  CHECK(def == enchantment_by_id(id));
+
+  ItemStack plate = item("minecraft:diamond_chestplate");
+  ItemStack pick = item("minecraft:diamond_pickaxe");
+
+  int draws = 0;
+  auto zero = [&] { ++draws; return 0.0; };
+  // Without the enchantment every point lands and not one draw is taken.
+  CHECK(process_durability_change(plate, 5, true, 500, zero) == 5);
+  CHECK(draws == 0);
+  CHECK(process_durability_change(plate, 0, true, 500, zero) == 0);
+  CHECK(process_durability_change(plate, -2, true, 500, zero) == 0);
+  CHECK(draws == 0);
+
+  plate.set_enchantment(id, 3);
+  // The armour half at III is 2*3 / (5*4) = 0.3: a draw below it saves the
+  // point, one above it does not. Values stay clear of the float boundary.
+  std::vector<double> rolls{0.29, 0.31, 0.70};
+  size_t next = 0;
+  auto scripted = [&] { return rolls[next++ % rolls.size()]; };
+  CHECK(process_durability_change(plate, 3, true, 500, scripted) == 2);
+
+  // II is 4/15, I is 2/10.
+  plate.set_enchantment(id, 2);
+  rolls = {0.26, 0.28};
+  next = 0;
+  CHECK(process_durability_change(plate, 2, true, 500, scripted) == 1);
+  plate.set_enchantment(id, 1);
+  rolls = {0.19, 0.21};
+  next = 0;
+  CHECK(process_durability_change(plate, 2, true, 500, scripted) == 1);
+
+  // The non-armour half at III is 3/4, II is 2/3.
+  pick.set_enchantment(id, 3);
+  rolls = {0.70, 0.80, 0.90, 0.0};
+  next = 0;
+  CHECK(process_durability_change(pick, 4, false, 500, scripted) == 2);
+  pick.set_enchantment(id, 2);
+  rolls = {0.60, 0.70, 0.10};
+  next = 0;
+  CHECK(process_durability_change(pick, 3, false, 500, scripted) == 1);
+
+  // A client can send a level past max_level; the clamp keeps the chance at
+  // III's instead of letting it pass 1.
+  pick.set_enchantment(id, 99);
+  rolls = {0.70, 0.80};
+  next = 0;
+  CHECK(process_durability_change(pick, 2, false, 500, scripted) == 1);
+
+  // The walk stops once the unsaved points fill the remaining durability: the
+  // stack is cleared there, so later draws cannot be observed.
+  pick.set_enchantment(id, 3);
+  draws = 0;
+  auto always_wears = [&] { ++draws; return 0.999; };
+  CHECK(process_durability_change(pick, 100, false, 2, always_wears) == 2);
+  CHECK(draws == 2);
+}
+
 void test_item_component() {
   // Setting a level, and the `set` semantics level 0 relies on.
   ItemStack sword = item("minecraft:diamond_sword");
@@ -472,6 +543,7 @@ int main() {
   test_compatibility();
   test_damage_protection();
   test_magic_absorb_gates();
+  test_unbreaking();
   test_item_component();
   if (failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

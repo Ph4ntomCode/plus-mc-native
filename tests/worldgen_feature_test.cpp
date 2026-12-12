@@ -204,6 +204,10 @@ int count_named(const Chunk& chunk, const char* name) {
 struct RoomScan {
   int spawners = 0;
   int chests = 0;
+  // Chests that sit against exactly one cobblestone shell cell. The room's
+  // `StructurePiece.reorient` must turn those away from it.
+  int chest_walls = 0;
+  int bad_chest_facing = 0;
   int cobble = 0;
   int mossy = 0;
   int cave_air = 0;
@@ -323,6 +327,36 @@ RoomScan scan_room(const Chunk& chunk) {
       const int wy = (chunk.min_section_y + static_cast<int>(si)) * 16 + cell / 256;
       if (shell && (std::abs(lx - sx) > 4 || std::abs(lz - sz) > 4 || wy < sy - 1 || wy > sy + 4))
         ++r.outside_footprint;
+      if (name != "minecraft:chest")
+        continue;
+      // `StructurePiece.reorient`: the chest faces away from its one solid
+      // horizontal neighbour. The room's shell is cobblestone, so that is the
+      // neighbour the rule must have turned away from; a chest with no shell
+      // neighbour is outside the rule's reachable case and is not counted.
+      constexpr int kDx[4] = {0, 1, 0, -1};
+      constexpr int kDz[4] = {-1, 0, 1, 0};
+      constexpr const char* kOpposite[4] = {"south", "west", "north", "east"};
+      int wall = -1;
+      for (int i = 0; i < 4; ++i) {
+        const int nx = lx + kDx[i];
+        const int nz = lz + kDz[i];
+        if (nx < 0 || nx >= 16 || nz < 0 || nz >= 16)
+          continue;
+        const std::string& neighbour = chunk.block_state_at(nx, wy, nz).name;
+        if (neighbour != "minecraft:cobblestone" && neighbour != "minecraft:mossy_cobblestone")
+          continue;
+        if (wall != -1) {
+          wall = -2;
+          break;
+        }
+        wall = i;
+      }
+      if (wall < 0)
+        continue;
+      ++r.chest_walls;
+      const std::string want = std::string("facing=") + kOpposite[wall];
+      if (chunk.block_state_at(lx, wy, lz).properties.find(want) == std::string::npos)
+        ++r.bad_chest_facing;
     }
   return r;
 }
@@ -3050,6 +3084,7 @@ int main(int argc, char** argv) {
   // testable and not only its dispatch. If the decoration stream moves, this is
   // the check that says so.
   size_t rooms_seen = 0;
+  size_t chest_walls_seen = 0;
   for (const auto& chunk_at : {std::pair<int, int>{-62, 39}, std::pair<int, int>{-56, 32}}) {
     Chunk room_chunk;
     fill_generated_chunk(generator, chunk_at.first, chunk_at.second, room_chunk);
@@ -3068,6 +3103,8 @@ int main(int argc, char** argv) {
     CHECK(room.mossy >= 20);
     CHECK(room.cave_air >= 50); // the carved interior, not a solid box
     CHECK_EQ(room.outside_footprint, 0);
+    CHECK_EQ(room.bad_chest_facing, 0);
+    chest_walls_seen += static_cast<size_t>(room.chest_walls);
     size_t room_changed = 0;
     size_t room_unexpected = 0;
     count_changes(room_before, room_chunk, room_changed, room_unexpected);
@@ -3076,6 +3113,7 @@ int main(int argc, char** argv) {
     rooms_seen += room.spawners == 1 ? 1 : 0;
   }
   CHECK_EQ(rooms_seen, 2);
+  CHECK(chest_walls_seen >= 1); // the reorient branch is exercised, not assumed
 
   // ---- the freeze-top-layer kind is really placed, not only dispatched -----
   // The four chunks above are warm, where the kind is dispatched and writes

@@ -193,9 +193,10 @@ DamageResult apply_damage(SurvivalState& state, const DamageSource& source, floa
 // Those three questions are the session's, because they are item data:
 // `isDamageableItem()`, the equippable component's `damageOnHurt()` (the pack
 // clears it on the elytra and the mount armours) and `canBeHurtBy(source)`
-// (netherite's fire resistance). This engine also leaves out
-// `EnchantmentHelper.processDurabilityChange` — Unbreaking's save — exactly as
-// the tool path already does.
+// (netherite's fire resistance). The number above is the *raw* wear;
+// `EnchantmentHelper.processDurabilityChange` — Unbreaking's save — runs next,
+// in world/enchantment.h's `process_durability_change`, and the session applies
+// its answer.
 //
 // The head-only `hurtHelmet` half of the same method is not driven from here: it
 // runs for the three types in `#minecraft:damages_helmet`

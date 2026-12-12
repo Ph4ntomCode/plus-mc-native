@@ -237,4 +237,35 @@ MeleeEnchantments item_melee_enchantments(const ItemStack& stack, std::string_vi
   return out;
 }
 
+int process_durability_change(const ItemStack& stack, int amount, bool armor, int remaining,
+                              const std::function<double()>& roll) {
+  if (amount <= 0)
+    return 0;
+  if (remaining == 0)
+    return 0;
+  static const GeneratedEnchantment* const unbreaking =
+      enchantment_by_name("minecraft:unbreaking");
+  if (unbreaking == nullptr)
+    return amount;
+  int level = stack.enchantment_level(enchantment_id_of(*unbreaking));
+  if (level <= 0)
+    return amount;
+  if (level > unbreaking->max_level)
+    level = unbreaking->max_level;
+  const float l = static_cast<float>(level);
+  // The pack's two `remove_binomial` chances, each the probability that one
+  // point of the wear is removed (saved), not the probability it lands.
+  const float chance = armor ? (2.0f * l) / (5.0f * (l + 1.0f)) : l / (l + 1.0f);
+  int wear = 0;
+  for (int i = 0; i < amount; ++i) {
+    if (roll() < chance)
+      continue;
+    ++wear;
+    // The stack breaks at `wear == remaining`; every later draw is unobservable.
+    if (remaining > 0 && wear >= remaining)
+      break;
+  }
+  return wear;
+}
+
 } // namespace mc::world

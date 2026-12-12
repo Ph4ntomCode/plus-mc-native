@@ -93,12 +93,14 @@ DMG_THORNS = 44         # minecraft:thorns, index 44 in kDamageTypes
 ITEM_STONE = 1
 ITEM_DIAMOND = 1012
 ITEM_DIAMOND_SWORD = 1050  # +6.0 attack damage, -2.4 attack speed
+ITEM_DIAMOND_PICKAXE = 1052  # a tool: the mining path's damage_main_hand_tool
 ITEM_MACE = 1374         # +5.0 attack damage, -3.4 attack speed (a 33-tick charge)
 ITEM_DIAMOND_CHESTPLATE = 1085  # 528 durability, 8 armour points, +2 toughness
 
 # minecraft:enchantment registry ids (enchantment_table.h; the same ids the
 # enchantments component carries on the wire).
 ENCHANT_THORNS = 39
+ENCHANT_UNBREAKING = 40
 
 # minecraft:data_component_type ids (item_registry.h).
 COMPONENT_DAMAGE = 3
@@ -134,6 +136,7 @@ SB_CHAT_COMMAND = 0x07
 SB_POSITION = 0x1E
 SB_FLYING = 0x21
 SB_PLAYER_COMMAND = 0x2A
+SB_PLAYER_ACTION = 0x29
 SB_SET_CARRIED_ITEM = 0x36
 SB_SET_CREATIVE_SLOT = 0x39
 SB_USE_ITEM_ON = 0x42
@@ -2102,6 +2105,119 @@ def main():
             f"session's branch is unreached")
         step(f"  OK {ledger['hits']} mob hit(s), {ledger['thorns']} Thorns trigger(s): "
              f"the chestplate is at {ledger['wear']} damage")
+
+        # --- Unbreaking's save, on the same slot resync -----------------------
+        # `ItemStack.hurtAndBreak` runs `EnchantmentHelper.processDurabilityChange`
+        # before it charges anything. In 26.2 that is data: the enchantment's
+        # `minecraft:item_damage` carries two `remove_binomial` entries, tools
+        # save `L/(L+1)` of each point and armour `2L/(5L+5)`. A fresh
+        # Unbreaking III plate and twenty `/damage 20` hits are 100 raw points
+        # (five a hit). At III armour saves 30%, so about 70 land; the tool
+        # chance would land about 25. Every hit's damage_event is counted, and
+        # the final damage must sit between 46 and 99: that bound fails if the
+        # armour split is not the one charged, and a false red is a binomial
+        # 5.5 standard deviations below its mean (about 2e-8). The Thorns III
+        # plate earlier in this step is the control that 5 damage is one point.
+        step("-> Unbreaking III: the same hits must wear less than the raw 100")
+        send_chat_command(bot, "gamemode creative")
+        assert "creative" in feedback(drain(bot, 0.8)).lower(), "not creative"
+        enchantments = varint(1) + varint(ENCHANT_UNBREAKING) + varint(3)
+        bot.send(SB_SET_CREATIVE_SLOT,
+                 struct.pack(">h", MENU_CHEST_ARMOR) + varint(1)
+                 + varint(ITEM_DIAMOND_CHESTPLATE) + varint(1) + varint(0)
+                 + varint(COMPONENT_ENCHANTMENTS) + varint(len(enchantments))
+                 + enchantments)
+        fresh = drain(bot, 0.6)
+        equipped = slot_stack(fresh, MENU_CHEST_ARMOR)
+        assert equipped is not None, f"the write must be echoed: {fresh}"
+        assert equipped[:3] == (ITEM_DIAMOND_CHESTPLATE, 1, 0), equipped
+        assert equipped[3] == [(ENCHANT_UNBREAKING, 3)], equipped
+        send_chat_command(bot, "gamemode survival")
+        assert "survival" in feedback(drain(bot, 0.8)).lower(), "not survival"
+        # Resistance V nulls the health loss (it is applied after the armour
+        # step, so the wear is still the raw five points a hit).
+        send_chat_command(bot, "effect give MobBot resistance 999 4")
+        assert "Applied Resistance" in feedback(drain(bot, 0.6)), "no resistance"
+        wear = 0
+        landed = 0
+        for _hit in range(20):
+            tick(bot, 11)  # past the 20-tick window: a whole hit, not the excess
+            send_chat_command(bot, "damage MobBot 20 minecraft:player_attack")
+            # Resistance V leaves the health bar untouched, so `/damage`'s own
+            # feedback says "Could not damage" even though the hit landed and
+            # the armour was charged; the damage event and the slot update below
+            # are the proof.
+            batch = drain(bot, 0.6)
+            for body in all_of(batch, CB_DAMAGE_EVENT):
+                event = read_damage_event(body)
+                if (event["entity"] == bot.entity_id
+                        and event["type"] == DMG_PLAYER_ATTACK):
+                    landed += 1
+            got = chest_wear(batch)
+            if got is not None:  # an all-saved point sends no slot update
+                wear = got
+        assert landed == 20, f"all 20 hits must land: {landed}"
+        assert 45 < wear < 100, (
+            f"armour III saves 30% of 100 points (about 70); tools would save "
+            f"75% (about 25): {wear}")
+        step(f"  OK the Unbreaking III plate wore {wear} of the raw 100 points")
+
+        # --- the tool path's Unbreaking call --------------------------------
+        # `damage_main_hand_tool` is the other hand path, and a dropped call
+        # there is invisible to the armour step above: the plate charges from
+        # `hurt_armor_piece`, the pickaxe from the block-break branch. The
+        # pickaxe is written through the creative hotbar slot the same way the
+        # plate was, then twenty stone blocks are broken on the west side of the
+        # floor (out of the zombie's path in step 9). Every break resyncs the
+        # held slot, so the final `minecraft:damage` is read off the wire.
+        step("-> Unbreaking III pickaxe: 20 blocks must wear fewer than 20")
+        send_chat_command(bot, "gamemode creative")
+        assert "creative" in feedback(drain(bot, 0.8)).lower(), "not creative"
+        enchantments = varint(1) + varint(ENCHANT_UNBREAKING) + varint(3)
+        bot.send(SB_SET_CREATIVE_SLOT,
+                 struct.pack(">h", 40) + varint(1) + varint(ITEM_DIAMOND_PICKAXE)
+                 + varint(1) + varint(0) + varint(COMPONENT_ENCHANTMENTS)
+                 + varint(len(enchantments)) + enchantments)
+        fresh = drain(bot, 0.6)
+        equipped = slot_stack(fresh, 40)
+        assert equipped is not None, f"the write must be echoed: {fresh}"
+        assert equipped[:3] == (ITEM_DIAMOND_PICKAXE, 1, 0), equipped
+        assert equipped[3] == [(ENCHANT_UNBREAKING, 3)], equipped
+        send_chat_command(bot, "gamemode survival")
+        assert "survival" in feedback(drain(bot, 0.8)).lower(), "not survival"
+        bot.send(SB_SET_CARRIED_ITEM, struct.pack(">h", 4))  # hotbar 4
+        drain(bot, 0.2)
+        # A two-high, two-deep wall at x = -1/-2 (west of the player and away
+        # from the zombie, which arrives from +x). Its 20 cells are all inside
+        # the interaction reach; the player's own cell is not touched.
+        wall = [(x, y, z) for x in (-1, -2) for y in (64, 65) for z in range(-2, 3)]
+        for x, y, z in wall:
+            send_chat_command(bot, f"setblock {x} {y} {z} minecraft:stone")
+            reply = drain(bot, 0.6)
+            assert feedback(reply).count("Changed the block") == 1, feedback(reply)
+        seq = 5000
+        wear = 0
+        resyncs = 0
+        for x, y, z in wall:
+            bot.send(SB_PLAYER_ACTION, varint(2) + position(x, y, z) + varint(0)
+                     + varint(seq))
+            seq += 1
+            # One drain per break: a quiet-window drain can return before the
+            # whole batch has been processed.
+            reply = drain(bot, 0.6)
+            got = [s for s in (read_set_slot_header(b)
+                               for b in all_of(reply, CB_CONTAINER_SET_SLOT))
+                   if s is not None and s[2] == 40]
+            assert got, f"the break at ({x}, {y}, {z}) must resync the pickaxe"
+            resyncs += 1
+            equipped = slot_stack(reply, 40)
+            if equipped is not None:
+                wear = equipped[2]
+        assert resyncs == 20, f"every break must resync the pickaxe: {resyncs} of 20"
+        assert wear < 20, (
+            f"Unbreaking III saves 3 of 4 points, so 20 blocks must wear fewer "
+            f"than 20: {wear}")
+        step(f"  OK the Unbreaking III pickaxe wore {wear} of 20 blocks")
 
         # Leave the run as it was found: the resistance and the chestplate would
         # both change the death step below (a Thorns piece can kill the zombie

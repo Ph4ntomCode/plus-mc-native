@@ -45,6 +45,7 @@
 #include "world/worldgen_noise.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_state.h"
+#include "world/worldgen_chest_facing.h" // wg_reoriented_chest_facing
 #include "world/worldgen_surface.h"
 #include "world/worldgen_table.h"
 
@@ -932,10 +933,11 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int64_t world_seed, int
     return 0;
 
   // `safeSetBlock`: write only where the cell is not one the tag protects.
-  auto safe_set = [&](int x, int y, int z, std::string_view name) -> uint32_t {
+  auto safe_set = [&](int x, int y, int z, std::string_view name,
+                      std::string_view properties = "") -> uint32_t {
     if (is_cannot_replace_name(block_at(chunk, x, y, z).name))
       return 0;
-    return try_set(chunk, x, y, z, name, "", /*only_replaceable=*/false) ? 1 : 0;
+    return try_set(chunk, x, y, z, name, properties, /*only_replaceable=*/false) ? 1 : 0;
   };
 
   uint32_t placed = 0;
@@ -978,6 +980,9 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int64_t world_seed, int
       const int z = oz + rng.next_int(zr * 2 + 1) - zr;
       if (!is_air_name(block_at(chunk, x, oy, z).name))
         continue;
+      // The room's shell is cobblestone, a full cube, so this not-replaceable
+      // count and the reorient helper's `isSolidRender` agree on every
+      // neighbour the carve leaves.
       int walls = 0;
       walls += !is_replaceable_name(block_at(chunk, x - 1, oy, z).name) ? 1 : 0;
       walls += !is_replaceable_name(block_at(chunk, x + 1, oy, z).name) ? 1 : 0;
@@ -985,11 +990,21 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int64_t world_seed, int
       walls += !is_replaceable_name(block_at(chunk, x, oy, z + 1).name) ? 1 : 0;
       if (walls != 1)
         continue;
-      const uint32_t wrote = safe_set(x, oy, z, "minecraft:chest");
+      // `StructurePiece.reorient`: vanilla turns the chest away from its one
+      // solid neighbour even here, in a feature rather than a structure piece.
+      // The stage's world coordinates become the writer's chunk-local ones.
+      const char* facing =
+          wg_reoriented_chest_facing(chunk, x - chunk.x * 16, oy, z - chunk.z * 16);
+      const std::string chest_state =
+          std::string("facing=") + facing + ",type=single,waterlogged=false";
+      const uint32_t wrote = safe_set(x, oy, z, "minecraft:chest", chest_state);
       placed += wrote;
       if (wrote != 0) {
-        const int32_t world_x = chunk.x * 16 + x;
-        const int32_t world_z = chunk.z * 16 + z;
+        // `x`/`z` arrive in world coordinates (`place_placed` passes the
+        // decorated chunk's own origin), which is the form the block entity's
+        // `x`/`y`/`z` and `Chunk::block_entities` use.
+        const int32_t world_x = x;
+        const int32_t world_z = z;
         const int64_t seed = wg_structure_loot_seed(world_seed, world_x, oy, world_z,
                                                     "minecraft:chests/simple_dungeon");
         chunk.block_entities.push_back(make_container_block_entity(
@@ -1008,8 +1023,8 @@ uint32_t place_monster_room(Chunk& chunk, WgRandom& rng, int64_t world_seed, int
     // which is what lets this addition leave every golden cell unchanged.
     static constexpr const char* kMobs[4] = {"minecraft:skeleton", "minecraft:zombie",
                                              "minecraft:zombie", "minecraft:spider"};
-    const int32_t world_x = chunk.x * 16 + ox;
-    const int32_t world_z = chunk.z * 16 + oz;
+    const int32_t world_x = ox;
+    const int32_t world_z = oz;
     const int64_t seed =
         wg_structure_loot_seed(world_seed, world_x, oy, world_z, "minecraft:spawner/monster_room");
     const uint32_t pick = static_cast<uint32_t>(seed) & 3u;

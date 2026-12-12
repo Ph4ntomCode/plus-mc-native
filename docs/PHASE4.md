@@ -6253,11 +6253,12 @@ resolver comment that said the number was carried rather than applied.
 
 ### Verified
 
-- **Unit** (`ctest -R 'survival|item-table|combat'`): the amount's whole curve
-  (0 and negative to 0, 0.5..4 to 1, 5 to 1 by truncation, 8 to 2, 12 to 3, TNT's
-  20 to 5, 3.4e38 saturating at `INT_MAX`), `DamageResult::landed` across a whole
-  hit, a windowed one and a fully shielded one, the two item flags and their
-  counts, and the resolver's arithmetic as before.
+- **Unit** (`ctest -R 'survival|item-table|combat|enchant'`): the amount's whole
+  curve (0 and negative to 0, 0.5..4 to 1, 5 to 1 by truncation, 8 to 2, 12 to 3,
+  TNT's 20 to 5, 3.4e38 saturating at `INT_MAX`), `DamageResult::landed` across a
+  whole hit, a windowed one and a fully shielded one, the two item flags and their
+  counts, the resolver's arithmetic as before, and Unbreaking's two per-point
+  chances at levels I-III with the level clamp and the break stop (`enchant`).
 - **Wire** (`ctest -R mobs`, step 8h): a diamond chestplate with Thorns III is
   equipped through the *chest* slot with one creative-slot packet (the delimited
   component patch a real client sends), the echo proves the component arrived,
@@ -6267,12 +6268,62 @@ resolver comment that said the number was carried rather than applied.
   triggers`, with the trigger's `damage_event` asserted to name the *wearer* as
   the cause. That is the branch milestone G recorded as reachable by review only.
 
+### Unbreaking
+
+`ItemStack.hurtAndBreak` does not charge the raw amount: it runs
+`EnchantmentHelper.processDurabilityChange` first, and every wear path here — the
+four armour slots, a block-broken tool, flint and steel and Thorns'
+`change_item_damage` — now does too. In 26.2 the rule is data:
+`unbreaking.json`'s `minecraft:item_damage` is two `remove_binomial` entries, one
+gated on `#minecraft:enchantable/armor`. Each is a per-point draw that removes
+(saves) the point with a level-based chance — `level / (level + 1)` for
+everything else (III saves 3 of 4), `2 * level / (5 * level + 5)` for armour (III
+saves 3 of 10, the wiki's 70% wear) — so a multi-point wear draws once per point.
+`world/enchantment.h`'s `process_durability_change` is that function. The caller
+passes the data's own split (`armor` is the four armour slots, including the
+Thorns item half; a hand is not armour), the stack's remaining durability, and
+one uniform draw.
+
+Two boundaries are this port's rather than vanilla's, and neither changes the
+wear of a hit that lands in play. The draw comes from the session's thread-local
+stream, not `ServerLevel.random`, so the sequence differs while the distribution
+does not. And the walk stops once the unsaved points equal the remaining
+durability: the stack is cleared there, so the later draws vanilla still makes
+cannot change the result — without that stop, a saturating `/damage` of 3.4e38
+(which `armor_durability_damage` turns into `INT_MAX` points) would walk two
+billion times. A level above the registry's `max_level` is clamped for the same
+reason: `/enchant` cannot produce one, but a client's component patch can.
+
+**Verified.** `ctest -R enchant` pins the two fractions at levels I-III, the
+unenchanted zero-draw case, the level clamp and the break stop.
+`ctest -R mobs` step 8h equips a fresh Unbreaking III diamond chestplate through
+the chest slot, then lands twenty `/damage 20` hits under Resistance V: 100 raw
+points, five a hit, every hit's `damage_event` counted. The armour chance
+predicts about 70 wear and the tool chance about 25, so the slot's final
+`minecraft:damage` must sit between 46 and 99 — the lower bound is what fails if
+the armour split is not the one charged. A false red needs a binomial 5.5
+standard deviations below its mean (about 2e-8), and the Thorns III plate earlier
+in the step is the control that 5 damage is one point.
+
+**Both hand paths are on the wire now.** The same step writes a fresh
+Unbreaking III diamond pickaxe into a creative hotbar slot and breaks twenty
+stone blocks with `STOP_DESTROY_BLOCK`. Each break resyncs the held slot, so the
+step requires twenty resyncs and then reads the final `minecraft:damage`: a
+dropped `process_durability_change` call in `damage_main_hand_tool` — or a stack
+without the enchantment — leaves exactly 20, while the tool chance saves three
+of every four points. `ctest -R fire-wire` does the same for `damage_item_at`: a
+fresh Unbreaking III flint and steel lights twenty fires on the stone beside the
+player (the cell is cleared with `/setblock` between uses, because `useOn`
+refuses a cell that already holds a block), every use resyncs the used slot, and
+the final damage must again be below 20. The only false red is all twenty points
+landing, `(1/4)^20`. In this pass's runs the pickaxe wore 7 of its 20 points and
+the flint and steel 6. Both checks bite: dropping the helper call in
+`damage_main_hand_tool` made the pickaxe read 20, and dropping it in
+`damage_item_at` made the flint read 20; each run failed on that assertion, and
+the calls were then restored.
+
 ### Honest limitations
 
-- **Unbreaking is not modelled**, exactly as the tool path already did not model
-  it: `hurtAndBreak` runs `EnchantmentHelper.processDurabilityChange` first, and
-  this engine's wear is the raw amount. A chestplate with Unbreaking III
-  therefore wears out faster here than in vanilla.
 - **A *damaged* piece's new state is not republished to the other players.**
   `push_armor_change`'s diff is the item's identity and count (the port's own
   rule, written when no path could change a worn piece's damage), so another
@@ -6295,9 +6346,11 @@ resolver comment that said the number was carried rather than applied.
   four zombies and stops at the first trigger; the ledger is exact once a
   trigger has landed, and the test fails loudly if none does. It is a
   probabilistic feature being asserted, not a probabilistic assertion.
-- **The tool path's `damage_by` semantics are unchanged**, including the break
-  (the stack is cleared and the broken-item stat awarded) — that behaviour was
-  already pinned by `ctest -R mobs`' mining step, and the wear paths reuse it.
+- **The two hand-path wire checks stop short of a break.** Both use a fresh
+  item (the pickaxe is 1,561 points from its maximum, the flint and steel 64)
+  and twenty points of wear, so the stack-clearing branch of `damage_by` —
+  clear the slot and award the broken-item stat — is not what they exercise.
+  The break itself is unchanged by this slice.
 
 ## Monster rooms — `MonsterRoomFeature` (milestone K follow-up)
 
@@ -6360,6 +6413,23 @@ footprint the algorithm allows, so a carve that leaked outside its box fails eve
 though the block counts would still look plausible. The two chunks are why this
 kind's *effect* is testable at all; the dispatch counter alone is checked too.
 
+**The reorient follow-up, and the offset it found.** The room's chests are the
+one place this feature had left `StructurePiece.reorient` unmodelled. The chest
+state now goes through `wg_reoriented_chest_facing` — the structure writers'
+own `StructurePiece.reorient` port, exported so the two writers cannot drift —
+so the chest turns away from the one cobblestone cell beside it. The feature
+test requires at least one chest against a shell cell and every such chest to
+face away from it. Forcing the default `facing=north` back fails that check on
+the room whose wall is not south, while the six golden chunks stay green: the
+golden chunk's chest cells were already facing the way the rule picks.
+The same pass found the block entities' coordinates doubled the chunk origin
+(`chunk.x * 16 + x` where `x` was already a world coordinate), so a generated
+chest's `Items` were parked under a key `MemoryWorld::container_at` would never
+ask for. `ctest -R worldgen-loot` now requires every chest and spawner block
+entity to sit on a block of its own id; the old arithmetic fails five of those
+position checks (three chests and two spawners) and the fixed writer passes
+them all.
+
 ### Honest limits
 
 - **A room is confined to the chunk it decorates.** A cell outside it reads as
@@ -6367,15 +6437,13 @@ kind's *effect* is testable at all; the dispatch counter alone is checked too.
   sanity scan. That is the approximation the header already names for the whole
   stage, and here it costs real rooms: the footprint is up to 9x9, so only
   origins at least four cells inside the chunk can ever succeed.
-- **The chest now carries its loot; the spawner carries a mob id.** The chest
+- **The chest carries its loot; the spawner carries a mob id.** The chest
   is a real `minecraft:chest` block entity with `minecraft:chests/simple_dungeon`
   resolved from the generated table (see the structure-loot section below),
   and the spawner's `SpawnData.entity.id` is one of `MonsterRoomFeature.MOBS`
   (skeleton, zombie, zombie, spider). The mob choice is position-seeded rather
   than the feature's last `Util.getRandom(MOBS)` draw, so adding it does not
   shift the shared feature stream or the decorated-cell golden.
-- **`StructurePiece.reorient` is not modelled**: the chests keep their default
-  facing rather than turning away from the wall beside them.
 - **Rooms stay rare on the column this test decorates.** It is the noise stage,
   which has no caves; the served column is carved, and the same code finds room
   for them at vanilla density there. The two pinned chunks would move if this

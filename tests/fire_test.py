@@ -65,6 +65,9 @@ ET_SPLASH_POTION = 108
 DMG_IN_FIRE = 21  # minecraft:in_fire,  index 21 in kDamageTypes
 DMG_ON_FIRE = 31  # minecraft:on_fire,  index 31 in kDamageTypes
 
+# minecraft:enchantment registry id (enchantment_table.h).
+ENCHANT_UNBREAKING = 40
+
 # The block state ids the test reads (src/world/default_block_states.h and
 # src/world/block_states.h: air is the table's own 0).
 STATE_FIRE_DEFAULT = 4962
@@ -789,6 +792,55 @@ def main():
                         if e["entity"] == bot.entity_id and e["type"] == DMG_IN_FIRE]
         assert not burned_again, f"a doused fire must stop hurting: {burned_again}"
         step("  OK the flames went out and no further in_fire damage landed")
+
+        # --- 5. Unbreaking III on the flint and steel -------------------------
+        # `damage_item_at` is the hand path a block break never reaches: a
+        # flint and steel is damageable but not a *tool*, so it is this use that
+        # runs the enchantment's save. Twenty successful ignitions on the stone
+        # cell beside the player are twenty raw points; at III three of every
+        # four are saved, so a missing `process_durability_change` call — or a
+        # missing enchantment — reads as the full 20. The fire is cleared with
+        # /setblock between uses because `useOn` refuses a cell that already
+        # holds a block; the cell is outside the player's own box, so none of
+        # the flames here touches the bot.
+        step("-> a fresh Unbreaking III flint and steel must wear fewer than 20")
+        h.command("gamemode creative")
+        flint_slot = SLOT_MENU_HOTBAR_FIRST + 4
+        enchantments = varint(1) + varint(ENCHANT_UNBREAKING) + varint(3)
+        bot.send(SB_SET_CREATIVE_SLOT,
+                 struct.pack(">h", flint_slot) + varint(1)
+                 + varint(ITEM_FLINT_AND_STEEL) + varint(1) + varint(0)
+                 + varint(COMPONENT_ENCHANTMENTS) + varint(len(enchantments))
+                 + enchantments)
+        fresh = h.observe(drain(bot, 0.6))
+        stacks = [s for s in (decode_set_slot(b) for b in all_of(fresh, CB_CONTAINER_SET_SLOT))
+                  if s[2] == flint_slot]
+        assert stacks and stacks[-1][3] is not None, f"the write must be echoed: {fresh}"
+        assert stacks[-1][3]["item"] == ITEM_FLINT_AND_STEEL, stacks[-1]
+        assert stacks[-1][3]["damage"] == 0, stacks[-1]
+        select(bot, flint_slot)
+        h.command("gamemode survival FireBot")
+        seq = 2000
+        damage = 0
+        for i in range(20):
+            use_item_on(bot, 1, FLOOR_Y, 0, 1, seq)
+            seq += 1
+            batch = h.observe(drain(bot, 0.6))
+            updates = [read_block_update(b) for b in all_of(batch, CB_BLOCK_UPDATE)]
+            assert any(at == (1, FEET_Y, 0) and state == STATE_FIRE_DEFAULT
+                       for at, state in updates), (
+                f"use {i} did not light the cell: {updates}")
+            resyncs = [s for s in (decode_set_slot(b)
+                                   for b in all_of(batch, CB_CONTAINER_SET_SLOT))
+                       if s[2] == flint_slot]
+            assert resyncs, f"use {i} did not resync the used slot"
+            assert resyncs[-1][3] is not None, resyncs[-1]
+            damage = resyncs[-1][3]["damage"]
+            h.command(f"setblock 1 {FEET_Y} 0 air")
+        assert damage < 20, (
+            f"Unbreaking III saves 3 of 4 points, so 20 uses must wear fewer "
+            f"than 20: {damage}")
+        step(f"  OK the Unbreaking III flint and steel wore {damage} of 20 uses")
 
         bot.close()
         print("fire: all steps passed")

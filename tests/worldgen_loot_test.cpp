@@ -270,6 +270,24 @@ void test_monster_room_block_entities() {
       const auto name = nbt::as_string(*id);
       if (!name)
         continue;
+      // The block entity's own `x`/`y`/`z` are absolute; it must sit on the
+      // block it describes, or `container_at` would never find it in game.
+      const nbt::Value* bx = nbt::child(be, "x");
+      const nbt::Value* by = nbt::child(be, "y");
+      const nbt::Value* bz = nbt::child(be, "z");
+      CHECK(bx != nullptr && by != nullptr && bz != nullptr);
+      if (bx == nullptr || by == nullptr || bz == nullptr)
+        continue;
+      const auto wx = nbt::as_int(*bx);
+      const auto wy = nbt::as_int(*by);
+      const auto wz = nbt::as_int(*bz);
+      CHECK(wx && wy && wz);
+      if (!wx || !wy || !wz)
+        continue;
+      CHECK(chunk
+                .block_state_at(static_cast<int32_t>(*wx) - cx * 16, static_cast<int32_t>(*wy),
+                                static_cast<int32_t>(*wz) - cz * 16)
+                .name == *name);
       if (*name == "minecraft:spawner") {
         ++spawners;
         const nbt::Value* spawn = nbt::child(be, "SpawnData");
