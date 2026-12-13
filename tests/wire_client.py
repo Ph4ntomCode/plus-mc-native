@@ -112,6 +112,29 @@ def varint(value):
             return bytes(out)
 
 
+def read_lp_vec3(body, pos):
+    """LpVec3 (src/protocol/lp_vec.h), decoded the way the encoder packs it."""
+    first = body[pos]
+    if first == 0:
+        return (0.0, 0.0, 0.0), pos + 1
+    assert pos + 6 <= len(body), "lp_vec3: truncated marker bytes"
+    markers = first & 0x7
+    packed = (first | (body[pos + 1] << 8)
+              | (struct.unpack(">I", body[pos + 2:pos + 6])[0] << 16))
+    pos += 6
+    if markers & 0x4:
+        extra, pos = rd_varint(body, pos)
+        scale = (extra << 2) | (markers & 0x3)
+    else:
+        scale = markers
+
+    def unpack(bits):
+        return (bits / 32766.0 * 2.0 - 1.0) * scale
+
+    return (unpack((packed >> 3) & 0x7FFF), unpack((packed >> 18) & 0x7FFF),
+            unpack((packed >> 33) & 0x7FFF)), pos
+
+
 def pack_block_pos(x, y, z):
     """BlockPos.asLong, 26 bits of x | 26 of z | 12 of y, as the 8 wire bytes.
 

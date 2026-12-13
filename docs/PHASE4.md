@@ -5083,9 +5083,10 @@ The wire suite was corrected in the same pass:
   window out.
 
 **Phase 4's named raid/boss gaps are closed.** The wither's
-encounter (spawn shield, skull volley and half-health armour), the dragon's
-(crystals, healing, perch and phase AI) and the raid (an omen, a villager
-trigger, three waves and hero of the village) each have their own wire test —
+encounter (spawn shield, skull volley, side heads, passive regeneration and
+half-health armour), the dragon's (crystals, healing, perch and phase AI) and
+the raid (an omen, a villager trigger, three waves and hero of the village)
+each have their own wire test —
 `wither-fight`, `dragon-fight` and `raid` — and are described at the end of this
 file. `tier-b-gate` walks only the boss-bar HUD rather than re-walking those
 encounters, which is a test-scope choice, not a missing feature. The
@@ -8365,7 +8366,8 @@ wire tests; the HUD is only their health (or wave count).
 
 `WitherBoss` is the one mob whose spawn and health both have a second meaning,
 and the whole encounter now exists. It is a branch in `tick_mobs`, not a
-`WitherBoss` class with its own goal selector, and it has three parts.
+`WitherBoss` class with its own goal selector, and every part of it is
+below.
 
 **The spawn shield.** `spawn_mob` starts a wither at 1 health with
 `wither_shield_ticks = 220`, which is `WitherBoss`'s own 11-second spawn
@@ -8389,6 +8391,38 @@ flies at 0.6 with no gravity, 0.95 inertia and the flat 8 damage of
 an arrow and not a throwable: `tick_wither_skull` moves, resolves one hit and
 spends itself, and the projectile sink sends the `wither_skull` damage event.
 `wither-fight` asserts the Add Entity type and the player's damage event.
+
+**The side heads.** `WitherBoss.mobTick`'s `else` half keeps two more heads, and
+they are not decoration: each one owns its own target (`TRACKED_ENTITY_ID_2/3`)
+and its own clocks. A head re-checks `10 + nextInt(10)` ticks after the last
+check; on a check it finds its target alive, inside **thirty** blocks
+(`squaredDistanceTo > 900.0` refuses) and in sight, it fires a black skull and
+waits `40 + nextInt(20)` instead. An idle head climbs
+`chargedSkullCooldowns[i]++`, and the check that passes 15 looses a **blue** skull
+at a random point round the wither — `±10` on x and z, `±5` on y — which is the
+"fires blue skulls after enough idle ticks" the wiki means and the only way a
+side head ever sends one. Targets come from `getTargets(LivingEntity.class,
+HEAD_TARGET_PREDICATE, this, box.expand(20, 8, 20))` and the pick is
+`list.get(random.nextInt(list.size()))` — one of the candidates at random, not the
+nearest. A side skull leaves from `getHeadY`/`getHeadX`: **2.2 above the feet,
+1.3 blocks out**, where the main head's leaves from the eye this engine already
+uses (0.85 of the type's 3.5 height, 2.975 up). The loop calls
+`shootSkullAt(ix + 1, ...)` for `ix = 1..2`, so the two heads sit at
+`bodyYaw + 180` and `bodyYaw + 360` degrees — the second on the main head's own
+bearing. That is vanilla's index arithmetic, not a slip: a skull is a point, so
+the heads never need to clear each other.
+
+One limit is this engine's rather than vanilla's: `bodyYaw` is the wither's
+facing, which its ranged branch turns to the target; vanilla's body yaw follows
+its velocity, and a wither standing at range has none, so the two differ only in
+the last few degrees. The heads take players and living mobs, the mob half
+filtered by the session's `minecraft:wither_friends` row. The mob half is also
+a read across a tick-region edge: the twenty-block seek box can reach into the
+next region's slice, so `tick_mobs_regions` unions every wither with the living
+mobs inside thirty-one blocks — the thirty-block retention reach plus a block
+of slack for a mob that steps into it during the tick. Without that union a
+head only ever sees its own region, and a sheep one block across the edge is
+invisible.
 
 **The hit is three things, not one.** `WitherSkull.onHitEntity` deals the
 class's flat 8 through `minecraft:wither_skull` and then, on the branch the hurt
@@ -8446,6 +8480,26 @@ player's survival state belongs to their session thread. The owner's health is
 published by the same diff as every other mob's — the boss bar follows it, which
 is what the wire test reads.
 
+**The passive regeneration.** `WitherBoss.mobTick` is two halves, and the skull
+paragraph above is only the second one's tail. After the AI that half ends with
+
+```java
+if (this.age % 20 == 0) {
+    this.heal(1.0F);
+}
+```
+
+— one health a second for a living wither, with no health gate on the call at
+all: `LivingEntity.heal` clamps at the maximum, which is what `mob_heal` does,
+so a full boss simply gains nothing. `age` is `Entity.tickCount`, the clock
+`mob.age` runs on, so the twentieth tick of a wither's life is its first heal.
+The charge's own half heals **10 every 10 ticks** instead — the straight ramp
+the shield draws as one line — so the two never land on the same tick. It runs
+with or without a target, which is the "passive" part: a wounded boss that
+escapes a fight comes back up the bar, and the bar follows because
+`sync_boss_bars` diffs the live health every tick rather than hooking the hurt
+path. `mob_heal` is the same call the skull's kill branch uses.
+
 **The order the queues are drained in had to change for it to be reachable.** A
 skull's hit and its blast reach a player as two queues the same tick's impacts
 loop filled, and the session drained the explosion's first. A power-1 blast at
@@ -8477,12 +8531,24 @@ are pure and live in `world/mob.{h,cpp}`, next to `hurt_mob`:
   source.is(DamageTypeTags.IS_PROJECTILE)) return false;` — and the session's
   projectile sink asks it before `hurt_mob`, so a refused hit does not land.
 
-**What is proved.** `ctest -R '^mob$'` has three tests: `test_wither_encounter`
-pins the shield's refusal, its one-tick blast and the half-health arrow line,
+**What is proved.** `ctest -R '^mob$'` pins the encounter piece by piece:
+`test_wither_encounter` pins the shield's refusal, its one-tick blast and the
+half-health arrow line,
 `test_wither_armour_phase` pins the inclusive 150-of-300 threshold, the 4-to-8
 armour step (9.68 against 8.8 on the same 10-damage blow) and a pig as the
-negative control, and `test_wither_charged_skull` pins the one-in-a-thousand
-roll from both sides of the draw. `plusmc-projectile-test` pins the skull
+negative control, `test_wither_charged_skull` pins the one-in-a-thousand roll
+from both sides of the draw, `test_wither_regeneration` pins the 20-tick clock
+(nineteen ticks of a wounded wither move nothing, the twentieth adds exactly
+one), the clamp at the type's maximum and a pig as the control that has no such
+clock, and `test_wither_side_heads` pins the two heads: the main head's shot on
+the first tick and nothing from a side head until its eleventh (the acquire
+then the fire), both side shots at 2.2 above the feet and 1.3 out along
+`bodyYaw + 180`/`+ 360` with the aim at the target's mid-eye, and a wither with
+nothing to shoot firing two charged skulls on the 171st tick at the low corner
+of each head's random box. A sheep as the only candidate in the box makes both
+heads fire at its mid-eye with no player in the scan, and a zombie the test's
+`wither_friend` lambda names is refused (the wire test below uses the session's
+`minecraft:wither_friends` row). `plusmc-projectile-test` pins the skull
 itself: the eye as its spawn point, the 0.6 launch, the two inertias (0.57
 against 0.438 after one tick), the power-1 blast on a block hit with no cap for
 the black skull and 0.8 for the blue one, and the 8 damage plus Wither II on an
@@ -8493,15 +8559,34 @@ block proof: a power-4 blast leaves an obsidian floor untouched and the same
 blast with the 0.8 cap opens it; the same cap still stops dead in bedrock and in
 reinforced deepslate (1200, and in the tag), while ancient debris (1200, and not
 in it) opens — the tag, not the resistance, deciding. `ctest -R '^wither-fight$'`
-proves the shield, the bar, the skull, its own `explode` and both sides of the
-killing blow's 5.0 on the wire. It takes the wither off its full bar once, then
-requires the bar to rise by exactly 1/60 of 300 twice: first for a sheep summoned
-into the skull's path and left at eight health (the mob sink's branch, where the
-hit is applied in the tick and the 8 kills it outright), then for the player
-(the queued branch: the sheep's blast is survived under resistance IV, which is
-cleared again, and the player is left at five so the hit's 8 is the blow that
-kills and the blast lands on the corpse). `ctest -R '^boss-bar$'` keeps the HUD
-standalone.
+proves the shield, the bar, the skull, its own `explode`, the side heads and both
+sides of the killing blow's 5.0 on the wire: three heads fill one window, and one
+of their skulls leaves from 2.2 above the feet and 1.3 blocks out while the main
+head's leaves from the eye. It then puts the player 31 blocks out — past the
+heads' 30-block re-check — with only a `WITHER_FRIENDS` zombie in the seek box;
+the heads never hurt it and it stays, the deterministic tag check. The player
+returns, a sheep is summoned at its ring, and the player leaves again: a side
+head's skull launched at the sheep's mid-eye (its synced position), then its
+`remove_entities` follows, and the zombie stays again. It takes the wither off
+its full bar once, then requires the bar to climb back in single hearts — the
+passive regeneration, one health a second, one op per heart — and then requires
+exactly one 5-heart jump in each of two windows, every other step in them being
+a single heart: first for a sheep summoned into the skull's path and left at
+eight health (the mob sink's branch, where the hit is applied in the tick and
+the 8 kills it outright), then for the player (the queued branch:
+the player is left at five so the hit's 8 is the blow that kills).
+
+`ctest -R '^wither-region$'` is the cross-region half on its own: one chunk per
+tick region, a sheep two blocks inside the next region, and the same side
+head's muzzle and mid-eye check. The wither's position at the launch is not the
+last position sync, which can be three ticks stale: it is the skull's own
+1.3-block muzzle walked back along the synced body yaw, so the region check
+names where the wither really was when it fired. That is the union in
+`tick_mobs_regions` (the wither and every living mob its heads can reach);
+without it the heads never see the sheep.
+
+`ctest -R '^boss-bar$'` keeps
+the HUD standalone.
 
 ### The ender dragon's encounter (landed): crystals, perch and phase AI
 
@@ -8576,14 +8661,9 @@ sounds. The hero effect is the engine's 2,400-tick duration, not vanilla's full
 reward. Every villager within 32 blocks is a village; there is no village
 boundary.
 
-**Still open on the encounters:** the wither's own 1.0-a-second regeneration
-(`WitherBoss` heals on `tickCount % 20`) is not modelled, so the bar only climbs
-on a crystal-equivalent, the spawn shield or a skull's kill; the side heads are
-not modelled — vanilla's two
-side heads pick their own targets and fire blue skulls after enough idle ticks,
-where this engine has one head with one target — and a skull fired by an owner
-that is not a living entity (`5.0` of `minecraft:magic` rather than the 8) has no
-path here, because every skull the server fires has the wither as its owner. The
+**Still open on the encounters:** a skull fired by an owner that is not a living
+entity (`5.0` of `minecraft:magic` rather than the 8) has no path here, because
+every skull the server fires has the wither as its owner. The
 wither has no melee attack, and that is vanilla's shape rather than a gap:
 `WitherBoss`'s goal list is `DescendAtHalfHealthGoal`, `ProjectileAttackGoal`,
 `FlyGoal` and two look goals, with no `MeleeAttackGoal` — the dash that hits in

@@ -2666,6 +2666,14 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/wither_fight_test.py
                   $<TARGET_FILE:plusmc>)
+        # The wither's side heads read a living mob across a tick-region edge:
+        # one chunk per region, a sheep two blocks inside the next region, and
+        # the union in `tick_mobs_regions` that keeps the wither and every mob
+        # its heads can reach in one slice.
+        add_test(NAME wither-region
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/wither_region_test.py
+                  $<TARGET_FILE:plusmc>)
         # Phase 4's ender dragon: six crystals Add Entity at type 45 and heal
         # the bar, a sword swing destroys one in a power-6 blast, and the
         # half-health phase machine lands the dragon and takes it off again.

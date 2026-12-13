@@ -2274,13 +2274,17 @@ has to wait for the rest of the world to finish.
   region and the tick alone — reproducible across runs, in a way the serial tick
   never was.
 * **Mob ownership is a cluster, not a square.** A mob's in-tick reads of another
-  mob are `BreedGoal`'s stored partner, `FollowParentGoal`'s stored parent, and
-  `BreedGoal.canUse`'s eight-block scan for a mate — that last one the only read
-  that is not a stored link. The partition unions all three (the scan by
-  unioning two in-love animals of the same class inside the breed range), so a
-  region's mob slice is closed under every one of those reads and needs no lock
-  of its own; no lane ever looks at another lane's live mob. A cluster is placed
-  in the region of its lowest-indexed member, so a couple that straddles a
+  mob are `BreedGoal`'s stored partner, `FollowParentGoal`'s stored parent,
+  `FollowParentGoal.canUse`'s scan for the nearest adult (while the parent id
+  is clear), `BreedGoal.canUse`'s eight-block scan for a mate, and a wither's
+  side-head scan — a twenty-block search that retains a target out to thirty.
+  The first two are stored links and the three scans are not. The partition
+  unions all five (each scan by unioning every pair its own reach can find, the
+  side heads by unioning a wither with every living mob inside thirty-one
+  blocks — the retention reach plus a block of slack), so a region's
+  mob slice is closed under every one of those reads and needs no lock of its
+  own; no lane ever looks at another lane's live mob. A cluster is placed in
+  the region of its lowest-indexed member, so a couple that straddles a
   boundary moves as a unit instead of being split by it.
 * **Cross-region effects are deferred and ordered.** A region's work may post a
   scheduled tick only into the fresh block/fluid queue, which the *next* tick

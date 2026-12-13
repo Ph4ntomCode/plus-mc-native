@@ -2737,6 +2737,55 @@ void test_wither_side_heads() {
                1e-4);
   }
 
+  // A side head's target can be a living mob. The sheep is the only candidate:
+  // no player is in the scan and an empty `wither_friend` excludes nothing, so
+  // the pack's WITHER_FRIENDS row is the session's to set. Both heads acquire
+  // it and fire at its mid-eye, not a player's.
+  {
+    Mob side_wither = make_mob("wither", 0.5, 1.0, 0.5, /*id=*/1);
+    Mob sheep = make_mob("sheep", 6.5, 1.0, 0.5, /*id=*/2);
+    sheep.stray_cooldown = 100000;
+    MobEnvironment pen = flat_world();
+    pen.unit_random = [] { return 0.0; };
+    std::vector<Mob> pair{std::move(side_wither), std::move(sheep)};
+    MobTickReport mob_report;
+    while (pair[0].age < 11)
+      mob_report = tick_mobs(pair, pen);
+    CHECK_EQ(mob_report.shots.size(), 2);
+    CHECK_EQ(pair[0].wither_side_target[0], pair[1].entity_id);
+    CHECK_EQ(pair[0].wither_side_target[1], pair[1].entity_id);
+    const double aim_y = pair[1].y + (mob_eye_y(pair[1]) - pair[1].y) * 0.5;
+    for (const MobShot& shot : mob_report.shots) {
+      CHECK(!shot.charged);
+      const double dx = pair[1].x - shot.x;
+      const double dz = pair[1].z - shot.z;
+      CHECK_NEAR(static_cast<double>(shot.yaw),
+                 std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
+      CHECK_NEAR(static_cast<double>(shot.pitch),
+                 -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 /
+                     3.14159265358979323846,
+                 1e-4);
+    }
+  }
+
+  // `WITHER_FRIENDS` is the exclusion: a zombie the `wither_friend` predicate
+  // names is not a candidate, so the heads keep their counters and stay silent.
+  {
+    Mob side_wither = make_mob("wither", 0.5, 1.0, 0.5, /*id=*/1);
+    Mob zombie = make_mob("zombie", 6.5, 1.0, 0.5, /*id=*/2);
+    zombie.stray_cooldown = 100000;
+    MobEnvironment pen = flat_world();
+    pen.unit_random = [] { return 0.0; };
+    pen.wither_friend = [](std::string_view type) { return type == "minecraft:zombie"; };
+    std::vector<Mob> pair{std::move(side_wither), std::move(zombie)};
+    MobTickReport mob_report;
+    while (pair[0].age < 11)
+      mob_report = tick_mobs(pair, pen);
+    CHECK(mob_report.shots.empty());
+    CHECK_EQ(pair[0].wither_side_target[0], -1);
+    CHECK_EQ(pair[0].wither_side_target[1], -1);
+  }
+
   // With nothing to shoot at a head climbs its counter once per check, and the
   // check that passes fifteen fires a blue skull at a random point instead: the
   // seventeenth check before it is silent, and the two heads' clocks agree, so

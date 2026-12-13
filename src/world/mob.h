@@ -252,6 +252,11 @@ struct MobEnvironment {
   // tag table, so the world module asks this instead of carrying a second copy
   // of the ten names. Empty refuses every type.
   std::function<bool(std::string_view)> burns_in_daylight;
+  // `EntityTypeTags.WITHER_FRIENDS` membership: the type exclusion the wither's
+  // side heads apply to their target scan. The session owns the generated
+  // `minecraft:wither_friends` row; a bare unit test's empty predicate excludes
+  // nothing.
+  std::function<bool(std::string_view)> wither_friend;
   // One uniform draw in [0, 1): target scans, stroll directions, attack timing
   // and the daylight gate. The caller owns the randomness so a test can pin it.
   std::function<double()> unit_random;
@@ -301,8 +306,9 @@ constexpr double kWitherSkullChargedChance = 0.001;
 // one, fires at a target it can see inside 30 blocks (`squaredDistanceTo >
 // 900.0` refuses), then waits `40 + nextInt(20)`; a head that spends seventeen
 // checks with no shot at a target looses a blue skull at a random point round
-// the wither instead. Targets are acquired from `expand(20, 8, 20)` and one of
-// the candidates is picked at random. Their skulls leave from `getHeadY` and
+// the wither instead. Targets are acquired from `expand(20, 8, 20)`: players
+// and living mobs outside the pack's `WITHER_FRIENDS` row, one of the
+// candidates picked at random. Their skulls leave from `getHeadY` and
 // `getHeadX` — 2.2 above the feet, 1.3 blocks out — never the eye.
 constexpr int kWitherSideHeadRecheckMin = 10;
 constexpr int kWitherSideHeadRecheckMax = 19; // `10 + nextInt(10)`

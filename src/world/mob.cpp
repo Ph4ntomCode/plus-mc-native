@@ -1631,17 +1631,65 @@ MobShot wither_side_shot(const Mob& mob, int index, double target_x, double targ
 }
 
 // `HEAD_TARGET_PREDICATE` inside its `expand(20.0, 8.0, 20.0)`: attackable, and
-// inside both the box and the predicate's own twenty-block distance.
-bool wither_side_candidate(const Mob& mob, const MobPlayer& player) {
-  if (!player.can_be_targeted)
-    return false;
-  const double dx = player.x - mob.x;
-  const double dy = player.y - mob.y;
-  const double dz = player.z - mob.z;
-  return std::abs(dx) <= kWitherSideHeadSeekRadius &&
-         std::abs(dy) <= kWitherSideHeadSeekHeight &&
-         std::abs(dz) <= kWitherSideHeadSeekRadius &&
+// inside both the box and the predicate's own twenty-block distance. The box is
+// the same for a player and a mob. The twenty-block sphere already bounds x and
+// z, so the eight-block y one is the only bound the box adds here.
+bool wither_side_in_box(const Mob& mob, double x, double y, double z) {
+  const double dx = x - mob.x;
+  const double dy = y - mob.y;
+  const double dz = z - mob.z;
+  return std::abs(dy) <= kWitherSideHeadSeekHeight &&
          dx * dx + dy * dy + dz * dz <= kWitherSideHeadSeekRadius * kWitherSideHeadSeekRadius;
+}
+
+bool wither_side_candidate(const Mob& mob, const MobPlayer& player) {
+  return player.can_be_targeted && wither_side_in_box(mob, player.x, player.y, player.z);
+}
+
+// The same box for a living mob. `WITHER_FRIENDS` is the pack's generated
+// `minecraft:wither_friends` row, which the session owns; a bare unit test's
+// empty predicate excludes nothing. The wither never targets itself, and a dead
+// or removed body is not a candidate.
+bool wither_side_mob_candidate(const Mob& mob, const MobEnvironment& env, const Mob& other) {
+  if (other.entity_id == mob.entity_id || !other.is_alive() || other.removed ||
+      other.type == nullptr)
+    return false;
+  if (env.wither_friend && env.wither_friend(other.type->name))
+    return false;
+  return wither_side_in_box(mob, other.x, other.y, other.z);
+}
+
+// One resolved side-head target: the position, the eye line the sight check
+// reads and the mid-eye point a skull is aimed at. The player and mob paths
+// differ only in where those numbers come from, so both build this and the
+// firing path below reads one shape.
+struct SideTarget {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  double eye_y = 0.0;
+  double aim_y = 0.0;
+  bool targetable = false;
+};
+
+SideTarget side_target(const MobPlayer& player) {
+  const double eye_y = player_eye_y(player);
+  return SideTarget{player.x, player.y, player.z, eye_y,
+                    player.y + static_cast<double>(player.eye_height) * 0.5,
+                    player.can_be_targeted};
+}
+
+SideTarget side_target(const Mob& mob) {
+  // A retained id can outlive its body's type when the slice is rebuilt; a
+  // body without a type has no eye height to read and is not a target.
+  const bool targetable = mob.type != nullptr && mob.is_alive() && !mob.removed;
+  const double eye_y = mob.type != nullptr ? mob_eye_y(mob) : mob.y;
+  return SideTarget{mob.x,
+                    mob.y,
+                    mob.z,
+                    eye_y,
+                    mob.y + (eye_y - mob.y) * 0.5,
+                    targetable};
 }
 
 // `WitherBoss.mobTick`'s side-head loop. Each head owns one target and two
@@ -1651,9 +1699,10 @@ bool wither_side_candidate(const Mob& mob, const MobPlayer& player) {
 // looses a *blue* skull at a random point round the wither. The difficulty gate
 // vanilla puts round that branch (`NORMAL || HARD`) has nothing to read here —
 // this server carries no difficulty, the same reason the skull's Wither II is
-// the Normal row. Only players can be heads' targets: this module's targeting is
-// player-shaped, where vanilla's predicate also takes mobs.
-void wither_side_heads(Mob& mob, const MobEnvironment& env, MobTickReport* report) {
+// the Normal row. The scan takes players and living mobs; the pack's
+// `WITHER_FRIENDS` row removes the mobs vanilla refuses.
+void wither_side_heads(Mob& mob, const MobEnvironment& env, std::vector<Mob>& mobs,
+                       const MobIndex& ids, const MobGrid& grid, MobTickReport* report) {
   for (int head = 0; head < 2; ++head) {
     if (mob.age < mob.wither_side_check_at[head])
       continue;
@@ -1672,35 +1721,43 @@ void wither_side_heads(Mob& mob, const MobEnvironment& env, MobTickReport* repor
                            /*charged=*/true));
       mob.wither_side_idle[head] = 0;
     }
-    const MobPlayer* target = find_player(env, mob.wither_side_target[head]);
-    if (target == nullptr) {
+    const MobPlayer* player = find_player(env, mob.wither_side_target[head]);
+    Mob* other = ids.find(mobs, mob.wither_side_target[head]);
+    if (player == nullptr && other == nullptr) {
       // `getTargets(...).get(this.random.nextInt(list.size()))`: one of the
-      // candidates at random, not the nearest.
-      std::vector<const MobPlayer*> candidates;
-      for (const MobPlayer& player : env.players)
-        if (wither_side_candidate(mob, player))
-          candidates.push_back(&player);
+      // candidates at random, not the nearest. Players and mobs share the list;
+      // the `WITHER_FRIENDS` check removed the mobs vanilla refuses.
+      std::vector<int32_t> candidates;
+      for (const MobPlayer& p : env.players)
+        if (wither_side_candidate(mob, p))
+          candidates.push_back(p.entity_id);
+      grid.for_each_near(mob.x, mob.z, 20.0, mobs, [&](size_t, Mob& m) {
+        if (wither_side_mob_candidate(mob, env, m))
+          candidates.push_back(m.entity_id);
+      });
       if (!candidates.empty()) {
         const int pick = ranged_int(env, 0, static_cast<int>(candidates.size()) - 1);
-        mob.wither_side_target[head] = candidates[static_cast<size_t>(pick)]->entity_id;
+        mob.wither_side_target[head] = candidates[static_cast<size_t>(pick)];
       }
       continue;
     }
-    const double dx = target->x - mob.x;
-    const double dy = target->y - mob.y;
-    const double dz = target->z - mob.z;
-    if (!target->can_be_targeted ||
+    // A retained mob cannot become a `WITHER_FRIENDS` member: a type never
+    // changes, so the exclusion at acquisition is the whole rule.
+    const SideTarget target = player != nullptr ? side_target(*player) : side_target(*other);
+    const double dx = target.x - mob.x;
+    const double dy = target.y - mob.y;
+    const double dz = target.z - mob.z;
+    if (!target.targetable ||
         dx * dx + dy * dy + dz * dz > kWitherSideHeadRange * kWitherSideHeadRange ||
-        !mob_has_line_of_sight(mob, env, target->x, player_eye_y(*target), target->z)) {
+        !mob_has_line_of_sight(mob, env, target.x, target.eye_y, target.z)) {
       mob.wither_side_target[head] = -1;
       continue;
     }
     // `shootSkullAt(headIndex, LivingEntity)`: the aim point is the target's own
     // y plus half its standing eye height, and only the main head ever rolls the
     // charged skull's 1-in-1000.
-    report->shots.push_back(wither_side_shot(mob, index, target->x,
-                                             target->y + static_cast<double>(target->eye_height) * 0.5,
-                                             target->z, /*charged=*/false));
+    report->shots.push_back(wither_side_shot(mob, index, target.x, target.aim_y, target.z,
+                                             /*charged=*/false));
     mob.wither_side_check_at[head] =
         mob.age + ranged_int(env, kWitherSideHeadIntervalMin, kWitherSideHeadIntervalMax);
     mob.wither_side_idle[head] = 0;
@@ -2076,7 +2133,7 @@ MobTickReport tick_mobs(std::vector<Mob>& mobs, const MobEnvironment& env) {
     // `WitherBoss.mobTick`'s side heads, after the main head's goal has had its
     // say this tick and before anything moves.
     if (mob_is_wither(mob))
-      wither_side_heads(mob, env, &report);
+      wither_side_heads(mob, env, mobs, index, grid, &report);
 
     if (!dragon)
       move_mob(mob, env, dir_x, dir_z, walk);

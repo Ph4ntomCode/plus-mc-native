@@ -6564,6 +6564,9 @@ mc::world::MobEnvironment mob_environment(const std::shared_ptr<mc::world::World
   env.burns_in_daylight = [](std::string_view type) {
     return entity_type_in_tag("minecraft:burn_in_daylight", type);
   };
+  env.wither_friend = [](std::string_view type) {
+    return entity_type_in_tag("minecraft:wither_friends", type);
+  };
   env.unit_random = mob_unit;
   return env;
 }
@@ -7266,12 +7269,15 @@ void tick_mobs_serial(MobBatch& batch, const mc::world::MobEnvironment& env, int
 //
 // **Ownership is a cluster, not a square.** A mob's in-tick reads of another
 // mob are `BreedGoal`'s partner (the stored `mate_entity_id`),
-// `FollowParentGoal`'s parent (`parent_entity_id`) and `BreedGoal.canUse`'s
-// eight-block scan for a mate — that last one being the *only* one that is not
-// a stored link. The partition unions all three (the scan by unioning two
-// in-love animals of the same class inside the breed range), so a slice is
-// closed under every read a mob makes of another mob: no lane ever looks at
-// another lane's live mob, and a slice needs no lock of its own.
+// `FollowParentGoal`'s parent (`parent_entity_id`), `FollowParentGoal.canUse`'s
+// scan for the nearest adult (the one that runs while the parent id is clear),
+// `BreedGoal.canUse`'s eight-block scan for a mate, and a wither's side-head
+// scan, which takes any living mob it can see within twenty blocks and keeps it
+// out to thirty. The first two are stored links and the three scans are not.
+// The partition unions all five (each scan by unioning every pair its own reach
+// can find), so a slice is closed under every read a mob makes of another mob:
+// no lane ever looks at another lane's live mob, and a slice needs no lock of
+// its own.
 //
 // A cluster is placed in the region of its lowest-indexed member, so a couple
 // that straddles a boundary is moved as a unit rather than split by it.
@@ -7405,6 +7411,50 @@ void tick_mobs_regions(MobBatch& batch, const mc::world::MobEnvironment& base_en
               const double ddz = g_mobs[j].z - g_mobs[i].z;
               if (ddx * ddx + ddy * ddy + ddz * ddz <= range_sq)
                 join(i, j);
+            }
+          }
+        }
+      }
+    }
+  }
+  // The side-head scan and the target it retains. `wither_side_heads` asks the
+  // position grid for living mobs inside a twenty-block box and then keeps a
+  // target out to thirty, so a wither and every mob its heads can reach have to
+  // land in one slice: otherwise the acquisition scan only ever sees its own
+  // region, and a sheep one block across an edge is invisible. Union on the
+  // retention reach (plus a block of slack for a mob that steps into it during
+  // the tick) with the same chunk-and-neighbours bucketing as the scans above;
+  // thirty blocks touches at most two chunks a side.
+  {
+    std::map<std::pair<int, int>, std::vector<size_t>> head_cells;
+    for (size_t i = 0; i < population; ++i)
+      if (mc::world::mob_is_wither(g_mobs[i]) && g_mobs[i].is_alive() && !g_mobs[i].removed)
+        head_cells[mob_chunk(g_mobs[i])].push_back(i);
+    if (!head_cells.empty()) {
+      std::map<std::pair<int, int>, std::vector<size_t>> all_cells;
+      for (size_t i = 0; i < population; ++i)
+        all_cells[mob_chunk(g_mobs[i])].push_back(i);
+      constexpr double kSideHeadReach = mc::world::kWitherSideHeadRange + 1.0;
+      for (const auto& cell : head_cells) {
+        for (const size_t i : cell.second) {
+          const mc::world::Mob& wither = g_mobs[i];
+          for (int dx = -2; dx <= 2; ++dx) {
+            for (int dz = -2; dz <= 2; ++dz) {
+              const auto found = all_cells.find({cell.first.first + dx, cell.first.second + dz});
+              if (found == all_cells.end())
+                continue;
+              for (const size_t j : found->second) {
+                if (j == i)
+                  continue;
+                const mc::world::Mob& other = g_mobs[j];
+                if (other.removed || !other.is_alive() || other.type == nullptr)
+                  continue;
+                if (std::abs(other.x - wither.x) > kSideHeadReach ||
+                    std::abs(other.y - wither.y) > kSideHeadReach ||
+                    std::abs(other.z - wither.z) > kSideHeadReach)
+                  continue;
+                join(i, j);
+              }
             }
           }
         }
