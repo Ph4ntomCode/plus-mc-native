@@ -11,16 +11,20 @@ region edge is invisible to the heads.
 
 This test pins that union on the wire: one chunk per tick region
 (`PLUSMC_TICK_REGIONS=1`), a wither at its spawn, and a sheep put two blocks
-across the nearest region edge (an x edge, or the -z edge the wither does not
-walk across). The player is creative and 31 blocks out, so it is never a target
-and the sheep is the only candidate. The skull that kills the sheep must leave
-from a side head's 1.3-block muzzle and point at the sheep's synced mid-eye
-(cos > 0.99), and the wither's position at the launch — taken from the skull's
-own 1.3-block muzzle and the synced body yaw, not a position that can be three
-ticks stale — must be in a different tick chunk from the sheep's position at
-that launch (its last sync, or its Add Entity when it never moved). The 0.99
-aim threshold leaves room for a sheep that walked after its last sync; the
-1.3-block muzzle and the chunk comparison do not.
+across a region edge at least four blocks away (an x edge, or the -z edge the
+wither does not walk across). The margin stops the launch chunk from flipping
+into the sheep's chunk when the wither stands on another edge. The player is
+creative and 31 blocks out, so it is never a target and the sheep is the only
+candidate. The skull that kills the sheep must leave from a side head's
+1.3-block muzzle and point at the sheep's synced mid-eye (cos > 0.99). Its
+launch position — taken from the skull's own 1.3-block muzzle and the synced
+body yaw, not a position that can be three ticks stale — must be in a
+different tick chunk from the sheep's position at that launch (its last sync,
+or its Add Entity when it never moved), and the last body sync before the
+launch must still be at least four blocks from the chosen edge. The 0.99 aim
+threshold leaves room for a sheep that walked after its last sync; the
+1.3-block muzzle and the four-block edge margin leave no room for the launch
+to fall in the sheep's chunk.
 
 Run: wither_region_test.py /path/to/plusmc
 """
@@ -41,6 +45,12 @@ from wither_fight_test import (  # noqa: E402
     read_remove_entities, spawn_of, spawn_rotations, spawns_of)
 
 HOST = "127.0.0.1"
+
+# The smallest distance the sheep's edge may be from the wither. The launch
+# point is the skull's muzzle walked back to the body (good to about a block),
+# or a position sync that can be a few ticks old. A closer edge would let
+# either error put the launch in the sheep's chunk.
+EDGE_MARGIN = 4.0
 
 
 def step(msg):
@@ -109,22 +119,34 @@ def main():
         at = last_position(packets, wither_eid)
         wx, wy, wz = ((at["x"], at["y"], at["z"]) if at is not None else spawned[1:])
 
-        # Two blocks into the next region. The x edges and the -z edge are the
-        # ones the wither does not walk across: its only target would be the
-        # player, which is creative and so not targetable, and the +z line is
-        # where it would walk if it ever had one.
+        # Two blocks into the next region, across an edge the launch cannot be
+        # confused about. The x edges and the -z edge are the ones the wither
+        # does not walk across: its only target would be the player, which is
+        # creative and so not targetable, and the +z line is where it would walk
+        # if it ever had one. A wither that sits on an edge uses another safe
+        # edge of its chunk instead, so the four-block margin always holds.
         chunk_x = math.floor(wx / 16.0) * 16.0
         chunk_z = math.floor(wz / 16.0) * 16.0
-        _edge_distance, axis, sign = min((wx - chunk_x, "x", -1.0),
-                                         (chunk_x + 16.0 - wx, "x", 1.0),
-                                         (wz - chunk_z, "z", -1.0))
+        edges = [(wx - chunk_x, "x", -1.0),
+                 (chunk_x + 16.0 - wx, "x", 1.0),
+                 (wz - chunk_z, "z", -1.0)]
+        safe = [edge for edge in edges if edge[0] >= EDGE_MARGIN]
+        assert safe, (f"the wither at {wx:.1f},{wz:.1f} must stand at least "
+                      f"{EDGE_MARGIN:.0f} blocks from an edge it does not walk across")
+        edge_distance, axis, sign = min(safe)
+        step(f"edge: {axis}{'+' if sign > 0 else '-'} is {edge_distance:.1f} blocks "
+             "from the wither, the nearest safe edge")
         if axis == "x":
-            sheep_x = chunk_x + (16.0 if sign > 0 else 0.0) + sign * 2.0
-            player_x, player_z = sheep_x - 2.0, wz
+            edge_coord = chunk_x + (16.0 if sign > 0 else 0.0)
+            sheep_x = edge_coord + sign * 2.0
+            sheep_z = wz
         else:
+            edge_coord = chunk_z  # the -z edge is the only z candidate
             sheep_x = wx
-            player_z = chunk_z + sign * 2.0
-            player_x = wx - 2.0
+            sheep_z = edge_coord + sign * 2.0
+        # `/summon` puts the mob two blocks east of the summoner, so the player
+        # stands two blocks west of the sheep's spot.
+        player_x, player_z = sheep_x - 2.0, sheep_z
         # Two above the wither's feet: the ring's spawn cell is then air even
         # when the ground rises, so the sheep is not nudged back over the edge.
         command(bot, f"/tp {bot.name} {player_x:.1f} {wy + 2.0:.1f} {player_z:.1f}")
@@ -208,15 +230,26 @@ def main():
             cos = ((vx * tx + vy * ty + vz * tz) /
                    (math.hypot(vx, vy, vz) * math.hypot(tx, ty, tz)))
             if best is None or cos > best[0]:
-                best = (cos, skull, (launch_x, launch_z), sync)
+                best = (cos, skull, (launch_x, launch_z), sync,
+                        (wither_at["x"], wither_at["z"]))
         assert best is not None, "the sheep must die to a side head's skull"
-        cos, side, launch_at, sheep_at = best
+        cos, side, launch_at, sheep_at, launch_pos = best
         # The muzzle already names the side head; 0.99 leaves room for a sheep
         # that walked between its last sync and the launch.
         assert cos > 0.99, (
             "no side head's skull points at the sheep's synced mid-eye: best cos "
             f"{cos:.4f} at {side[1]:.1f},{side[2]:.1f},{side[3]:.1f}, "
             f"skulls {spawns_of(packets[:killed_at], ET_WITHER_SKULL)}")
+        # The walk back to the body is good to a block; this sync is the body's
+        # own position at the launch. It has to stay on the wither's side of
+        # the edge by the same margin, or a drift would make the chunk
+        # comparison pass for the wrong reason.
+        launch_side = ((launch_pos[0] - edge_coord) if axis == "x"
+                       else (launch_pos[1] - edge_coord)) * sign
+        assert launch_side <= -EDGE_MARGIN, (
+            "the wither drifted toward or across the sheep's edge before the "
+            f"launch: edge {axis} {edge_coord:.1f}, launch "
+            f"{launch_pos[0]:.1f},{launch_pos[1]:.1f}, margin {EDGE_MARGIN:.0f}")
         assert tick_chunk(sheep_at["x"], sheep_at["z"]) != tick_chunk(*launch_at), (
             "the side head must see the sheep across the region edge: wither "
             f"{tick_chunk(*launch_at)} at "
@@ -226,7 +259,8 @@ def main():
         step(f"cross-region: a side head's skull at {side[1]:.1f},{side[2]:.1f},"
              f"{side[3]:.1f} killed sheep {sheep[0]} (cos {cos:.4f}); wither "
              f"region {tick_chunk(*launch_at)}, sheep region "
-             f"{tick_chunk(sheep_at['x'], sheep_at['z'])}")
+             f"{tick_chunk(sheep_at['x'], sheep_at['z'])}; launch "
+             f"{abs(launch_side):.1f} blocks from the {axis} edge")
 
         command(bot, "/mobs kill")
         drain(bot, 0.3)

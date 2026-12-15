@@ -8578,12 +8578,14 @@ the player is left at five so the hit's 8 is the blow that kills).
 
 `ctest -R '^wither-region$'` is the cross-region half on its own: one chunk per
 tick region, a sheep two blocks inside the next region, and the same side
-head's muzzle and mid-eye check. The wither's position at the launch is not the
-last position sync, which can be three ticks stale: it is the skull's own
-1.3-block muzzle walked back along the synced body yaw, so the region check
-names where the wither really was when it fired. That is the union in
-`tick_mobs_regions` (the wither and every living mob its heads can reach);
-without it the heads never see the sheep.
+head's muzzle and mid-eye check. The sheep goes across an edge at least four
+blocks from the wither — a wither on an edge uses another safe edge — so the
+launch estimate cannot fall in the sheep's chunk. The wither's position at the
+launch is the skull's own 1.3-block muzzle walked back along the synced body
+yaw, not the last position sync, which can be three ticks stale; the sync is
+checked separately and must also stay four blocks from that edge. That is the
+union in `tick_mobs_regions` (the wither and every living mob its heads can
+reach); without it the heads never see the sheep.
 
 `ctest -R '^boss-bar$'` keeps
 the HUD standalone.
