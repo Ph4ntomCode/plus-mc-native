@@ -242,24 +242,91 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 # ---------------------------------------------------------------------------
-# +MC JVM bridge (Phase 10, slice 1). The plugin front end: jar discovery, the
-# manifest contract and the dependency-resolved load order the embedded JVM's
-# loader consumes. It reads jars and never links or executes plugin code, so it
-# builds and tests with no JDK, no Java toolchain and no plugin binaries.
+# +MC JVM bridge (Phase 10). Discovery remains available without Java. The
+# optional host dynamically loads an explicitly selected JDK at runtime; it
+# never links libjvm into the server's ordinary startup path.
 #   ./build/plusmc-bridge-plan plan <plugins-dir>
 # ---------------------------------------------------------------------------
+option(PLUSMC_BRIDGE_JVM "Build the optional embedded JVM host when a JDK is available" ON)
+set(PLUSMC_HAS_JVM OFF)
+if(PLUSMC_BRIDGE_JVM)
+  find_package(Java 21 QUIET COMPONENTS Development)
+  find_package(JNI QUIET COMPONENTS JVM)
+  if(Java_FOUND AND JNI_FOUND)
+    set(PLUSMC_HAS_JVM ON)
+  else()
+    message(STATUS "plusmc-bridge: JDK 21+ development tools/JNI not found; discovery only")
+  endif()
+endif()
+
+find_package(Threads REQUIRED)
+add_library(plusmc-jvm-host STATIC src/bridge/jvm_host.cpp)
+target_include_directories(plusmc-jvm-host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(plusmc-jvm-host PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+if(PLUSMC_HAS_JVM)
+  target_compile_definitions(plusmc-jvm-host PRIVATE PLUSMC_HAS_JVM=1)
+  target_include_directories(plusmc-jvm-host PRIVATE ${JNI_INCLUDE_DIRS})
+  set(PLUSMC_BRIDGE_JAR "${CMAKE_CURRENT_BINARY_DIR}/plusmc-bridge.jar")
+  set(PLUSMC_BRIDGE_JAVA_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/java/bridge/src/org/plusmc/bridge/Bootstrap.java"
+    "${CMAKE_CURRENT_SOURCE_DIR}/java/bridge/src/org/plusmc/bridge/BridgeRuntime.java"
+    "${CMAKE_CURRENT_SOURCE_DIR}/java/bridge/src/org/plusmc/bridge/api/PluginEntrypoint.java")
+  add_custom_command(OUTPUT "${PLUSMC_BRIDGE_JAR}"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_CURRENT_BINARY_DIR}/bridge-classes"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/bridge-classes"
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 21 -d "${CMAKE_CURRENT_BINARY_DIR}/bridge-classes"
+            ${PLUSMC_BRIDGE_JAVA_SOURCES}
+    COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${PLUSMC_BRIDGE_JAR}"
+            -C "${CMAKE_CURRENT_BINARY_DIR}/bridge-classes" .
+    DEPENDS ${PLUSMC_BRIDGE_JAVA_SOURCES}
+    VERBATIM)
+  add_custom_target(plusmc-bridge-java ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:plusmc>"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PLUSMC_BRIDGE_JAR}"
+            "$<TARGET_FILE_DIR:plusmc>/plusmc-bridge.jar"
+    DEPENDS "${PLUSMC_BRIDGE_JAR}"
+    VERBATIM)
+  add_dependencies(plusmc plusmc-bridge-java)
+  target_compile_definitions(plusmc PRIVATE PLUSMC_BRIDGE_JAR_PATH="${PLUSMC_BRIDGE_JAR}")
+  message(STATUS "plusmc-bridge: embedded JVM host enabled (Java ${Java_VERSION_STRING})")
+  # Slice 2b: the embedded Paper boot is classfile-version 25, so it lives in
+  # its own small JAR, built only when the configured JDK is 25 or newer.
+  if(Java_VERSION VERSION_GREATER_EQUAL 25)
+    set(PLUSMC_PAPER_BOOT_JAR "${CMAKE_CURRENT_BINARY_DIR}/plusmc-paper-boot.jar")
+    add_custom_command(OUTPUT "${PLUSMC_PAPER_BOOT_JAR}"
+      COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_CURRENT_BINARY_DIR}/paper-boot-classes"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/paper-boot-classes"
+      COMMAND "${Java_JAVAC_EXECUTABLE}" --release 25 -d
+              "${CMAKE_CURRENT_BINARY_DIR}/paper-boot-classes"
+              "${CMAKE_CURRENT_SOURCE_DIR}/java/bridge/src/org/plusmc/bridge/paper/EmbeddedPaper.java"
+      COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${PLUSMC_PAPER_BOOT_JAR}"
+              -C "${CMAKE_CURRENT_BINARY_DIR}/paper-boot-classes" .
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/java/bridge/src/org/plusmc/bridge/paper/EmbeddedPaper.java"
+      VERBATIM)
+    add_custom_target(plusmc-paper-boot-java ALL DEPENDS "${PLUSMC_PAPER_BOOT_JAR}")
+    add_executable(plusmc-paper-host tools/plusmc_paper_host.cpp)
+    target_link_libraries(plusmc-paper-host PRIVATE plusmc-jvm-host plusmc-core)
+    add_dependencies(plusmc-paper-host plusmc-bridge-java plusmc-paper-boot-java)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+      target_compile_options(plusmc-paper-host PRIVATE -Wall -Wextra)
+    endif()
+  endif()
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-jvm-host PRIVATE -Wall -Wextra)
+endif()
+
 add_library(plusmc-bridge STATIC
   src/bridge/plugin_loader.cpp)
 target_include_directories(plusmc-bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(plusmc-bridge PUBLIC plusmc-modapi)
+target_link_libraries(plusmc-bridge PUBLIC plusmc-modapi plusmc-jvm-host)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-bridge PRIVATE -Wall -Wextra)
 endif()
 
 add_executable(plusmc-bridge-plan tools/plusmc_bridge.cpp)
 target_link_libraries(plusmc-bridge-plan PRIVATE plusmc-bridge)
-# The server plans its plugins directory at boot (Phase 10 slice 2); no JVM is
-# started, so this links the loader only.
+# The host is started only when --bridge-jvm is explicitly supplied.
 target_link_libraries(plusmc PRIVATE plusmc-bridge)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-bridge-plan PRIVATE -Wall -Wextra)
@@ -2215,6 +2282,19 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
         set_tests_properties(bridge-startup PROPERTIES LABELS "static")
+      endif()
+      # Status path: the production +MC server boots Paper headless with no
+      # listener and forwards its status MOTD through Paper's server-list ping
+      # event.
+      if(TARGET plusmc-paper-host AND TARGET plusmc)
+        add_test(NAME paper-motd-live
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_motd_live_test.py
+                  --host $<TARGET_FILE:plusmc-paper-host>
+                  --server $<TARGET_FILE:plusmc>
+                  --data ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
+        set_tests_properties(paper-motd-live PROPERTIES
+          LABELS "static" TIMEOUT 600 SKIP_RETURN_CODE 77)
       endif()
       # Phase 8 slice 1: the WASM package gate. Builds real WebAssembly bytes
       # in Python (no toolchain, no checked-in binaries) and pins the hostable

@@ -29057,7 +29057,11 @@ void serve_connection(mc::net::Connection& conn, const SessionSettings& settings
       info.protocol = version->protocol;
       info.version_name.assign(version->name);
     }
-    run_status_exchange(conn, info);
+    // Copy the hook before the exchange. Shutdown clears the settings' hook
+    // after draining sessions, so a lingering status thread must own its copy
+    // rather than read a std::function another thread may be assigning.
+    const StatusMotdProvider motd_provider = settings.status_motd_provider;
+    run_status_exchange(conn, info, motd_provider);
     return;
   }
   case protocol::State::Login: {

@@ -23,6 +23,7 @@
 #include "net/tcp_server.h"
 #include "server/client_config.h"
 #include "server/hosting.h"
+#include "server/status.h"
 #include "world/anvil.h"
 #include "world/chunk_generation.h"
 
@@ -44,6 +45,10 @@ struct SessionSettings {
   std::string version_name;
   int protocol = 777;
   std::string motd;
+  // Optional hook that may replace the advertised MOTD for one status reply,
+  // e.g. Paper's server-list ping event. Empty keeps `motd`. It runs on the
+  // connection thread; see server/status.h.
+  StatusMotdProvider status_motd_provider;
   int max_players = 20;
   int compression_threshold = 256; // -1 disables (vanilla default is 256)
   int view_distance = 8;

@@ -2,8 +2,10 @@
 #include "server/status.h"
 
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cstring>
@@ -32,12 +34,24 @@ constexpr int kStatusPongId = 0x01;
 // char: UTF-8 continuation bytes are negative as plain char and must pass
 // through untouched, never be treated as control characters.
 
-std::string status_json(const StatusInfo& info) {
+std::string status_json(const StatusInfo& info, const StatusMotdProvider& motd_provider) {
+  std::string motd = info.motd;
+  if (motd_provider) {
+    try {
+      std::string provided = motd_provider(info);
+      if (!provided.empty())
+        motd = std::move(provided);
+    } catch (const std::exception& e) {
+      log::warn("status: MOTD provider threw: ", e.what());
+    } catch (...) {
+      log::warn("status: MOTD provider threw an unknown exception");
+    }
+  }
   return "{\"version\":{\"name\":\"" + json_escape(info.version_name) +
          "\",\"protocol\":" + std::to_string(info.protocol) +
          "},\"players\":{\"max\":" + std::to_string(info.max_players) +
          ",\"online\":" + std::to_string(info.online_players) +
-         ",\"sample\":[]},\"description\":{\"text\":\"" + json_escape(info.motd) +
+         ",\"sample\":[]},\"description\":{\"text\":\"" + json_escape(motd) +
          "\"},\"enforcesSecureChat\":false,\"previewsChat\":false}";
 }
 
@@ -72,7 +86,8 @@ bool read_handshake(mc::net::Stream& stream, State* next_state, uint32_t* client
 
 } // namespace
 
-void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info) {
+void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info,
+                         const StatusMotdProvider& motd_provider) {
   while (true) {
     auto frame = mc::protocol::read_frame(stream, /*threshold=*/-1);
     if (!frame)
@@ -87,7 +102,7 @@ void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info) {
       // Status response: [0x00][JSON string].
       mc::net::Writer payload;
       payload.varint(kStatusResponseId);
-      payload.string(status_json(info));
+      payload.string(status_json(info, motd_provider));
       if (!mc::protocol::write_frame(stream, -1, std::move(payload).take()))
         return; // peer gone; don't wait on a dead socket
     } else if (pkt && std::strcmp(pkt->name, "ping") == 0) {
@@ -108,7 +123,8 @@ void run_status_exchange(mc::net::Stream& stream, const StatusInfo& info) {
   }
 }
 
-void run_status_session(mc::net::Stream& stream, const StatusInfo& info) {
+void run_status_session(mc::net::Stream& stream, const StatusInfo& info,
+                        const StatusMotdProvider& motd_provider) {
   State state = State::Handshake;
   uint32_t client_protocol = 0;
   if (!read_handshake(stream, &state, &client_protocol))
@@ -122,7 +138,7 @@ void run_status_session(mc::net::Stream& stream, const StatusInfo& info) {
     negotiated.protocol = version->protocol;
     negotiated.version_name.assign(version->name);
   }
-  run_status_exchange(stream, negotiated);
+  run_status_exchange(stream, negotiated, motd_provider);
 }
 
 } // namespace mc::server

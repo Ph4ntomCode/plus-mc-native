@@ -22,6 +22,10 @@
 #include <tuple>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -46,6 +50,7 @@
 #include "core/metrics.h"
 #include "core/page_alloc.h"
 #include "bridge/plugin_loader.h"
+#include "bridge/jvm_host.h"
 #include "content/content_pack.h"
 #include "core/slab_pool.h"
 #include "modapi/mod_package.h"
@@ -56,6 +61,7 @@
 #include "server/mods_advert.h"
 #include "server/proxy.h"
 #include "server/session.h"
+#include "server/status.h"
 #include "server/wasm_plugins.h"
 #include "world/anvil.h"
 #include "world/directory_lock.h"
@@ -145,10 +151,22 @@ struct Config {
   fs::path wasm_plugins_dir;
   // --bridge-plugins: the directory the JVM bridge reads Paper/Bukkit `.jar`
   // plugins from (docs/PHASE10.md). Empty means the default, the `plugins`
-  // folder beside server.properties — the one Bukkit itself uses. There is no
-  // embedded JVM yet, so boot plans the load order and reports every refusal
-  // instead of enabling anything.
+  // folder beside server.properties — the one Bukkit itself uses. Boot plans
+  // the load order; --bridge-jvm hands it to the host, and --bridge-paper
+  // lets Paper load those plugins.
   fs::path bridge_plugins_dir;
+  // The embedded JVM is opt-in, independent of discovery. Its bridge jar can
+  // be overridden for an installed layout or to diagnose a bootstrap failure.
+  fs::path bridge_java_home;
+  fs::path bridge_classpath;
+  // --bridge-paper: boot the verified Paper server headless inside the bridge
+  // JVM, with no listener of its own. The five --paper-* inputs are required.
+  bool bridge_paper = false;
+  fs::path paper_boot_jar;
+  fs::path paper_server_jar;
+  fs::path paper_libraries;
+  fs::path paper_patch_dir;
+  fs::path paper_data_dir;
   // Phase 12: a verified session content pack, served to clients over the
   // plusmc:content/v1 plugin channel. Empty keeps the channel's kill switch on.
   fs::path content_dir;
@@ -179,6 +197,105 @@ struct Config {
   int backup_interval_s = 0;
   std::string restore_backup;
 };
+
+// Prefer the packaged jar beside this executable, with the build-tree jar as
+// a fallback. Resolve the executable itself so launching through PATH or from
+// another working directory does not change which bridge is loaded.
+fs::path default_bridge_classpath(const char* argv0) {
+  fs::path executable;
+#if defined(_WIN32)
+  std::vector<wchar_t> buffer(1024);
+  for (;;) {
+    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
+                                             static_cast<DWORD>(buffer.size()));
+    if (length == 0)
+      break;
+    if (length < buffer.size()) {
+      executable = std::wstring(buffer.data(), length);
+      break;
+    }
+    if (buffer.size() >= 32768)
+      break;
+    buffer.resize(buffer.size() * 2);
+  }
+#elif defined(__APPLE__)
+  uint32_t size = 1024;
+  std::vector<char> buffer(size);
+  if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+    buffer.resize(size);
+  if (_NSGetExecutablePath(buffer.data(), &size) == 0)
+    executable = buffer.data();
+#elif defined(__linux__)
+  std::error_code read_ec;
+  executable = fs::read_symlink("/proc/self/exe", read_ec);
+#endif
+  std::error_code ec;
+  if (executable.empty())
+    executable = fs::absolute(argv0, ec);
+  const fs::path canonical_executable = fs::canonical(executable, ec);
+  if (!ec)
+    executable = canonical_executable;
+  const fs::path sibling = executable.parent_path() / "plusmc-bridge.jar";
+  if (fs::is_regular_file(sibling, ec))
+    return sibling;
+#ifdef PLUSMC_BRIDGE_JAR_PATH
+  return PLUSMC_BRIDGE_JAR_PATH;
+#else
+  return sibling;
+#endif
+}
+
+// Shared by the dry run and startup; checking paths must never create a JVM.
+std::string bridge_configuration_error(const Config& cfg) {
+  const bool any_paper_input = !cfg.paper_boot_jar.empty() ||
+                               !cfg.paper_server_jar.empty() ||
+                               !cfg.paper_libraries.empty() ||
+                               !cfg.paper_patch_dir.empty() ||
+                               !cfg.paper_data_dir.empty();
+  if (cfg.bridge_java_home.empty()) {
+    if (cfg.bridge_paper)
+      return "--bridge-paper requires --bridge-jvm";
+    if (!cfg.bridge_classpath.empty())
+      return "--bridge-classpath requires --bridge-jvm";
+    if (any_paper_input)
+      return "the --paper-* inputs require --bridge-paper";
+    return {};
+  }
+  if (!mc::bridge::JvmHost::supported())
+    return "--bridge-jvm requires a build with JVM support (configure with a JDK 21 or newer)";
+  std::error_code ec;
+  if (!fs::is_directory(cfg.bridge_java_home, ec))
+    return "--bridge-jvm " + cfg.bridge_java_home.string() + " is not a directory";
+  if (!fs::is_regular_file(cfg.bridge_classpath, ec))
+    return "--bridge-classpath " + cfg.bridge_classpath.string() +
+           " is not a regular file (build or supply plusmc-bridge.jar)";
+  if (cfg.bridge_paper) {
+    const std::pair<const char*, const fs::path*> inputs[] = {
+        {"--paper-boot-jar", &cfg.paper_boot_jar},
+        {"--paper-server-jar", &cfg.paper_server_jar},
+        {"--paper-libraries", &cfg.paper_libraries},
+        {"--paper-patch-dir", &cfg.paper_patch_dir},
+        {"--paper-data-dir", &cfg.paper_data_dir},
+    };
+    for (const auto& [flag, path] : inputs) {
+      if (path->empty())
+        return std::string(flag) + " is required with --bridge-paper";
+    }
+    if (!fs::is_regular_file(cfg.paper_boot_jar, ec))
+      return "--paper-boot-jar " + cfg.paper_boot_jar.string() +
+             " is not a regular file (the bridge boot classes JAR)";
+    if (!fs::is_regular_file(cfg.paper_server_jar, ec))
+      return "--paper-server-jar " + cfg.paper_server_jar.string() +
+             " is not a regular file";
+    if (!fs::is_directory(cfg.paper_libraries, ec))
+      return "--paper-libraries " + cfg.paper_libraries.string() + " is not a directory";
+    if (!fs::is_directory(cfg.paper_patch_dir, ec))
+      return "--paper-patch-dir " + cfg.paper_patch_dir.string() + " is not a directory";
+  } else if (any_paper_input) {
+    return "the --paper-* inputs require --bridge-paper";
+  }
+  return {};
+}
 
 void print_usage() {
   std::printf("+MC server (Phase 1: status/ping slice)\n"
@@ -279,9 +396,28 @@ void print_usage() {
               "  --bridge-plugins <dir>\n"
               "                       Plan the Paper/Bukkit .jar plugins in <dir> (default:\n"
               "                       <config-dir>/plugins). The enable order and every\n"
-              "                       refusal are logged at boot; nothing is loaded or\n"
-              "                       executed until the JVM bridge lands, and a refused\n"
-              "                       plugin does not stop the server; see docs/PHASE10.md\n"
+              "                       refusal are logged at boot; with --bridge-paper\n"
+              "                       Paper loads them. See docs/PHASE10.md\n"
+              "  --bridge-jvm <jdk>  Start the embedded JVM using this JDK 21+ home;\n"
+              "                       verify the bridge bootstrap and stop it on shutdown\n"
+              "  --bridge-classpath <jar>\n"
+              "                       Override plusmc-bridge.jar (requires --bridge-jvm)\n"
+              "  --bridge-paper      Boot Paper headless inside the bridge JVM and\n"
+              "                       route status MOTD through its server-list ping\n"
+              "                       event.\n"
+              "                       Paper owns no listener; the five --paper-*\n"
+              "                       inputs are required\n"
+              "  --paper-boot-jar <jar>\n"
+              "                       The bridge boot classes JAR (compiled for JDK 25)\n"
+              "  --paper-server-jar <jar>\n"
+              "                       The extracted Paper server JAR\n"
+              "  --paper-libraries <dir>\n"
+              "                       Paper's libraries directory\n"
+              "  --paper-patch-dir <dir>\n"
+              "                       Patched classes from PaperClassPatch\n"
+              "  --paper-data-dir <dir>\n"
+              "                       Paper's data directory (world, plugins, logs);\n"
+              "                       never the host's working directory\n"
               "  --mods <dir>        Verify signed .pmcmod packages in <dir>, extract\n"
               "                       them into a cache and load their native plugins\n"
               "  --mod-key <pem>     Trusted Ed25519 public key for --mods (repeatable)\n"
@@ -565,6 +701,22 @@ Config parse_args(int argc, char** argv, Config cfg) {
       cfg.wasm_plugins_dir = next("--wasm-plugins");
     } else if (a == "--bridge-plugins") {
       cfg.bridge_plugins_dir = next("--bridge-plugins");
+    } else if (a == "--bridge-jvm") {
+      cfg.bridge_java_home = next("--bridge-jvm");
+    } else if (a == "--bridge-classpath") {
+      cfg.bridge_classpath = next("--bridge-classpath");
+    } else if (a == "--bridge-paper") {
+      cfg.bridge_paper = true;
+    } else if (a == "--paper-boot-jar") {
+      cfg.paper_boot_jar = next("--paper-boot-jar");
+    } else if (a == "--paper-server-jar") {
+      cfg.paper_server_jar = next("--paper-server-jar");
+    } else if (a == "--paper-libraries") {
+      cfg.paper_libraries = next("--paper-libraries");
+    } else if (a == "--paper-patch-dir") {
+      cfg.paper_patch_dir = next("--paper-patch-dir");
+    } else if (a == "--paper-data-dir") {
+      cfg.paper_data_dir = next("--paper-data-dir");
     } else if (a == "--content") {
       cfg.content_dir = next("--content");
     } else if (a == "--mods") {
@@ -927,6 +1079,9 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
   if (!cfg.wasm_plugins_dir.empty() && !fs::is_directory(cfg.wasm_plugins_dir, ec))
     err("--wasm-plugins " + cfg.wasm_plugins_dir.string() + " is not a directory");
 
+  if (const std::string bridge_error = bridge_configuration_error(cfg); !bridge_error.empty())
+    err(bridge_error);
+
   // --bridge-plugins keeps the same typo rule. The default directory is allowed
   // to be absent (most servers have no JVM plugins); an explicit one is not.
   if (!cfg.bridge_plugins_dir.empty() && !fs::is_directory(cfg.bridge_plugins_dir, ec))
@@ -1207,6 +1362,8 @@ int main(int argc, char** argv) {
   bool properties_present = false;
   Config cfg = load_config_defaults(config_dir, &properties_present);
   cfg = parse_args(argc, argv, cfg);
+  if (!cfg.bridge_java_home.empty() && cfg.bridge_classpath.empty())
+    cfg.bridge_classpath = default_bridge_classpath(argv[0]);
 
   // `--validate-config` is a dry run: it reports and exits *here*, above the
   // EULA gate (which bootstraps an eula.txt) and above everything that opens
@@ -1214,6 +1371,10 @@ int main(int argc, char** argv) {
   // are exit 0, so a CI gate can require the strong form.
   if (cfg.validate_config_only)
     return run_validate_config(cfg, properties_present);
+  if (const std::string bridge_error = bridge_configuration_error(cfg); !bridge_error.empty()) {
+    logging::error("bridge: ", bridge_error);
+    return 1;
+  }
 
   install_signal_handlers();
 
@@ -2064,12 +2225,33 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  // Phase 10 slice 2 — the JVM bridge's plugin plan, on the server's own
-  // startup path. There is still no embedded JVM, so this loads and executes
-  // nothing: the loader reads each jar's manifest, resolves the enable order
-  // and reports every refusal, so a broken plugin set is visible in the
-  // server's log instead of only through `plusmc-bridge-plan`. When the JVM
-  // host lands, this plan is what it enables, in this order.
+  // Phase 10: host the Java bridge before opening the listener. With
+  // --bridge-paper, Paper loads the planned plugins; otherwise only
+  // bridge-only PluginEntrypoint lifecycle callbacks are available. RAII
+  // joins the JVM worker on every startup failure after this point.
+  mc::bridge::JvmHost bridge_jvm;
+  if (!cfg.bridge_java_home.empty()) {
+    std::string bridge_error;
+    mc::bridge::JvmOptions jvm_options;
+    jvm_options.java_home = cfg.bridge_java_home;
+    jvm_options.classpath = cfg.bridge_classpath;
+    if (cfg.bridge_paper) {
+      jvm_options.paper_boot_jar = cfg.paper_boot_jar;
+      jvm_options.paper_data_dir = cfg.paper_data_dir;
+    }
+    if (!bridge_jvm.start(jvm_options, &bridge_error)) {
+      logging::error("bridge: JVM startup failed: ", bridge_error);
+      return 1;
+    }
+    std::string reply;
+    if (!bridge_jvm.ping("server-start", &reply, &bridge_error)) {
+      logging::error("bridge: JVM ping failed: ", bridge_error);
+      return 1;
+    }
+    logging::info("bridge: JVM ready (", reply, "); bridge-only PluginEntrypoint lifecycle available");
+  }
+  // The loader reads each jar's manifest, resolves the enable order and reports
+  // every refusal on the server's own startup path.
   {
     std::error_code bridge_ec;
     const fs::path bridge_dir =
@@ -2112,16 +2294,102 @@ int main(int argc, char** argv) {
         logging::warn("bridge: ", warning);
       if (!bridge_plan.libraries.empty())
         logging::info("bridge: ", bridge_plan.libraries.size(),
-                      " Maven librar(y/ies) declared; resolving them needs a repository and the "
-                      "JVM host, which is not built yet");
+                      " Maven librar(y/ies) declared; runtime library resolution is not implemented");
+      std::vector<mc::bridge::PluginDescriptor> java_plugins;
+      java_plugins.reserve(bridge_plan.order.size());
+      for (const std::string& name : bridge_plan.order) {
+        const auto plugin = std::find_if(plugins.begin(), plugins.end(),
+                                         [&name](const mc::bridge::PluginManifest& entry) {
+                                           return entry.name == name;
+                                         });
+        if (plugin == plugins.end()) {
+          logging::error("bridge: internal load plan references missing plugin ", name);
+          return 1;
+        }
+        java_plugins.push_back({plugin->name, plugin->version, plugin->main,
+                                plugin->jar, plugin->paper});
+      }
+      if (bridge_jvm.running()) {
+        std::vector<mc::bridge::PluginStatus> statuses;
+        std::string plan_error;
+        if (!bridge_jvm.plan_plugins(java_plugins, &statuses, &plan_error)) {
+          logging::error("bridge: could not hand plugin plan to Java: ", plan_error);
+          return 1;
+        }
+        for (const mc::bridge::PluginStatus& status : statuses)
+          logging::info("bridge: ", status.name, " ", status.state, ": ", status.reason);
+        if (!java_plugins.empty()) {
+          if (cfg.bridge_paper) {
+            logging::info("bridge: ", java_plugins.size(),
+                          " plugin(s) received by the JVM; Paper will load them at boot");
+          } else {
+            logging::warn("bridge: ", java_plugins.size(),
+                          " plugin(s) received by the JVM; bridge-only lifecycle "
+                          "may run for PluginEntrypoint classes, but Bukkit/Paper "
+                          "API and ordinary Paper plugin compatibility are not implemented");
+          }
+        }
+      } else if (!java_plugins.empty()) {
+        logging::warn("bridge: ", java_plugins.size(),
+                      " plugin(s) planned; Java plugin loading is disabled because "
+                      "--bridge-jvm was not supplied");
+      }
       // A refused plugin is the plugin's problem, not the server's: the
       // remaining plan is still what a host would enable, so boot continues.
       // Bukkit's own loader behave the same way.
-      if (!bridge_plan.refused.empty() || !unreadable.empty())
-        logging::warn("bridge: ", bridge_plan.order.size(),
-                      " plugin(s) will be enabled when the JVM host lands; ",
+      if (!bridge_plan.refused.empty() || !unreadable.empty()) {
+        logging::warn("bridge: ", bridge_plan.order.size(), " plugin(s) planned; ",
+                      cfg.bridge_paper ? "Paper loads them at boot; "
+                                       : "Java plugin enabling is not implemented; ",
                       bridge_plan.refused.size() + unreadable.size(), " refused");
+      }
     }
+  }
+  // --bridge-paper: boot the verified Paper classes headless. The plugin plan
+  // above is the input list; EmbeddedPaper copies those JARs into Paper's own
+  // data directory and Paper runs them on its server thread. Paper keeps no
+  // listener, so +MC still owns every TCP port.
+  if (cfg.bridge_paper) {
+    if (!bridge_jvm.running()) {
+      logging::error("bridge: --bridge-paper requires a running bridge JVM");
+      return 1;
+    }
+    const fs::path bridge_plugins = cfg.bridge_plugins_dir.empty()
+                                        ? cfg.config_dir / "plugins"
+                                        : cfg.bridge_plugins_dir;
+    mc::bridge::PaperBootOptions paper;
+    paper.server_jar = fs::absolute(cfg.paper_server_jar);
+    paper.libraries = fs::absolute(cfg.paper_libraries);
+    paper.patch_dir = fs::absolute(cfg.paper_patch_dir);
+    paper.plugins_dir = fs::absolute(bridge_plugins);
+    paper.data_dir = fs::absolute(cfg.paper_data_dir);
+    logging::info("bridge: booting Paper headless from ", paper.server_jar.string(),
+                  " (data ", paper.data_dir.string(), ")");
+    std::string paper_status;
+    std::string paper_error;
+    if (!bridge_jvm.boot_paper(paper, &paper_status, &paper_error)) {
+      logging::error("bridge: Paper boot failed: ", paper_error);
+      return 1;
+    }
+    logging::info("bridge: Paper ready (", paper_status, ")");
+    // +MC's own status listener asks Paper to fire its real server-list ping
+    // event for each status response, so an unchanged MOTD plugin changes what
+    // a client sees on the production server. `paper_ping` bounds the wait and
+    // caps outstanding pings; a timeout or full queue keeps the base MOTD.
+    constexpr auto kPaperPingTimeout = std::chrono::milliseconds(2000);
+    constexpr std::size_t kPaperPingQueueCap = mc::bridge::kMaxOutstandingPaperPings;
+    settings.status_motd_provider =
+        [&bridge_jvm, kPaperPingTimeout](const mc::server::StatusInfo& info) {
+          std::string motd;
+          std::string ping_error;
+          if (!bridge_jvm.paper_ping(info.motd, info.online_players, info.max_players,
+                                     info.protocol, info.version_name, kPaperPingTimeout,
+                                     kPaperPingQueueCap, &motd, &ping_error)) {
+            logging::warn("bridge: Paper status ping failed: ", ping_error);
+            return info.motd;
+          }
+          return motd;
+        };
   }
   if (!server.start(std::move(opts)))
     return 1;
@@ -2556,6 +2824,24 @@ int main(int argc, char** argv) {
       logging::warn("shutdown: scoreboard save failed");
   }
   server.shutdown();
+  settings.status_motd_provider = nullptr;
+  bool bridge_shutdown_ok = true;
+  if (bridge_jvm.running()) {
+    if (cfg.bridge_paper) {
+      std::string paper_stop;
+      std::string paper_stop_error;
+      if (bridge_jvm.stop_paper(&paper_stop, &paper_stop_error))
+        logging::info("bridge: Paper stopped (", paper_stop, ")");
+      else
+        logging::warn("bridge: Paper stop failed: ", paper_stop_error);
+    }
+    std::string bridge_error;
+    bridge_shutdown_ok = bridge_jvm.stop(&bridge_error);
+    if (bridge_shutdown_ok)
+      logging::info("bridge: JVM stopped");
+    else
+      logging::error("bridge: JVM shutdown failed: ", bridge_error);
+  }
   logging::info("bye");
-  return 0;
+  return bridge_shutdown_ok ? 0 : 1;
 }
