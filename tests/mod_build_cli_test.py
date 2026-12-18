@@ -18,9 +18,21 @@ import tempfile
 from pathlib import Path
 
 
+def _text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value or ""
+
+
 def run(arguments, expect=None, timeout=300):
-    proc = subprocess.run([str(argument) for argument in arguments],
-                          capture_output=True, text=True, timeout=timeout)
+    try:
+        proc = subprocess.run([str(argument) for argument in arguments],
+                              capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise AssertionError(
+            f"command timed out after {timeout}s: {error.cmd}\n"
+            f"stdout:\n{_text(error.stdout)[-3000:]}\n"
+            f"stderr:\n{_text(error.stderr)[-3000:]}") from error
     if expect is not None and proc.returncode != expect:
         raise AssertionError(
             f"command exited {proc.returncode}, expected {expect}: {proc.args}\n"

@@ -293,10 +293,36 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
   result->started = true;
   std::string output;
   char buffer[4096];
-  DWORD read = 0;
-  while (ReadFile(read_handle, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
-    if (output.size() + read <= kMaxCommandOutput)
-      output.append(buffer, read);
+  // Do not block on pipe EOF: a grandchild can inherit the write handle and
+  // outlive the command (for example a persistent linker helper). Pump the
+  // available bytes while the child runs, then stop once the child exits.
+  auto drain_available = [&]() {
+    bool read_any = false;
+    for (;;) {
+      DWORD available = 0;
+      if (!PeekNamedPipe(read_handle, nullptr, 0, nullptr, &available, nullptr) || available == 0)
+        return read_any;
+      const DWORD request = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer)));
+      DWORD read = 0;
+      if (!ReadFile(read_handle, buffer, request, &read, nullptr) || read == 0)
+        return read_any;
+      if (output.size() < kMaxCommandOutput) {
+        const std::size_t room = kMaxCommandOutput - output.size();
+        output.append(buffer, std::min<std::size_t>(read, room));
+      }
+      read_any = true;
+    }
+  };
+  for (;;) {
+    if (drain_available())
+      continue;
+    const DWORD wait = WaitForSingleObject(process.hProcess, 20);
+    if (wait == WAIT_OBJECT_0) {
+      drain_available();
+      break;
+    }
+    if (wait == WAIT_FAILED)
+      break;
   }
   CloseHandle(read_handle);
   WaitForSingleObject(process.hProcess, INFINITE);
