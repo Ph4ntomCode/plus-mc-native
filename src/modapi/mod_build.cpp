@@ -1401,6 +1401,10 @@ bool build_cpp_target(BuildContext& context, const TargetInfo& target, const fs:
                      {"-DCMAKE_SYSTEM_NAME=" + system_name,
                       "-DCMAKE_SYSTEM_PROCESSOR=" + processor,
                       "-DCMAKE_CXX_COMPILER=" + context.zig, "-DCMAKE_CXX_COMPILER_ARG1=c++"});
+    // Zig's `-bundle` handling expects an `_main` entry. Use the dynamic
+    // library form for macOS modules, as the native bundle is not loadable.
+    if (target.os == "macos")
+      configure.push_back("-DCMAKE_MODULE_LINKER_FLAGS=-dynamiclib");
   }
   configure.push_back("-DCMAKE_CXX_FLAGS=" + cxx_flags);
   ProcessResult process;
