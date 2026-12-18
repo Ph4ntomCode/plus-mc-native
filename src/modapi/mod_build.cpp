@@ -196,28 +196,28 @@ std::string narrow(const std::wstring& text) {
 
 std::wstring quote_windows(const std::wstring& argument) {
   if (argument.empty())
-    return L\"\\\"\\\"\";
-  if (argument.find_first_of(L" \\t\\n\\v\\\"") == std::wstring::npos)
+    return L"\"\"";
+  if (argument.find_first_of(L" \t\n\v\"") == std::wstring::npos)
     return argument;
   std::wstring out = L"\"";
   std::size_t backslashes = 0;
   for (const wchar_t c : argument) {
-    if (c == L'\\\\') {
+    if (c == L'\\') {
       ++backslashes;
-    } else if (c == L'\"') {
-      out.append(backslashes * 2 + 1, L'\\\\');
-      out.push_back(L'\"');
+    } else if (c == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out.push_back(L'"');
       backslashes = 0;
     } else {
       if (backslashes)
-        out.append(backslashes, L'\\\\');
+        out.append(backslashes, L'\\');
       backslashes = 0;
       out.push_back(c);
     }
   }
   if (backslashes)
-    out.append(backslashes * 2, L'\\\\');
-  out.push_back(L'\"');
+    out.append(backslashes * 2, L'\\');
+  out.push_back(L'"');
   return out;
 }
 
