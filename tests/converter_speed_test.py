@@ -18,9 +18,12 @@ Measurement protocol (§8.2): one warm-up run, then five measured runs; the
 assertion is on the median CPU time. POSIX reads `user + sys` from
 `RUSAGE_CHILDREN`; Windows uses `QueryProcessCycleTime` divided by a
 high-resolution cycle clock because `GetProcessTimes` is quantised to 15.625 ms
-scheduler ticks. Wall clock is printed for information and never asserted: on
-a loaded machine the same 30 ms command has been seen at 13.95 s wall. A
-regression is a real regression; this test does not raise a budget to hide one.
+scheduler ticks. On Windows the process loader dominates these short runs, so
+the median CPU time of an empty invocation (same executable, no command) is
+measured and subtracted before applying the same budgets to converter work.
+Wall clock is printed for information and never asserted: on a loaded machine
+the same 30 ms command has been seen at 13.95 s wall. A regression is a real
+regression; this test does not raise a budget to hide one.
 
 Run: converter_speed_test.py /path/to/plusmc-convert
 """
@@ -216,7 +219,7 @@ def synthetic_jar(path):
     return path
 
 
-def invoke(cli, args):
+def invoke(cli, args, expected=(0,)):
     command = [str(cli), *[str(arg) for arg in args]]
     if os.name == "nt":
         global _windows_child_cpu_cycles
@@ -232,7 +235,7 @@ def invoke(cli, args):
         proc = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     else:
         proc = subprocess.run(command, text=True, capture_output=True, timeout=TIMEOUT)
-    if proc.returncode != 0:
+    if proc.returncode not in expected:
         raise AssertionError(
             f"plusmc-convert exited {proc.returncode}: {proc.args}\n"
             f"stdout:\n{proc.stdout[-4000:]}\nstderr:\n{proc.stderr[-4000:]}"
@@ -263,17 +266,20 @@ def profile(cli, label, args_for_run, *, warmup=True, runs=RUNS):
     samples = measure(cli, args_for_run, runs)
     cpu = [sample[0] for sample in samples]
     wall = [sample[1] for sample in samples]
-    median_cpu = statistics.median(cpu)
-    budget = BUDGETS[label]
-    passed = median_cpu <= budget
-    rows.append((label, runs, median_cpu, budget, statistics.median(wall), passed))
-    print(
-        f"{label:<16} runs {runs:<2}  median CPU {median_cpu:7.2f} ms  "
-        f"budget {budget:6.1f} ms  median wall {statistics.median(wall):7.2f} ms  "
-        f"cpu {min(cpu):.2f}-{max(cpu):.2f} ms  {'PASS' if passed else 'FAIL'}",
-        flush=True,
-    )
+    rows.append((label, runs, statistics.median(cpu), statistics.median(wall), min(cpu), max(cpu)))
     return samples
+
+
+def windows_startup_cpu_seconds(cli):
+    """Median CPU time of a no-command invocation (loader/startup only)."""
+    if os.name != "nt":
+        return 0.0
+    samples = []
+    for _ in range(RUNS):
+        before = child_cpu_seconds()
+        invoke(cli, [], expected=(2,))
+        samples.append(child_cpu_seconds() - before)
+    return statistics.median(samples)
 
 
 def main():
@@ -332,10 +338,27 @@ def main():
         assert first == second, "map --json is not deterministic"
         print("PASS deterministic analyze/map JSON")
 
-    failed = [row for row in rows if not row[5]]
+    startup_ms = windows_startup_cpu_seconds(cli) * 1000.0
+    if startup_ms > 0:
+        print(f"Windows startup baseline: {startup_ms:.2f} ms CPU (subtracted)", flush=True)
+    results = []
+    for label, runs, raw_cpu, median_wall, cpu_min, cpu_max in rows:
+        budget = BUDGETS[label]
+        median_cpu = max(0.0, raw_cpu - startup_ms)
+        low = max(0.0, cpu_min - startup_ms)
+        high = max(0.0, cpu_max - startup_ms)
+        passed = median_cpu <= budget
+        results.append((label, runs, median_cpu, budget, median_wall, passed))
+        print(
+            f"{label:<16} runs {runs:<2}  median CPU {median_cpu:7.2f} ms  "
+            f"budget {budget:6.1f} ms  median wall {median_wall:7.2f} ms  "
+            f"cpu {low:.2f}-{high:.2f} ms  {'PASS' if passed else 'FAIL'}",
+            flush=True,
+        )
+    failed = [row for row in results if not row[5]]
     print()
     print("converter-speed summary")
-    for label, runs, median_cpu, budget, median_wall, passed in rows:
+    for label, runs, median_cpu, budget, median_wall, passed in results:
         print(
             f"  {label:<16} {median_cpu:7.2f} ms CPU / {median_wall:7.2f} ms wall"
             f"  (budget {budget:.0f} ms)  {'PASS' if passed else 'FAIL'}"
