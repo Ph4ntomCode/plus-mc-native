@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <sstream>
 
 #include "core/log.h"
+#include "json.hpp"
 
 namespace mc::server {
 
@@ -279,6 +281,126 @@ std::vector<PlayerListEntry> load_player_list(const fs::path& path) {
   if (text.empty())
     return {};
   return parse_player_list(text);
+}
+
+bool load_plugin_permission_overrides(const fs::path& path,
+                                      PluginPermissionOverrides* out,
+                                      std::string* error) {
+  if (out == nullptr || error == nullptr)
+    return false;
+  error->clear();
+  std::error_code ec;
+  const bool exists = fs::exists(path, ec);
+  if (ec) {
+    *error = "cannot inspect " + path.string() + ": " + ec.message();
+    return false;
+  }
+  if (!exists) {
+    out->clear();
+    return true;
+  }
+  constexpr std::uintmax_t kMaxBytes = 1024 * 1024;
+  const std::uintmax_t size = fs::file_size(path, ec);
+  if (ec || size > kMaxBytes) {
+    *error = ec ? "cannot read " + path.string() + ": " + ec.message()
+                : path.string() + " exceeds the 1 MiB limit";
+    return false;
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    *error = "cannot open " + path.string();
+    return false;
+  }
+  std::string text(kMaxBytes + 1, '\0');
+  input.read(text.data(), static_cast<std::streamsize>(text.size()));
+  text.resize(static_cast<std::size_t>(input.gcount()));
+  if (input.bad()) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  if (text.size() > kMaxBytes) {
+    *error = path.string() + " exceeds the 1 MiB limit";
+    return false;
+  }
+
+  PluginPermissionOverrides parsed;
+  try {
+    const pj::J root = pj::J::parse(text);
+    if (!root.is_object() || root.object_items().size() != 1) {
+      *error = "top level must contain only a 'players' object";
+      return false;
+    }
+    const pj::J* players = root.find("players");
+    if (players == nullptr || !players->is_object()) {
+      *error = "'players' must be an object";
+      return false;
+    }
+    if (players->object_items().size() > 4096) {
+      *error = "more than 4096 player entries";
+      return false;
+    }
+    std::size_t permission_count = 0;
+    for (const auto& [name, nodes] : players->object_items()) {
+      bool uuid_key = name.size() == 36;
+      for (std::size_t i = 0; uuid_key && i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (i == 8 || i == 13 || i == 18 || i == 23)
+          uuid_key = c == '-';
+        else
+          uuid_key = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                     (c >= 'A' && c <= 'F');
+      }
+      const bool name_key = !name.empty() && name.size() <= 16 &&
+          std::all_of(name.begin(), name.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '_';
+          });
+      if (!uuid_key && !name_key) {
+        *error = "invalid player name '" + name + "'";
+        return false;
+      }
+      if (!nodes.is_object()) {
+        *error = "permissions for '" + name + "' must be an object";
+        return false;
+      }
+      const std::string normalized_name = lower(name);
+      auto [player, inserted] = parsed.emplace(normalized_name,
+                                                std::map<std::string, int>{});
+      if (!inserted) {
+        *error = "duplicate player name ignoring case: '" + name + "'";
+        return false;
+      }
+      for (const auto& [node, value] : nodes.object_items()) {
+        if (node.empty() || node.size() > 128 ||
+            !std::all_of(node.begin(), node.end(), [](unsigned char c) {
+              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                     c == '.' || c == '_' || c == '-';
+            })) {
+          *error = "invalid permission node '" + node + "'";
+          return false;
+        }
+        if (!value.is_string() ||
+            (value.as_string() != "allow" && value.as_string() != "deny")) {
+          *error = "permission '" + node + "' for '" + name +
+                   "' must be 'allow' or 'deny'";
+          return false;
+        }
+        if (++permission_count > 65536) {
+          *error = "more than 65536 permission overrides";
+          return false;
+        }
+        if (!player->second.emplace(node, value.as_string() == "allow" ? 1 : 0).second) {
+          *error = "duplicate permission node '" + node + "' for '" + name + "'";
+          return false;
+        }
+      }
+    }
+  } catch (const std::exception& e) {
+    *error = "invalid JSON in " + path.string() + ": " + e.what();
+    return false;
+  }
+  *out = std::move(parsed);
+  return true;
 }
 
 bool list_contains_name(const std::vector<PlayerListEntry>& list, const std::string& name) {

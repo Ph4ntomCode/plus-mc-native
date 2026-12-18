@@ -75,8 +75,7 @@ def main() -> int:
         assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
         prepared = json.loads(made.stdout)
         assert prepared["ok"] is True, prepared
-        shutil.rmtree(install)
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+        installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
         log: list[str] = []
@@ -96,7 +95,7 @@ def main() -> int:
             started = time.time()
             made = run_client(client, ["--world-container", str(image), "--host", HOST,
                                        "--port", str(port), "--cache", str(cache),
-                                       "--json"], gone)
+                                       "--json"], installed_env)
             elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             report = json.loads(made.stdout)
@@ -108,7 +107,7 @@ def main() -> int:
             started = time.time()
             made = run_client(client, ["--world-furnace", str(furnace_image), "--host", HOST,
                                        "--port", str(port), "--cache", str(cache),
-                                       "--json"], gone)
+                                       "--json"], installed_env)
             furnace_elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             furnace = json.loads(made.stdout)
@@ -119,7 +118,7 @@ def main() -> int:
             started = time.time()
             made = run_client(client, ["--world-drag", str(drag_image), "--host", HOST,
                                        "--port", str(port), "--cache", str(cache),
-                                       "--json"], gone)
+                                       "--json"], installed_env)
             drag_elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             drag = json.loads(made.stdout)

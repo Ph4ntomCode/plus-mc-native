@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <unordered_set>
 
@@ -113,7 +112,16 @@ bool ZipArchive::open(const std::filesystem::path& path, std::string* error) {
     return false;
   }
   in.seekg(0, std::ios::beg);
-  data_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  // Read only the bounded length inspected above. Reading to EOF would let
+  // a concurrently growing file bypass the allocation limit. A size change
+  // during the snapshot is refused instead of accepting a partial archive.
+  data_.resize(static_cast<std::size_t>(length));
+  in.read(reinterpret_cast<char*>(data_.data()), static_cast<std::streamsize>(length));
+  if (!in || in.peek() != std::char_traits<char>::eof() || in.bad()) {
+    fail(error, "archive changed or could not be read completely");
+    data_.clear();
+    return false;
+  }
   if (data_.size() < 22) {
     fail(error, "archive is too short");
     return false;

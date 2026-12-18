@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Generates src/world/block_tags.h from the vanilla 26.2 block tag data pack
-# (`data/vanilla/26.2/data/minecraft/tags/block/*.json`): the name lists of the
+# (`data/minecraft/tags/block/*.json`): the name lists of the
 # tags the block-tick loop asks about.
 #
 # A tag is a list of block names and of *other tags* (`"#minecraft:logs_that_burn"`),
@@ -24,8 +24,9 @@ import os
 import re
 import sys
 
+from installed_pack import installed_pack
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TAG_DIR = os.path.join(ROOT, "data", "vanilla", "26.2", "data", "minecraft", "tags", "block")
 STATE_TABLE = os.path.join(ROOT, "src", "world", "block_states.h")
 OUT = os.path.join(ROOT, "src", "world", "block_tag_table.h")
 
@@ -71,23 +72,18 @@ TAGS = [
 ]
 
 
-def read_json(path):
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def resolve_tag(name, cache, stack):
+def resolve_tag(directory, name, cache, stack):
     """The flattened block names of `minecraft:<name>`, tags expanded."""
     if name in cache:
         return cache[name]
     if name in stack:
         print("TAG CYCLE: %s" % " -> ".join(stack + [name]), file=sys.stderr)
         sys.exit(1)
-    path = os.path.join(TAG_DIR, name + ".json")
-    if not os.path.exists(path):
+    path = directory / (name + ".json")
+    if not path.is_file():
         print("MISSING TAG FILE: %s" % path, file=sys.stderr)
         sys.exit(1)
-    values = read_json(path).get("values", [])
+    values = json.loads(path.read_text()).get("values", [])
     stack.append(name)
     out = set()
     for value in values:
@@ -96,7 +92,7 @@ def resolve_tag(name, cache, stack):
             # wraps a plain name or a tag reference.
             value = value.get("id", "")
         if value.startswith("#"):
-            out |= resolve_tag(value[1:].split(":")[-1], cache, stack)
+            out |= resolve_tag(directory, value[1:].split(":")[-1], cache, stack)
         else:
             out.add(value if ":" in value else "minecraft:" + value)
     stack.pop()
@@ -105,10 +101,11 @@ def resolve_tag(name, cache, stack):
 
 
 def main():
+    directory = installed_pack() / "tags/block"
     cache = {}
     per_block = {}  # name -> bitmask
     for bit, (tag, constant, _) in enumerate(TAGS):
-        names = resolve_tag(tag, cache, [])
+        names = resolve_tag(directory, tag, cache, [])
         if not names:
             print("EMPTY TAG: %s" % tag, file=sys.stderr)
             sys.exit(1)

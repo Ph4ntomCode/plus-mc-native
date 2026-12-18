@@ -48,13 +48,15 @@ items, which `resolve_mob_drops` picks one of. A pool with more than four
 candidates is an error rather than a silent truncation.
 
 Usage:
-    gen_mob_loot.py LOOT_DIR OUT_HEADER MOB [MOB ...]
+    gen_mob_loot.py OUT_HEADER [MOB ...]
 """
 
 import json
 import pathlib
 import re
 import sys
+
+from installed_pack import installed_pack
 
 # The mob list comes from src/world/mob_table.h (the generated table's rows), so
 # a type the engine can spawn is a type its loot is generated for — the two
@@ -257,9 +259,9 @@ def pools_of(table, tables, killed_by_player, path=""):
 
 
 def main():
-    loot_dir = pathlib.Path(sys.argv[1])
-    out_path = pathlib.Path(sys.argv[2])
-    mobs = sys.argv[3:] or mobs_from_header(MOB_HEADER)
+    loot_dir = installed_pack() / "loot_table"
+    out_path = pathlib.Path(sys.argv[1])
+    mobs = sys.argv[2:] or mobs_from_header(MOB_HEADER)
 
     tables = {}
     ents = loot_dir / "entities"
@@ -288,7 +290,7 @@ def main():
     lines.append("//")
     lines.append("// 26.2 entity drops, flattened from the vanilla entity loot tables")
     lines.append("// (generated — do not hand-edit).  Regenerate with")
-    lines.append("// tools/gen_mob_loot.py <loot_table dir> <out>.")
+    lines.append("// tools/gen_mob_loot.py <out>.")
     lines.append("//")
     lines.append("// One row is one loot pool, under the model documented in the")
     lines.append("// generator: a healthy adult mob killed by a player, bare-handed,")

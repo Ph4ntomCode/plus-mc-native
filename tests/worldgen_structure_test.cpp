@@ -30,6 +30,7 @@
 #include <string_view>
 #include <vector>
 
+#include "world/installed_templates.h"
 #include "world/chunk.h"
 #include "world/container.h"
 #include "world/generated_chunk.h"
@@ -2932,23 +2933,29 @@ void test_apply_path() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--templates") == 0) {
+    if (!installed_templates_available())
+      return 77;
+    test_igloo_and_buried_treasure();
+    test_mansion();
+    test_outpost();
+    test_ancient_city();
+    test_trail_ruins();
+    test_village();
+    test_bastion();
+    test_end_city();
+    std::printf("worldgen-structure templates: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+  }
   test_writer_directions();
   test_starts();
-  test_igloo_and_buried_treasure();
   test_jungle_temple();
   test_desert_pyramid();
   test_mineshaft();
   test_stronghold();
-  test_mansion();
   test_ocean_monument();
-  test_outpost();
-  test_ancient_city();
-  test_trail_ruins();
-  test_village();
   test_fortress();
-  test_bastion();
-  test_end_city();
   test_apply_path();
   std::printf("worldgen-structure: %d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;

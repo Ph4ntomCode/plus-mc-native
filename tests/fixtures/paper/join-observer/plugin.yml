@@ -1,0 +1,5 @@
+name: JoinObserver
+version: 1.0.0
+main: plusmc.fixtures.joinobserver.JoinObserver
+api-version: '1.21'
+description: Records PlayerJoinEvent for the +MC Paper join gate.

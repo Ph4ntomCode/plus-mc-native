@@ -30,6 +30,7 @@
 // packet arrives on.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -109,23 +110,28 @@ constexpr bool entity_sync_due(uint32_t type_id, int64_t tick) {
 // (PLUSMC_ENTITY_SYNC_RATES=0): every sync goes out and no state is kept.
 // `keep` forces one out anyway — vanilla's `hasImpulse || dataDirty` clause, the
 // arrow whose in-ground datum changed. Survivors keep their order: the fresh
-// ones in population order, then the waiting ones in id order.
+// ones in population order, then the waiting ones in id order. The return value
+// is how many syncs were stored for a later due tick: zero on the pre-rate arm,
+// and a number a relay can report as its own evidence that the kept-sync path
+// ran on the wire.
 template <typename Sync, typename TypeOf, typename Keep>
-void schedule_movement_syncs(std::map<int32_t, Sync>& pending, std::vector<Sync>& syncs,
-                             int64_t tick, bool enabled, TypeOf type_of, Keep keep) {
+std::size_t schedule_movement_syncs(std::map<int32_t, Sync>& pending, std::vector<Sync>& syncs,
+                                    int64_t tick, bool enabled, TypeOf type_of, Keep keep) {
   std::vector<Sync> fresh = std::move(syncs);
   syncs.clear();
   if (!enabled) {
     syncs = std::move(fresh);
     pending.clear();
-    return;
+    return 0;
   }
+  std::size_t kept = 0;
   for (const Sync& sync : fresh) {
     if (keep(sync) || entity_sync_due(type_of(sync), tick)) {
       syncs.push_back(sync);
       pending.erase(sync.entity_id);
     } else {
       pending[sync.entity_id] = sync;
+      ++kept;
     }
   }
   for (auto it = pending.begin(); it != pending.end();) {
@@ -136,13 +142,14 @@ void schedule_movement_syncs(std::map<int32_t, Sync>& pending, std::vector<Sync>
       ++it;
     }
   }
+  return kept;
 }
 
 template <typename Sync, typename TypeOf>
-void schedule_movement_syncs(std::map<int32_t, Sync>& pending, std::vector<Sync>& syncs,
-                             int64_t tick, bool enabled, TypeOf type_of) {
-  schedule_movement_syncs(pending, syncs, tick, enabled, type_of,
-                          [](const Sync&) { return false; });
+std::size_t schedule_movement_syncs(std::map<int32_t, Sync>& pending, std::vector<Sync>& syncs,
+                                    int64_t tick, bool enabled, TypeOf type_of) {
+  return schedule_movement_syncs(pending, syncs, tick, enabled, type_of,
+                                 [](const Sync&) { return false; });
 }
 
 } // namespace mc::world

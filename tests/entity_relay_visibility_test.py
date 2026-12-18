@@ -29,13 +29,26 @@ weather cycle frozen and the survival clock packet-driven:
     `EntityType.updateInterval`): the spawn window carries at most one position
     sync for it, where the pre-rate relay sent one per tick.
 
+A fifth step drops two dirt blocks from eight and ten blocks above the floor.
+Each drop's rest position (y = -60, on-ground) must reach A within one interval
+(20 ticks, with 0.5 s of scheduling slack) of that drop's last falling sync:
+that is `schedule_movement_syncs`' kept-sync path on the wire, without which a
+drop that lands between two multiples of 20 would stay mid-air on the client for
+its whole life. The two
+drops start a few ticks apart and fall different heights, so their landing
+ticks differ mod 20 and at least one is the between-ticks case.
+
 Then the whole script runs again with `PLUSMC_ENTITY_VISIBILITY=0`: the far
 player must see every one of those spawns and be told to remove nothing when it
 walks away. Both runs read the per-kind shutdown lines (`shutdown: orb tracking:
-…`, `tnt`, `projectile`, `potion`): the gated run must stay under 1.5 client
-writes per payload (a two-player broadcast is 2.0) and the pre-slice run must be
-at or above 1.8, with a viewer peak of zero on the arm that does not maintain
-sets.
+…`, `tnt`, `projectile`, `potion`, `item`): the gated run must stay under 1.5
+client writes per payload (a two-player broadcast is 2.0), the pre-slice run must
+be at or above 1.8, with a viewer peak of zero on the arm that does not maintain
+sets, and the gated item line's `kept` count must be at least one (the scheduler
+really stored a falling drop's non-due sync, which a filter-only relay cannot).
+The server stops while both clients are still connected, and the report lines
+print after it drains its sessions, so each line is one snapshot: the payload
+and write counts cannot come from two different instants.
 
 A third arm pins vanilla's *per-type* ranges (`world/entity_tracking_table.h`)
 and the view-distance clamp: at 80 blocks a pig (160) is paired and an arrow
@@ -88,6 +101,7 @@ TYPE_XP_ORB = 50
 TYPE_ARROW = 6
 TYPE_SPLASH_POTION = 108
 TYPE_PIG = 101
+TYPE_ITEM = 72
 
 ACTION_RELEASE_USE_ITEM = 5
 SLOT_MENU_HOTBAR_FIRST = 36
@@ -169,6 +183,20 @@ def read_spawn(body):
     return {"entity": eid, "type": etype, "x": x, "y": y, "z": z}
 
 
+def read_position_sync(body):
+    """entity_position_sync (0x23, 26.3): [varint eid][varint PositionPath
+    type = LINEAR 0][f64 x y z][f32 yRot][f32 xRot][bool onGround]."""
+    eid, pos = rd_varint(body, 0)
+    path_type, pos = rd_varint(body, pos)
+    assert path_type == 0, f"position_sync path type {path_type}"
+    x, y, z = struct.unpack(">ddd", body[pos:pos + 24])
+    pos += 24 + 8  # position, then yRot and xRot
+    ground = body[pos]
+    pos += 1
+    assert pos == len(body), f"position_sync: {len(body) - pos} trailing byte(s)"
+    return {"entity": eid, "x": x, "y": y, "z": z, "ground": bool(ground)}
+
+
 def read_remove_entities(body):
     count, pos = rd_varint(body, 0)
     ids = []
@@ -238,6 +266,29 @@ def removes(packets):
 
 def spawn_of(packets, etype):
     return [s for s in spawns(packets) if s["type"] == etype]
+
+
+def drop_at(records, pos):
+    """The item entity spawned at a block's centre, from stamped packets."""
+    for _, pid, body in records:
+        if pid != CB_SPAWN_ENTITY:
+            continue
+        s = read_spawn(body)
+        if (s["type"] == TYPE_ITEM and abs(s["x"] - pos[0]) < 1e-6
+                and abs(s["z"] - pos[2]) < 1e-6):
+            return s["entity"]
+    return None
+
+
+def syncs_of(records, eid):
+    out = []
+    for t, pid, body in records:
+        if pid != CB_ENTITY_POSITION_SYNC:
+            continue
+        s = read_position_sync(body)
+        if s["entity"] == eid:
+            out.append((t, s))
+    return out
 
 
 # --- the client -------------------------------------------------------------
@@ -351,6 +402,23 @@ def pump(bot, timeout=2.0, stop=None, slice_s=0.05):
             return fresh
 
 
+def pump_stamped(bot, timeout):
+    """Drain in short slices, stamping each packet with its read time.
+
+    The drop step measures the gap between two position syncs, which `pump`
+    cannot: it returns the packets without when they arrived. A 50 ms slice is
+    the same resolution the relay's own ticks have.
+    """
+    out = []
+    deadline = time.time() + timeout
+    while True:
+        now = time.time()
+        if now >= deadline:
+            return out
+        for pid, body in drain(bot, min(0.05, deadline - now)):
+            out.append((time.time(), pid, body))
+
+
 def has_entity_data(packets, eid):
     return any(data_for(body, eid) for body in all_of(packets, CB_SET_ENTITY_DATA))
 
@@ -375,8 +443,12 @@ def tnt_pairing_complete(packets):
                for spawn in tnt for body in all_of(packets, CB_SET_ENTITY_DATA))
 
 
-def command(bot, text, timeout=0.7):
+def send_command(bot, text):
     bot.send(SB_CHAT_COMMAND, varint(len(text)) + text.encode())
+
+
+def command(bot, text, timeout=0.7):
+    send_command(bot, text)
     return drain(bot, timeout)
 
 
@@ -470,12 +542,14 @@ def wait_listening(proc, log, timeout=30):
 
 def parse_tracking(text, kind):
     m = re.search(rf"{kind} tracking: (\d+) payloads built, (\d+) client writes "
-                  rf"\(([\d.]+) per payload\), (\d+) pairings, peak (\d+) viewers", text)
+                  rf"\(([\d.]+) per payload\), (\d+) pairings, peak (\d+) viewers"
+                  rf"(?:, (\d+) kept)?", text)
     if not m:
         return None
     return {"payloads": int(m.group(1)), "writes": int(m.group(2)),
             "per": float(m.group(3)), "pairings": int(m.group(4)),
-            "peak": int(m.group(5))}
+            "peak": int(m.group(5)),
+            "kept": int(m.group(6)) if m.group(6) else 0}
 
 
 def run_arm(binary, data_root, fixtures, gated):
@@ -706,27 +780,110 @@ def run_arm(binary, data_root, fixtures, gated):
                 "PLUSMC_ENTITY_VISIBILITY=0 did not reach B with the bottle")
             step("   OK (pre-slice arm) the bottle reached B as well")
 
-        # --- 5. the shutdown lines -------------------------------------------
-        a.close()
-        b.close()
-        time.sleep(0.2)
+        # --- 5. a landed drop's rest position rides the next due tick --------
+        # `schedule_movement_syncs` keeps the last sync of an entity whose type
+        # is not due: the tick's "moved" list only names what moved on *that*
+        # tick, so a drop that stops between two multiples of 20 would never
+        # send the position it stopped at. The drops start a few ticks apart
+        # and fall different heights, so their landing ticks fall on different
+        # residues mod 20; at least one is the between-ticks case.
+        step("-> two blocks drop from eight and ten above a stone pad")
+        featured = ((5, -52, 2), (11, -50, 3))
+        # The capture has no floor out here: a 5x5 stone cell under each drop
+        # catches it at y = -60. Seven wide because the block's launch velocity
+        # (up to 0.1 per axis) drifts it about two blocks during the fall. The
+        # second block is two higher, so the two landing ticks differ both by
+        # the spawn gap and by the fall, never by a whole interval.
+        pad = [(x + dx, -61, z + dz) for x, _, z in featured
+               for dx in (-3, -2, -1, 0, 1, 2, 3) for dz in (-3, -2, -1, 0, 1, 2, 3)]
+        for x, y, z in pad:
+            send_command(a, f"setblock {x} {y} {z} minecraft:stone")
+        built = pump(a, timeout=4.0,
+                     stop=lambda pk: feedback(pk).count("Changed the block") >= len(pad))
+        assert feedback(built).count("Changed the block") >= len(pad), (
+            f"the drop pads did not all land: {feedback(built)!r}")
+        for x, y, z in featured:
+            send_command(a, f"setblock {x} {y} {z} minecraft:dirt")
+        placed = drain(a, 0.6)
+        assert feedback(placed).count("Changed the block") >= 2, (
+            f"the two placement commands did not land: {feedback(placed)!r}")
+        wanted = [(x + 0.5, y + 0.5, z + 0.5) for x, y, z in featured]
+        records = []
+        for i, (x, y, z) in enumerate(featured):
+            send_command(a, f"setblock {x} {y} {z} minecraft:air destroy")
+            if i + 1 < len(featured):
+                # Collect across the gap: the first fall's syncs must be
+                # stamped when they arrive, not after the second send.
+                records += pump_stamped(a, 0.3)
+        drops = {}
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            records += pump_stamped(a, 0.1)
+            for pos in wanted:
+                if pos not in drops:
+                    eid = drop_at(records, pos)
+                    if eid is not None:
+                        drops[pos] = eid
+            if len(drops) == len(wanted) and all(
+                    any(s["ground"] and abs(s["y"] + 60.0) < 1e-9
+                        for _, s in syncs_of(records, eid))
+                    for eid in drops.values()):
+                break
+        for pos in wanted:
+            assert pos in drops, f"no item drop spawned at {pos}"
+            eid = drops[pos]
+            syncs = syncs_of(records, eid)
+            airborne = [(t, s) for t, s in syncs if not s["ground"]]
+            assert airborne, (
+                f"drop {eid} produced no falling position sync; its fall did not "
+                f"outlast one due tick")
+            rest = [(t, s) for t, s in syncs
+                    if s["ground"] and abs(s["y"] + 60.0) < 1e-9]
+            assert rest, (
+                f"drop {eid} never reported the floor: "
+                f"{[(round(s['y'], 3), s['ground']) for _, s in syncs]}")
+            assert syncs[-1][1]["ground"], (
+                f"drop {eid} was airborne again after it landed: {syncs[-1][1]}")
+            # The item may keep sliding on the ground, so later ground syncs
+            # are more of the same position. The first one is the landing, and
+            # it is the one that has to arrive within one interval.
+            landed_at = rest[0][0]
+            before = [t for t, s in syncs if not s["ground"] and t <= landed_at]
+            assert before, f"drop {eid}'s rest sync has no falling sync before it"
+            gap = landed_at - before[-1]
+            assert gap <= 1.5, (
+                f"drop {eid} came to rest and its rest position arrived "
+                f"{gap:.2f}s after its last falling sync; one interval is 1.00s")
+            step(f"   OK drop {eid} landed and its rest position arrived "
+                 f"{gap:.2f}s after the last falling sync")
+
+        # --- 6. the shutdown lines -------------------------------------------
+        # Stop the server while both clients are still connected: the last
+        # ticks then still fan out to the two-player set, so the pre-slice
+        # ratio has no one-viewer tail. The report lines print after the
+        # server has drained its sessions (src/main.cpp), so the pair is one
+        # snapshot rather than two loads taken around a relay batch.
         proc.terminate()
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
         proc = None
+        a.close()
+        b.close()
         time.sleep(0.3)
         text = "".join(log)
         reports = {}
-        for kind in ("orb", "tnt", "projectile", "potion"):
+        for kind in ("orb", "tnt", "projectile", "potion", "item"):
             line = parse_tracking(text, kind)
             assert line is not None, (
                 f"the server printed no `{kind} tracking:` line:\n{text[-2000:]}")
             reports[kind] = line
+            kept = f", kept {line['kept']}" if kind == "item" else ""
             step(f"   shutdown: {kind}: {line['payloads']} payloads, {line['writes']} "
                  f"writes ({line['per']:.2f}), {line['pairings']} pairings, "
-                 f"peak {line['peak']}")
+                 f"peak {line['peak']}{kept}")
         if gated:
             for kind, line in reports.items():
                 assert line["per"] < 1.5, (
@@ -740,6 +897,12 @@ def run_arm(binary, data_root, fixtures, gated):
                 f"B's walk-in are two")
             assert all(line["peak"] <= 2 for line in reports.values()), (
                 f"a viewer set held more than the two players: {reports}")
+            # The scheduler's kept-sync path ran on the real server: a falling
+            # drop's non-due syncs were stored for a later due tick. Zero here
+            # is the filter-only regression the wire timing alone can mask,
+            # because a landed item's residual motion also makes fresh syncs.
+            assert reports["item"]["kept"] >= 1, (
+                f"the item relay kept no sync for a later due tick: {reports['item']}")
         else:
             for kind, line in reports.items():
                 assert line["per"] >= 1.8, (

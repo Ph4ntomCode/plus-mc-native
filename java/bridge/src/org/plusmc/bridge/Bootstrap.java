@@ -20,6 +20,11 @@ public final class Bootstrap {
     private static Method runtimeBootPaper;
     private static Method runtimeStopPaper;
     private static Method runtimePingPaper;
+    private static Method runtimeJoinPaper;
+    private static Method runtimeLeavePaper;
+    private static Method runtimeCommandPaper;
+    private static Method runtimeCommandsPaper;
+    private static Method runtimeSuggestPaper;
 
     private Bootstrap() {}
 
@@ -69,6 +74,13 @@ public final class Bootstrap {
                 stopPaper = embedded.getMethod("stop");
                 runtimePingPaper = embedded.getMethod("ping", String.class, int.class,
                         int.class, int.class, String.class);
+                runtimeJoinPaper = embedded.getMethod("join", String.class, String.class);
+                runtimeLeavePaper = embedded.getMethod("leave", String.class, String.class);
+                runtimeCommandPaper = embedded.getMethod("command", String.class, String.class,
+                        String.class);
+                runtimeCommandsPaper = embedded.getMethod("commands");
+                runtimeSuggestPaper = embedded.getMethod("suggest", String.class, String.class,
+                        String.class);
             }
             invoke(start);
 
@@ -107,8 +119,8 @@ public final class Bootstrap {
 
     /**
      * Hand the native dependency planner's enable order to Java. Result rows
-     * are flattened triples: plugin name, state, reason. The planner only
-     * records the order; it does not load plugin classes.
+     * are flattened triples: plugin name, state, reason. No plugin class is
+     * loaded until the Bukkit/Paper lifecycle exists.
      */
     public static synchronized String[] planPlugins(String[] names, String[] versions,
             String[] mainClasses, String[] jarPaths, boolean[] paperPlugins) throws Exception {
@@ -155,6 +167,93 @@ public final class Bootstrap {
         return (String) invoke(runtimePingPaper, motd, online, max, protocol, version);
     }
 
+    /**
+     * Place the +MC session in Paper as a real ServerPlayer and let Paper fire
+     * its own PlayerJoinEvent. The call runs on Paper's server thread and waits
+     * for it; the player has the session's name and UUID.
+     */
+    public static synchronized String joinPaper(String name, String uuid) throws Exception {
+        checkOwner();
+        if (bridgeLoader == null) {
+            throw new IllegalStateException("Bridge runtime is not running");
+        }
+        if (runtimeJoinPaper == null) {
+            throw new IllegalStateException(
+                    "Paper join classes are not configured; set plusmc.bridge.paper-boot");
+        }
+        return (String) invoke(runtimeJoinPaper, name, uuid);
+    }
+
+    /**
+     * Remove a left +MC session from Paper as a real ServerPlayer and let Paper
+     * fire its own PlayerQuitEvent. The call runs on Paper's server thread.
+     */
+    public static synchronized String leavePaper(String name, String uuid) throws Exception {
+        checkOwner();
+        if (bridgeLoader == null) {
+            throw new IllegalStateException("Bridge runtime is not running");
+        }
+        if (runtimeLeavePaper == null) {
+            throw new IllegalStateException(
+                    "Paper quit classes are not configured; set plusmc.bridge.paper-boot");
+        }
+        return (String) invoke(runtimeLeavePaper, name, uuid);
+    }
+
+    /**
+     * Run an unmodified Paper plugin command for a +MC session and return its
+     * chat replies. The command runs as the session's real Paper player, not a
+     * console sender. Element 0 is {@code paper:COMMAND handled=true} or
+     * {@code ...=false}; the remaining elements are the command's messages,
+     * including a reply a plugin sends from its next tick.
+     */
+    public static synchronized String[] commandPaper(String name, String uuid, String line)
+            throws Exception {
+        checkOwner();
+        if (bridgeLoader == null) {
+            throw new IllegalStateException("Bridge runtime is not running");
+        }
+        if (runtimeCommandPaper == null) {
+            throw new IllegalStateException(
+                    "Paper command classes are not configured; set plusmc.bridge.paper-boot");
+        }
+        return (String[]) invoke(runtimeCommandPaper, name, uuid, line);
+    }
+
+    /**
+     * List the plugin command roots Paper's command map currently holds. The
+     * caller filters and de-duplicates them against +MC's own command tree.
+     */
+    public static synchronized String[] commandsPaper() throws Exception {
+        checkOwner();
+        if (bridgeLoader == null) {
+            throw new IllegalStateException("Bridge runtime is not running");
+        }
+        if (runtimeCommandsPaper == null) {
+            throw new IllegalStateException(
+                    "Paper command-list classes are not configured; set plusmc.bridge.paper-boot");
+        }
+        return (String[]) invoke(runtimeCommandsPaper);
+    }
+
+    /**
+     * Ask Paper's command map for tab completions for a +MC session's player.
+     * The line has no leading slash and runs on Paper's server thread as that
+     * real player; plugins supply the suggestions.
+     */
+    public static synchronized String[] suggestPaper(String name, String uuid, String line)
+            throws Exception {
+        checkOwner();
+        if (bridgeLoader == null) {
+            throw new IllegalStateException("Bridge runtime is not running");
+        }
+        if (runtimeSuggestPaper == null) {
+            throw new IllegalStateException(
+                    "Paper suggestion classes are not configured; set plusmc.bridge.paper-boot");
+        }
+        return (String[]) invoke(runtimeSuggestPaper, name, uuid, line);
+    }
+
     /** Stop Paper without destroying the JVM; a no-op when it never booted. */
     public static synchronized String stopPaper() throws Exception {
         checkOwner();
@@ -182,6 +281,11 @@ public final class Bootstrap {
         runtimeBootPaper = null;
         runtimeStopPaper = null;
         runtimePingPaper = null;
+        runtimeJoinPaper = null;
+        runtimeLeavePaper = null;
+        runtimeCommandPaper = null;
+        runtimeCommandsPaper = null;
+        runtimeSuggestPaper = null;
         previousContextLoader = null;
 
         Throwable failure = null;

@@ -37,6 +37,7 @@ inline constexpr std::size_t kMaxAnswerBytes = 4 * 1024;
 struct Pack {
   std::string id;
   std::string version;
+  // Digest and size of the canonical .pmcpack client export.
   std::string archive_sha256;
   std::uint64_t archive_bytes = 0;
   std::string host;

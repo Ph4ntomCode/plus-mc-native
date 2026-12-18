@@ -16,11 +16,9 @@ profile UUID is printed for reference only.
 
 First-person frames are ray-cast from the client's own received chunk data, so
 they show the same world the client's mesher would: one ray per pixel, DDA
-through the block grid, face-shaded, with distance fog. When prepared client assets are available
-(``PLUSMC_ASSETS`` or ``data/vanilla/<version>/assets``), block faces are
-sampled from the real block models and PNG textures; a cached client jar
-(``PLUSMC_CLIENT_JAR`` or ``data/vanilla/_cache/client-*.jar``) is the
-fallback, and only when neither exists is the old flat-colour fallback used.
+through the block grid, face-shaded, with distance fog. When an installed client is available,
+block faces use its models and textures directly. Set ``PLUSMC_MINECRAFT_DIR``
+to choose an installation. The debug preview otherwise uses flat colours.
 
 Usage:
     player_session.py /path/to/plusmc out_dir [player-name]
@@ -58,6 +56,11 @@ VIEW_DISTANCE = 4
 FOV = 70.0
 EYE_HEIGHT = 1.62
 WHITE = (255, 255, 255)
+# The server's metrics export, appended once a second inside the run's output
+# directory. It carries the world-tick count, which is what
+# `tests/player_session_smoke_test.py` watches: on a loaded suite every stage
+# here is merely slower, and a tick count that stops moving is the hang.
+METRICS_NAME = "server_metrics.jsonl"
 
 # 26.2 wire ids (protocol/packet_ids.generated.h, 776).
 SB_CHAT = 0x09
@@ -500,7 +503,8 @@ def start_server(binary: pathlib.Path, log_path: pathlib.Path, dimension: str = 
          "--view-distance", str(VIEW_DISTANCE), "--worldgen", str(SEED),
          "--dimension", dimension,
          "--data", str(REPO / "data" / "vanilla"), "--accept-eula",
-         "--config-dir", str(cfg)],
+         "--config-dir", str(cfg),
+         "--metrics-file", str(log_path.parent / METRICS_NAME)],
         stdout=log, stderr=subprocess.STDOUT, env={**__import__("os").environ})
     spawn = None
     deadline = time.time() + 180
@@ -1066,7 +1070,7 @@ def main() -> int:
               f"{len(TEXTURES.corpus('item'))} item PNGs)")
     else:
         print("textures: no client assets; using flat-colour fallback "
-              "(run tools/vanilla_assets.py or set PLUSMC_ASSETS)")
+              "(set PLUSMC_MINECRAFT_DIR to the installed game)")
     print(f"player_session: {name} joining seed {SEED} in the {dimension} on a loopback "
           f"instance (view distance {VIEW_DISTANCE})")
     proc, port, spawn, log = start_server(binary, log_path, dimension)

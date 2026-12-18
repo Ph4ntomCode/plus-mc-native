@@ -67,6 +67,8 @@ import json
 import pathlib
 import sys
 
+from installed_pack import installed_pack
+
 _NS = "minecraft:"
 
 
@@ -219,8 +221,8 @@ def build_tables(reports_dir, items_tsv, order_dir, data_dir):
             f"only in the reports {sorted(set(provides) - set(material_names))}, "
             f"only in the order {sorted(set(material_names) - set(provides))}")
 
-    data_material = {_NS + p.stem for p in (data_dir / "minecraft" / "trim_material").glob("*.json")}
-    data_pattern = {_NS + p.stem for p in (data_dir / "minecraft" / "trim_pattern").glob("*.json")}
+    data_material = {_NS + p.stem for p in (data_dir / "trim_material").glob("*.json")}
+    data_pattern = {_NS + p.stem for p in (data_dir / "trim_pattern").glob("*.json")}
     if data_material != set(material_names):
         raise ValueError(
             f"trim_material/*.json and the wire order disagree: {data_material ^ set(material_names)}")
@@ -229,7 +231,7 @@ def build_tables(reports_dir, items_tsv, order_dir, data_dir):
             f"trim_pattern/*.json and the wire order disagree: "
             f"{data_pattern ^ set(name for name, _ in patterns)}")
 
-    tags = load_tags(data_dir / "minecraft" / "tags" / "item")
+    tags = load_tags(data_dir / "tags" / "item")
     tag_items = tags("minecraft:trim_materials")
     if tag_items != set(provides.values()):
         raise ValueError(
@@ -238,7 +240,7 @@ def build_tables(reports_dir, items_tsv, order_dir, data_dir):
 
     pattern_names = {name for name, _ in patterns}
     templates, additions = load_trim_recipes(
-        data_dir / "minecraft" / "recipe", tags, pattern_names)
+        data_dir / "recipe", tags, pattern_names)
     if set(templates) != pattern_names:
         raise ValueError(
             f"patterns without a trim recipe: {sorted(pattern_names - set(templates))}")
@@ -400,9 +402,6 @@ def main():
     parser.add_argument("--tsv", type=pathlib.Path,
                         default=pathlib.Path("data/vanilla/26.2/trims.tsv"),
                         help="flattened extraction (written in --reports mode)")
-    parser.add_argument("--data", type=pathlib.Path,
-                        default=pathlib.Path("data/vanilla/26.2/data"),
-                        help="the vanilla data tree (recipes, tags, trim registries)")
     parser.add_argument("--order-dir", type=pathlib.Path,
                         default=pathlib.Path("data/vanilla/26.2/clientconfig/registries"),
                         help="captured registry wire orders")
@@ -417,7 +416,7 @@ def main():
     try:
         if args.reports:
             materials, patterns, scalars = build_tables(
-                args.reports, args.items, args.order_dir, args.data)
+                args.reports, args.items, args.order_dir, installed_pack())
             write_tsv(args.tsv, materials, patterns, scalars)
             print(f"wrote {args.tsv}: {len(materials)} materials, {len(patterns)} patterns")
         else:

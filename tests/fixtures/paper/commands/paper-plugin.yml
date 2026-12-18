@@ -1,0 +1,11 @@
+# Paper plugins do not support YAML command declarations: JavaPlugin#getCommand
+# throws UnsupportedOperationException for a Paper plugin. The fixture registers
+# its commands in Java (registerCommand, the legacy command map, and
+# LifecycleEvents.COMMANDS), which is the documented path.
+api-version: 1.21.8
+name: CommandsFixture
+version: 1.0.0
+main: plusmc.fixture.CommandsFixture
+description: Slice-7 command and suggestion probe for the in-process Paper boot.
+authors:
+- plusmc

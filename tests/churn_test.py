@@ -295,8 +295,8 @@ def main() -> None:
             churners = []
             for i in range(CHURN):
                 c = Client(port)
-                wire_client.record(c, note=f"churn: the cycle {cyc} bot C{cyc}-{i}")
-                c.join_to_play(f"C{cyc}-{i}")
+                wire_client.record(c, note=f"churn: the cycle {cyc} bot C{cyc}_{i}")
+                c.join_to_play(f"C{cyc}_{i}")
                 c.move(cyc * CHURN + i)
                 churners.append(c)
             # Group movement storm, then drop them all.
@@ -379,9 +379,13 @@ def main() -> None:
         rc = proc.poll()
         if rc is None:
             proc.kill()
-            rc = proc.wait()
+            cleanup_rc = proc.wait()
+            how = (f"test cleanup killed a live server "
+                   f"(cleanup wait rc={cleanup_rc}; not the server's own exit code)")
+        else:
+            how = f"server had already exited on its own (rc={rc})"
         out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
-        sys.stderr.write(f"--- plusmc rc={rc} ---\n{out}\n----------------------\n")
+        sys.stderr.write(f"--- plusmc {how} ---\n{out}\n----------------------\n")
         raise
 
 

@@ -1,0 +1,23 @@
+{
+  "schema": "plusmc.paper-anchor-profile.v1",
+  "id": "modrinth-minimotd-paper-2.2.5-minecraft-26.3",
+  "source": "https://modrinth.com/plugin/minimotd/version/Ch5nDFAs",
+  "target": {
+    "ecosystem": "Paper/Bukkit",
+    "minecraft_version": "26.3",
+    "paper_profile": "Paper 26.3 descriptor compatibility target; an actual Paper server was not run",
+    "runtime_kind": "PlusMC JVM bridge under test"
+  },
+  "plugins": [
+    {
+      "name": "MiniMOTD",
+      "version": "2.2.5",
+      "source": "https://modrinth.com/plugin/minimotd/version/Ch5nDFAs",
+      "artifact": "minimotd-paper-2.2.5.jar",
+      "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+      "expected_state": "NOT_ENABLED",
+      "expected_reason_contains": "requires unavailable Bukkit/Paper API"
+    }
+  ],
+  "required_checks": []
+}

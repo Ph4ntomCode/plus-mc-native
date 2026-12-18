@@ -1,88 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generates src/world/fire_table.h: FireBlock's per-block flammability table.
-
-Flammability is *not* a datapack in 26.2 — `FireBlock.bootStrap()` fills two
-Object2IntMaps in code, one `setFlammable(block, igniteOdds, burnOdds)` call per
-block, and both of `FireBlock`'s readers go through them:
-
-    getIgniteOdds(state) -> 0 when waterlogged, else igniteOdds[state.getBlock()]
-    canBurn(state)       -> getIgniteOdds(state) > 0
-
-`canBurn` is what decides whether a block *feeds* fire, and it is therefore what
-`getStateForPlacement` (the connected-face properties), `canSurvive` (fire lives
-next to or above something burnable) and the spread loop all ask. So the
-authoritative source is that one method, transcribed here in its exact order.
-
-Both columns have a caller: world/fire.cpp's `fire_tick` (the port of
-`FireBlock.tick`) reads the ignite odds for the spread and the burn odds for the
-six-neighbour burn-out that consumes what the fire is sitting on.
-
-Usage:
-    tools/gen_fire_table.py --java-dir build/_decomp/net/minecraft/world/level/block
-    tools/gen_fire_table.py --tsv data/vanilla/26.2/fire_flammability.tsv
-"""
+"""Rebuild flammability from the 26.2 compatibility table."""
 
 import argparse
 import pathlib
 import re
 import sys
 
-_NS = "minecraft:"
-
-
 def block_names(header_path):
-    """Every block name in the generated default-state table.
-
-    `src/world/default_block_states.h` is one entry per block (its default
-    state), so it is the complete block-name list to check the Java constants
-    against — a `Blocks.X` that does not lower-case into one of these is a
-    generator bug, not a missing block, and must not be dropped silently.
-    """
     text = header_path.read_text()
     body = text.split("kDefaultBlockStates[]", 1)[1].split("};", 1)[0]
     return {m for m in re.findall(r'\{"([^"]+)"', body)}
-
-
-def parse_java(java_text):
-    """`setFlammable(Blocks.X, ignite, burn)` calls, in source order."""
-    rows = []
-    for match in re.finditer(
-            r"setFlammable\(\s*Blocks\.([A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
-            java_text):
-        constant, ignite, burn = match.groups()
-        rows.append((_NS + constant.lower(), int(ignite), int(burn)))
-    return rows
-
-
-def build(java_dir, blocks_header):
-    java = (java_dir / "FireBlock.java").read_text()
-    known = block_names(blocks_header)
-    rows = parse_java(java)
-    if not rows:
-        raise SystemExit(f"no setFlammable calls found in {java_dir}/FireBlock.java")
-
-    seen = {}
-    unknown = []
-    for name, ignite, burn in rows:
-        if name not in known:
-            unknown.append(name)
-            continue
-        # `setFlammable` writes into a map, so a repeated block overwrites.
-        seen[name] = (ignite, burn)
-    if unknown:
-        raise SystemExit("blocks not in the generated block table: "
-                         + ", ".join(sorted(unknown)))
-
-    names = sorted(seen)
-    return [(name, seen[name][0], seen[name][1]) for name in names]
-
-
-def write_tsv(path, rows):
-    lines = ["block\tignite_odds\tburn_odds"]
-    lines += [f"{name}\t{ignite}\t{burn}" for name, ignite, burn in rows]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n")
 
 
 def write_header(path, rows):
@@ -130,10 +58,6 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--java-dir", type=pathlib.Path,
-                        default=pathlib.Path(
-                            "build/_decomp/net/minecraft/world/level/block"),
-                        help="decompiled net/minecraft/world/level/block dir")
     parser.add_argument("--blocks", type=pathlib.Path,
                         default=pathlib.Path("src/world/default_block_states.h"),
                         help="the generated per-block default-state table")
@@ -145,8 +69,16 @@ def main():
                         default=pathlib.Path("src/world/fire_table.h"))
     args = parser.parse_args()
 
-    rows = build(args.java_dir, args.blocks)
-    write_tsv(args.tsv, rows)
+    known = block_names(args.blocks)
+    rows = []
+    for line in args.tsv.read_text().splitlines()[1:]:
+        name, ignite, burn = line.split("\t")
+        if name not in known or not 0 <= int(ignite) <= 32767 or not 0 <= int(burn) <= 32767:
+            parser.error(f"Invalid flammability row {line!r}")
+        rows.append((name, int(ignite), int(burn)))
+    if not rows or len({r[0] for r in rows}) != len(rows):
+        parser.error("Empty or duplicate flammability data")
+    rows.sort()
     write_header(args.header, rows)
     ignites = sorted({ignite for _, ignite, _ in rows})
     print(f"wrote {args.header}: {len(rows)} blocks, ignite odds {ignites}")

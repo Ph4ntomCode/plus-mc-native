@@ -55,6 +55,7 @@ int main() {
   saved.theme = Theme::ShallowBlue;
   saved.accent = "#B49AD9";
   saved.offline_name = "Nova";
+  saved.microsoft_client_id = "12345678-abcd-4567-abcd-0123456789ab";
   saved.client_executable = "/tmp/plusmc \"quoted\" client";
   saved.cache_path = "/tmp/cache path";
   expect(save_settings(path, saved, &error), "settings save succeeds");
@@ -63,6 +64,7 @@ int main() {
   expect(loaded.theme == Theme::ShallowBlue, "theme round trips");
   expect(loaded.accent == "#b49ad9", "accent round trips");
   expect(loaded.offline_name == "Nova", "offline name round trips");
+  expect(loaded.microsoft_client_id == saved.microsoft_client_id, "public app ID round trips");
   expect(loaded.client_executable == "/tmp/plusmc \"quoted\" client",
          "client path with quotes round trips");
   expect(loaded.cache_path == "/tmp/cache path", "cache path round trips");
@@ -78,6 +80,7 @@ int main() {
   Settings reread;
   expect(load_settings(path, &reread, &error), "theme-default reload succeeds");
   expect(reread.accent.empty(), "theme default removes the custom accent");
+  expect(reread.microsoft_client_id.empty(), "clearing sign-in setup removes the app ID");
 
   std::filesystem::remove_all(root, ignored);
   if (failures != 0) {

@@ -31,7 +31,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wire_client as wire  # noqa: E402
-from mod_package_test import host_target, make_key, make_package, manifest_for  # noqa: E402
+import hashlib
+from mod_package_test import run, host_target, make_key, make_package, manifest_for  # noqa: E402
 
 CHANNEL = "plusmc:mods/v1"
 HOST = "127.0.0.1"
@@ -82,7 +83,7 @@ def stop_server(proc: subprocess.Popen) -> int:
 
 
 def login(port: int, policy: str) -> dict:
-    """Run one login exchange. `policy` is accept/decline/wrong/silent/none."""
+    """Run one login exchange. `policy` is accept/decline/wrong/extra/silent/none."""
     sock = socket.create_connection((HOST, port), timeout=20)
     sock.settimeout(20)
     try:
@@ -120,6 +121,8 @@ def login(port: int, policy: str) -> dict:
                         answer = {"accept": False}
                     elif policy == "wrong":
                         answer = {"accept": True, "sha256": ["0" * 64]}
+                    elif policy == "extra":
+                        answer = {"accept": True, "sha256": hashes + ["0" * 64]}
                     else:
                         raise AssertionError(f"unknown policy {policy}")
                     data = json.dumps(answer).encode()
@@ -206,7 +209,12 @@ def main() -> int:
             assert str(root) not in json.dumps(manifest), manifest
             pack = manifest["packs"][0]
             assert pack["id"] and pack["version"] and len(pack["sha256"]) == 64, pack
-            assert pack["size"] > 0 and pack["host"] == host, pack
+            assert manifest["delivery"] == "client-v1", manifest
+            export = root / "offer.pmcpack"
+            run([cli, "client-pack", package, "--key", public, "--out", export])
+            assert pack["size"] == export.stat().st_size and pack["host"] == host, pack
+            assert pack["sha256"] == hashlib.sha256(export.read_bytes()).hexdigest(), pack
+            assert pack["size"] < package.stat().st_size
             assert "api" in pack and "engine" in pack and "signature" in pack, pack
             archive_sha = pack["sha256"]
             assert result["outcome"] == "success", result
@@ -244,6 +252,18 @@ def main() -> int:
             assert stop_server(proc) == 0
         print("  OK an accept naming a different archive is not treated as consent")
 
+        # --- an accept with an unrelated extra archive is also a refusal -----
+        config = root / "cfg-extra-hash"
+        proc, log = start_server(binary, config, mods, public, "--mods-url", url)
+        try:
+            port = wait_listening(proc, log)
+            result = login(port, "extra")
+            assert result["outcome"] == "success", result
+            assert "acknowledged a different pack" in log.read_text(errors="replace")
+        finally:
+            assert stop_server(proc) == 0
+        print("  OK an accept with an extra archive is not treated as consent")
+
         # --- a required pack needs a launcher that acknowledged it -----------
         for policy, needle in (("silent", "requires its content pack"),
                                ("decline", "requires its content pack")):
@@ -254,7 +274,8 @@ def main() -> int:
                 port = wait_listening(proc, log)
                 result = login(port, policy)
                 assert result["outcome"] == "disconnect", (policy, result)
-                assert needle in reason_text(result["reason"]), (policy, result["reason"])
+                message = reason_text(result["reason"])
+                assert needle in message and "com.example.modtest" in message and "+MC launcher" in message, message
             finally:
                 assert stop_server(proc) == 0
         print("  OK required pack: silent and declining answers are refused with a reason")
@@ -283,6 +304,16 @@ def main() -> int:
             assert rc != 0 and needle in text, (bad, rc, text[-1000:])
             assert "listening on" not in text, bad
         print("  OK an ftp, credential-bearing or spaced download URL refuses to boot")
+
+        proc, log = start_server(binary, root / "cfg-missing-mods", None, None,
+                                 "--mods-url", url, "--mods-required")
+        try:
+            assert proc.wait(timeout=30) != 0
+            message = log.read_text(errors="replace")
+            assert "needs --mods" in message and "listening on" not in message, message
+        finally:
+            stop_server(proc)
+        print("  OK required advertising without any package source fails before listening")
 
         # --- a required pack with no download URL refuses to boot -------------
         config = root / "cfg-required-no-url"

@@ -2,9 +2,13 @@
 
 #include "inventory.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string>
+#include <string_view>
 
+#include "world/item.h"
 #include "world/item_registry.h"
 
 namespace mc::client {
@@ -617,6 +621,310 @@ void PlayerInventory::clear() {
   for (ItemStack& stack : slots)
     stack = ItemStack{};
   carried = ItemStack{};
+}
+
+int stack_limit(int item_id) {
+  const mc::world::ItemRegistry& registry = mc::world::ItemRegistry::instance();
+  const mc::world::GeneratedItem* entry = registry.by_id(item_id);
+  if (entry == nullptr)
+    return 64; // synthetic test item: ordinary full-stack default
+  return std::max(1, static_cast<int>(entry->max_stack_size));
+}
+
+namespace {
+
+bool name_ends_with(std::string_view name, std::string_view suffix) {
+  return name.size() >= suffix.size() &&
+         name.substr(name.size() - suffix.size()) == suffix;
+}
+
+// Place as much of `carried` as fits into a slot, leaving any remainder on the
+// cursor. Returns true when anything moved.
+bool place_from_cursor(PlayerInventory* inventory, int slot, bool single) {
+  if (inventory == nullptr || slot < 0 || slot >= kPlayerMenuSlots)
+    return false;
+  ItemStack& cursor = inventory->carried;
+  ItemStack& target = inventory->slots[slot];
+  if (cursor.empty() || !player_inventory_slot_accepts(slot, cursor.item))
+    return false;
+  const int limit = stack_limit(cursor.item);
+  if (target.empty()) {
+    const int moved = std::min(cursor.count, single ? 1 : limit);
+    if (moved <= 0)
+      return false;
+    target.item = cursor.item;
+    target.count = moved;
+    cursor.count -= moved;
+    if (cursor.count <= 0)
+      cursor = ItemStack{};
+    return true;
+  }
+  if (target.item != cursor.item || target.count >= limit)
+    return false;
+  const int moved = std::min({cursor.count, single ? 1 : limit - target.count, limit - target.count});
+  if (moved <= 0)
+    return false;
+  target.count += moved;
+  cursor.count -= moved;
+  if (cursor.count <= 0)
+    cursor = ItemStack{};
+  return true;
+}
+
+// Move as much as possible from `source` into the menu slots `first..first+count`.
+void move_into_range(PlayerInventory* inventory, ItemStack* source, int first, int count) {
+  if (source == nullptr || source->empty())
+    return;
+  const int limit = stack_limit(source->item);
+  // Merge into matching stacks first, as InventoryMenu.quickMoveStack does.
+  for (int slot = first; slot < first + count && source->count > 0; ++slot) {
+    if (!player_inventory_slot_accepts(slot, source->item))
+      continue;
+    ItemStack& target = inventory->slots[slot];
+    if (target.empty() || target.item != source->item || target.count >= limit)
+      continue;
+    const int moved = std::min(source->count, limit - target.count);
+    target.count += moved;
+    source->count -= moved;
+  }
+  // Then fill empty slots.
+  for (int slot = first; slot < first + count && source->count > 0; ++slot) {
+    if (!player_inventory_slot_accepts(slot, source->item))
+      continue;
+    ItemStack& target = inventory->slots[slot];
+    if (!target.empty())
+      continue;
+    const int moved = std::min(source->count, limit);
+    target.item = source->item;
+    target.count = moved;
+    source->count -= moved;
+  }
+  if (source->count <= 0)
+    *source = ItemStack{};
+}
+
+} // namespace
+
+bool player_inventory_slot_xy(int menu_slot, int* out_x, int* out_y) {
+  if (menu_slot < 0 || menu_slot >= kPlayerMenuSlots)
+    return false;
+  int x = 0, y = 0;
+  if (menu_slot == kCraftResultSlot) {
+    x = 154;
+    y = 28;
+  } else if (menu_slot >= kCraftGridFirst && menu_slot < kCraftGridFirst + kCraftGridSlots) {
+    // AbstractCraftingMenu.addCraftingGridSlots loops the two columns outer and
+    // the two rows inner, so 1/2 are the left column and 3/4 the right one.
+    const int index = menu_slot - kCraftGridFirst;
+    x = 98 + (index / 2) * 18;
+    y = 18 + (index % 2) * 18;
+  } else if (menu_slot >= kArmorMenuFirst && menu_slot < kArmorMenuFirst + kArmorSlots) {
+    x = 8;
+    y = 8 + (menu_slot - kArmorMenuFirst) * 18;
+  } else if (menu_slot >= kMainMenuFirst && menu_slot < kMainMenuFirst + kMainSlots) {
+    const int index = menu_slot - kMainMenuFirst;
+    x = 8 + (index % 9) * 18;
+    y = 84 + (index / 9) * 18;
+  } else if (menu_slot >= kHotbarMenuFirst && menu_slot < kHotbarMenuFirst + kHotbarSlots) {
+    x = 8 + (menu_slot - kHotbarMenuFirst) * 18;
+    y = 142;
+  } else if (menu_slot == kOffhandSlot) {
+    x = 77;
+    y = 62;
+  } else {
+    return false;
+  }
+  if (out_x != nullptr)
+    *out_x = x;
+  if (out_y != nullptr)
+    *out_y = y;
+  return true;
+}
+
+int player_inventory_slot_at(int logical_x, int logical_y, int panel_left, int panel_top) {
+  const int local_x = logical_x - panel_left;
+  const int local_y = logical_y - panel_top;
+  for (int slot = 0; slot < kPlayerMenuSlots; ++slot) {
+    int x = 0, y = 0;
+    if (!player_inventory_slot_xy(slot, &x, &y))
+      continue;
+    if (local_x >= x && local_x < x + 16 && local_y >= y && local_y < y + 16)
+      return slot;
+  }
+  return -1;
+}
+
+bool player_inventory_slot_accepts(int menu_slot, int item_id) {
+  if (menu_slot < 0 || menu_slot >= kPlayerMenuSlots || item_id < 0)
+    return false;
+  if (menu_slot == kCraftResultSlot)
+    return false;
+  if (menu_slot >= kArmorMenuFirst && menu_slot < kArmorMenuFirst + kArmorSlots) {
+    const std::string_view name = mc::world::ItemRegistry::instance().name_of(item_id);
+    const int armor_index = menu_slot - kArmorMenuFirst;
+    if (armor_index == 0) // helmet
+      return name_ends_with(name, "_helmet") || name == "minecraft:turtle_helmet" ||
+             name == "minecraft:carved_pumpkin" || name_ends_with(name, "_head");
+    if (armor_index == 1) // chestplate
+      return name_ends_with(name, "_chestplate") || name == "minecraft:elytra";
+    if (armor_index == 2) // leggings
+      return name_ends_with(name, "_leggings");
+    return name_ends_with(name, "_boots"); // boots
+  }
+  return true;
+}
+
+bool player_inventory_click(PlayerInventory* inventory, int slot, int button, bool quick_move) {
+  if (inventory == nullptr || (button != 0 && button != 1))
+    return false;
+  if (slot < 0) {
+    // A click outside the window drops what is carried. In creative that is the
+    // delete gesture, and the local creative inventory has no item entity to
+    // hand it to, so clearing the cursor is the exact local result.
+    if (!quick_move && button == 0 && !inventory->carried.empty()) {
+      inventory->carried = ItemStack{};
+      return true;
+    }
+    return false;
+  }
+  if (slot >= kPlayerMenuSlots)
+    return false;
+  ItemStack& target = inventory->slots[slot];
+  ItemStack& cursor = inventory->carried;
+  if (quick_move) {
+    if (target.empty())
+      return false;
+    const int before = target.count;
+    if (slot >= kHotbarMenuFirst && slot < kHotbarMenuFirst + kHotbarSlots) {
+      // Hotbar -> main inventory only, as InventoryMenu.quickMoveStack does.
+      move_into_range(inventory, &target, kMainMenuFirst, kMainSlots);
+    } else if (slot >= kMainMenuFirst && slot < kMainMenuFirst + kMainSlots) {
+      move_into_range(inventory, &target, kHotbarMenuFirst, kHotbarSlots);
+    } else {
+      // Crafting grid, result, armour and offhand all move into the main
+      // inventory first and then the hotbar.
+      move_into_range(inventory, &target, kMainMenuFirst, kMainSlots);
+      if (!target.empty())
+        move_into_range(inventory, &target, kHotbarMenuFirst, kHotbarSlots);
+    }
+    return target.count != before;
+  }
+  if (button == 0) {
+    if (cursor.empty()) {
+      if (target.empty())
+        return false;
+      cursor = target;
+      target = ItemStack{};
+      return true;
+    }
+    if (target.empty()) {
+      if (!player_inventory_slot_accepts(slot, cursor.item))
+        return false;
+      const int limit = stack_limit(cursor.item);
+      const int moved = std::min(cursor.count, limit);
+      target.item = cursor.item;
+      target.count = moved;
+      cursor.count -= moved;
+      if (cursor.count <= 0)
+        cursor = ItemStack{};
+      return true;
+    }
+    if (target.item == cursor.item && player_inventory_slot_accepts(slot, cursor.item)) {
+      const int limit = stack_limit(cursor.item);
+      const int moved = std::min(cursor.count, std::max(0, limit - target.count));
+      if (moved <= 0)
+        return false;
+      target.count += moved;
+      cursor.count -= moved;
+      if (cursor.count <= 0)
+        cursor = ItemStack{};
+      return true;
+    }
+    if (!player_inventory_slot_accepts(slot, cursor.item))
+      return false;
+    std::swap(target, cursor);
+    return true;
+  }
+  // Right click: pick up half, place one, or top up a matching stack by one.
+  if (cursor.empty()) {
+    if (target.empty())
+      return false;
+    const int half = (target.count + 1) / 2;
+    cursor = target;
+    cursor.count = half;
+    target.count -= half;
+    if (target.count <= 0)
+      target = ItemStack{};
+    return true;
+  }
+  return place_from_cursor(inventory, slot, true);
+}
+
+bool player_inventory_swap_with_hotbar(PlayerInventory* inventory, int slot, int hotbar_slot) {
+  if (inventory == nullptr || slot < 0 || slot >= kPlayerMenuSlots || hotbar_slot < 0 ||
+      hotbar_slot >= kHotbarSlots || !inventory->carried.empty())
+    return false;
+  const int hotbar_menu_slot = kHotbarMenuFirst + hotbar_slot;
+  if (slot == hotbar_menu_slot)
+    return false;
+  ItemStack& target = inventory->slots[slot];
+  ItemStack& source = inventory->slots[hotbar_menu_slot];
+  if (!source.empty() && !player_inventory_slot_accepts(slot, source.item))
+    return false;
+  if (target.item == source.item && target.count == source.count)
+    return false;
+  std::swap(target, source);
+  return true;
+}
+
+int seed_creative_inventory(PlayerInventory* inventory, bool keep_existing) {
+  if (inventory == nullptr)
+    return 0;
+  const mc::world::ItemRegistry& registry = mc::world::ItemRegistry::instance();
+  if (!keep_existing)
+    inventory->clear();
+  inventory->window = 0;
+  inventory->slots_reported = kPlayerMenuSlots;
+  inventory->held_slot = std::clamp(inventory->held_slot, 0, kHotbarSlots - 1);
+  static constexpr std::array<const char*, kHotbarSlots> kHotbar{
+      "minecraft:stone",     "minecraft:grass_block", "minecraft:dirt",
+      "minecraft:oak_planks", "minecraft:oak_log",     "minecraft:bricks",
+      "minecraft:sand",      "minecraft:obsidian",    "minecraft:glowstone",
+  };
+  static constexpr std::array<const char*, kMainSlots> kMain{
+      "minecraft:cobblestone",      "minecraft:stone_bricks",    "minecraft:glass",
+      "minecraft:sandstone",        "minecraft:gravel",          "minecraft:deepslate",
+      "minecraft:oak_leaves",       "minecraft:white_wool",      "minecraft:iron_block",
+      "minecraft:gold_block",       "minecraft:diamond_block",   "minecraft:emerald_block",
+      "minecraft:redstone_block",   "minecraft:bookshelf",       "minecraft:crafting_table",
+      "minecraft:furnace",          "minecraft:chest",           "minecraft:torch",
+      "minecraft:apple",            "minecraft:bread",           "minecraft:iron_pickaxe",
+      "minecraft:diamond_sword",    "minecraft:iron_helmet",     "minecraft:iron_chestplate",
+      "minecraft:iron_leggings",    "minecraft:iron_boots",      "minecraft:shield",
+  };
+  static constexpr std::array<int, kMainSlots> kMainCounts{
+      64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 1,
+      1,  1,  64, 16, 16, 1,  1,  1,  1,  1,  1,  1,
+  };
+  int written = 0;
+  const auto put = [&](int menu_slot, const char* name, int count) {
+    const auto id = registry.id_of(name);
+    if (!id || menu_slot < 0 || menu_slot >= kPlayerMenuSlots)
+      return;
+    if (keep_existing && !inventory->slots[menu_slot].empty())
+      return;
+    const int stack = std::min(count, stack_limit(*id));
+    if (stack <= 0)
+      return;
+    inventory->slots[menu_slot] = ItemStack{*id, stack};
+    ++written;
+  };
+  for (int i = 0; i < kHotbarSlots; ++i)
+    put(kHotbarMenuFirst + i, kHotbar[static_cast<std::size_t>(i)], 64);
+  for (int i = 0; i < kMainSlots; ++i)
+    put(kMainMenuFirst + i, kMain[static_cast<std::size_t>(i)],
+        kMainCounts[static_cast<std::size_t>(i)]);
+  return written;
 }
 
 bool read_item_stack(mc::net::Reader& reader, ItemStack* out, std::string* error) {

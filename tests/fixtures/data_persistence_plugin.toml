@@ -1,0 +1,5 @@
+name = "data-persistence"
+version = "1.0.0"
+api = 1
+library = "data-persistence"
+entry = "pmc_plugin_entry"

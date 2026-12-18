@@ -115,6 +115,12 @@ bool read_projected_item_stack(mc::net::Reader& r, const ProjectedItemMaps& maps
       maps.canonical_item(maps.context, static_cast<int32_t>(item));
   if (canonical_item < 0)
     return false;
+  // The same invariant the canonical reader enforces. A VarInt of 2^32-1
+  // narrows to -1, which `empty()` reports as empty and every downstream
+  // `count > max_stack_size()` test accepts.
+  if (count > static_cast<uint32_t>(
+                  mc::world::ItemRegistry::instance().max_stack_size(canonical_item)))
+    return false;
   out->item = canonical_item;
   out->count = static_cast<int32_t>(count);
 

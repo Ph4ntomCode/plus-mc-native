@@ -14,7 +14,8 @@ host table; loading it proves the host's advertised size covers that prefix.
 
 Run: plugin_loader_test.py /path/to/plusmc /path/to/greeter.dll /path/to/+mc-plugin.toml \
                     [/path/to/oldhost.dll /path/to/oldhost.toml \
-                     /path/to/refusing.dll /path/to/refusing.toml]
+                     /path/to/refusing.dll /path/to/refusing.toml \
+                     /path/to/truncated.dll /path/to/truncated.toml]
 """
 import json
 import os
@@ -50,7 +51,7 @@ def wait_for_log(path, needle, timeout=STEP_TIMEOUT):
     raise AssertionError(f"'{needle}' never reached the log: {read_log(path)[-1200:]}")
 
 
-def write_plugin(root, manifest_path, library, name=None, api=None, depends=None):
+def write_plugin(root, manifest_path, library, name=None, api=None, depends=None, entry=None):
     directory = os.path.join(root, "plugins", name or "greeter")
     os.makedirs(directory, exist_ok=True)
     with open(manifest_path, "r", encoding="utf-8") as fh:
@@ -59,6 +60,8 @@ def write_plugin(root, manifest_path, library, name=None, api=None, depends=None
         text = re.sub(r"^name\s*=.*$", f'name = "{name}"', text, flags=re.M)
     if api is not None:
         text = re.sub(r"^api\s*=.*$", f"api = {api}", text, flags=re.M)
+    if entry is not None:
+        text = re.sub(r"^entry\s*=.*$", f'entry = "{entry}"', text, flags=re.M)
     if depends is not None:
         text = text.rstrip("\n") + "\ndepends = [" + ", ".join(
             json.dumps(dep) for dep in depends) + "]\n"
@@ -123,6 +126,12 @@ def main():
         print("Usage: give both the refusing library and its manifest, or neither",
               file=sys.stderr)
         return 1
+    truncated_library = os.path.realpath(sys.argv[8]) if len(sys.argv) > 8 else None
+    truncated_manifest = os.path.realpath(sys.argv[9]) if len(sys.argv) > 9 else None
+    if (truncated_library is None) != (truncated_manifest is None):
+        print("Usage: give both the truncated-descriptor library and its manifest, or neither",
+              file=sys.stderr)
+        return 1
     env = wire_client.server_env(None)
     root = tempfile.mkdtemp(prefix="plusmc-plugin-loader-")
     try:
@@ -133,22 +142,39 @@ def main():
             write_plugin(root, oldhost_manifest, oldhost_library, name="oldhost")
         if refusing_library is not None:
             write_plugin(root, refusing_manifest, refusing_library, name="refusing")
+        if truncated_library is not None:
+            write_plugin(root, truncated_manifest, truncated_library, name="truncated")
+            write_plugin(root, truncated_manifest, truncated_library, name="partial",
+                         entry="pmc_partial_plugin_entry")
         log_path = os.path.join(root, "loader.log")
         proc, handle = start(binary, plugins_dir, log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.13.0 (25 commands, 9 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.13.0 (25 commands, 11 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(
                 log_path,
                 "[greeter] config: greeting=hello from config heartbeat_ticks=7 debug=1")
+            if truncated_library is not None:
+                wait_for_log(log_path, "plugins: loaded truncated 1.0.0 (0 commands, 0 listeners)")
+                wait_for_log(log_path, "truncated descriptor fixture: on_load called")
+                wait_for_log(log_path, "plugins: enabled truncated")
+                wait_for_log(log_path, "truncated descriptor fixture: on_enable called")
+                wait_for_log(log_path, "plugins: loaded partial 1.0.0 (0 commands, 0 listeners)")
+                wait_for_log(log_path, "plugins: enabled partial")
+            wait_for_log(log_path, "listening on")
             if refusing_library is not None:
-                # The fixture registered a tick listener and a command, then
-                # returned 1 from on_load. Both must be dropped before the
-                # module closes: a stale tick listener would crash the first
-                # pump, which the heartbeat below proves has run.
+                # The fixture registers sync handlers and two async callbacks,
+                # then refuses while the first callback is running. The host
+                # must retire and drain it before closing the module; the
+                # queued second callback must be skipped after CallGuard refuses.
+                wait_for_log(
+                    log_path,
+                    "[refusing] refusing fixture: first async callback started")
                 wait_for_log(log_path, "plugins: refusing: on_load refused the plugin (1)")
                 assert "plugins: loaded refusing" not in read_log(log_path)
+                assert "[refusing] refusing fixture: second async callback ran" not in read_log(
+                    log_path), "a queued callback ran after its plugin began retiring"
                 wait_for_log(log_path, "[greeter] heartbeat at tick", timeout=10.0)
                 assert proc.poll() is None, "the server died after refusing a plugin"
                 print("[A] a plugin that refused after registering was purged, not crashed",
@@ -173,6 +199,16 @@ def main():
         assert "plugins: unloaded greeter" in log, "the module was not unloaded"
         if oldhost_library is not None:
             assert "plugins: unloaded oldhost" in log, "the old-host module was not unloaded"
+        if truncated_library is not None:
+            assert "plugins: disabled truncated" in log, "the truncated descriptor was not disabled"
+            assert "truncated descriptor fixture: on_disable called" in log, \
+                "the truncated descriptor's on_disable callback did not run"
+            assert "plugins: unloaded truncated" in log, "the truncated module was not unloaded"
+            assert "plugins: disabled partial" in log, "the partial descriptor was not disabled"
+            assert "plugins: unloaded partial" in log, "the partial module was not unloaded"
+        if truncated_library is not None:
+            print("[A4] descriptors ending before and inside optional on_unload loaded, enabled, and shut down",
+                  flush=True)
         marker = "[greeter] data dir: "
         assert marker in log, f"the plugin's data directory was not reported: {log[-900:]}"
         plugin_data_dir = log.split(marker, 1)[1].splitlines()[0].strip()
@@ -241,6 +277,114 @@ def main():
             finally:
                 shutil.rmtree(dep_root, ignore_errors=True)
 
+        # A dependency may append a space-separated dotted-version range to
+        # its legacy name. A satisfied range keeps the normal dependency order.
+        ranged_root = tempfile.mkdtemp(prefix="plusmc-plugin-deps-range-")
+        try:
+            ranged_dir = write_plugin(ranged_root, manifest, library,
+                                      depends=["oldhost >=1.0 <2.0"])
+            write_plugin(ranged_root, oldhost_manifest, oldhost_library, name="oldhost")
+            ranged_log_path = os.path.join(ranged_root, "range.log")
+            proc, handle = start(binary, ranged_dir, ranged_log_path, env)
+            try:
+                wait_for_log(ranged_log_path, "plugins: enabled oldhost")
+                wait_for_log(ranged_log_path, "plugins: enabled greeter")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            ranged_log = read_log(ranged_log_path)
+            assert code == 0, f"satisfied dependency range exited {code}: {ranged_log[-900:]}"
+            assert "plugins: loaded greeter" in ranged_log
+            print("[C2] a satisfied dependency version range loaded", flush=True)
+        finally:
+            shutil.rmtree(ranged_root, ignore_errors=True)
+
+        # A syntactically valid but unsatisfied range refuses only the
+        # dependent after the dependency itself has loaded.
+        mismatch_root = tempfile.mkdtemp(prefix="plusmc-plugin-deps-mismatch-")
+        try:
+            mismatch_dir = write_plugin(mismatch_root, manifest, library,
+                                        depends=["oldhost >=2.0"])
+            write_plugin(mismatch_root, oldhost_manifest, oldhost_library, name="oldhost")
+            mismatch_log_path = os.path.join(mismatch_root, "mismatch.log")
+            proc, handle = start(binary, mismatch_dir, mismatch_log_path, env)
+            try:
+                wait_for_log(mismatch_log_path,
+                             "depends on 'oldhost >=2.0', but version 1.0.0 is incompatible")
+                wait_for_log(mismatch_log_path, "plugins: 1 loaded, 1 failed")
+                wait_for_log(mismatch_log_path, "listening on")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            mismatch_log = read_log(mismatch_log_path)
+            assert code == 0, f"mismatched dependency stopped server (rc {code})"
+            assert "plugins: loaded greeter" not in mismatch_log
+            print("[C3] an unsatisfied dependency version range refused its dependent", flush=True)
+        finally:
+            shutil.rmtree(mismatch_root, ignore_errors=True)
+
+        # A malformed range is a manifest error and is refused before either
+        # plugin is loaded.
+        malformed_root = tempfile.mkdtemp(prefix="plusmc-plugin-deps-malformed-")
+        try:
+            malformed_dir = write_plugin(malformed_root, manifest, library,
+                                         depends=["oldhost >=bogus"])
+            write_plugin(malformed_root, oldhost_manifest, oldhost_library, name="oldhost")
+            malformed_log_path = os.path.join(malformed_root, "malformed.log")
+            proc, handle = start(binary, malformed_dir, malformed_log_path, env)
+            try:
+                wait_for_log(malformed_log_path, "bad dependency range '>=bogus'")
+                wait_for_log(malformed_log_path, "plugins: 1 loaded, 1 failed")
+                wait_for_log(malformed_log_path, "listening on")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            malformed_log = read_log(malformed_log_path)
+            assert code == 0, f"malformed dependency stopped server (rc {code})"
+            assert "plugins: loaded oldhost" in malformed_log
+            print("[C4] a malformed dependency version range was refused", flush=True)
+        finally:
+            shutil.rmtree(malformed_root, ignore_errors=True)
+
+        # Unsupported operators are malformed rather than an implicit exact
+        # comparison, so they fail before either plugin is loaded.
+        bad_operator_root = tempfile.mkdtemp(prefix="plusmc-plugin-deps-operator-")
+        try:
+            bad_operator_dir = write_plugin(bad_operator_root, manifest, library,
+                                            depends=["oldhost ~=1.0"])
+            write_plugin(bad_operator_root, oldhost_manifest, oldhost_library, name="oldhost")
+            bad_operator_log_path = os.path.join(bad_operator_root, "operator.log")
+            proc, handle = start(binary, bad_operator_dir, bad_operator_log_path, env)
+            try:
+                wait_for_log(bad_operator_log_path, "bad dependency range '~=1.0'")
+                wait_for_log(bad_operator_log_path, "plugins: 1 loaded, 1 failed")
+                wait_for_log(bad_operator_log_path, "listening on")
+            except BaseException:
+                handle.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise
+            code = stop(proc, handle)
+            bad_operator_log = read_log(bad_operator_log_path)
+            assert code == 0, f"unsupported dependency operator stopped server (rc {code})"
+            assert "plugins: loaded oldhost" in bad_operator_log
+            print("[C5] an unsupported dependency version operator was refused", flush=True)
+        finally:
+            shutil.rmtree(bad_operator_root, ignore_errors=True)
+
         # A dependency that is not in the tree refuses its dependent, and only
         # its dependent: the server still reaches the listener and exits clean.
         missing_root = tempfile.mkdtemp(prefix="plusmc-plugin-missing-")
@@ -286,6 +430,40 @@ def main():
             print("[E] a dependency cycle was named and refused", flush=True)
         finally:
             shutil.rmtree(cycle_root, ignore_errors=True)
+
+        # A cycle spanning multiple plugins must refuse every member and name
+        # the complete cycle, rather than loading whichever candidate happens
+        # to be visited first.
+        if oldhost_library is not None:
+            multi_cycle_root = tempfile.mkdtemp(prefix="plusmc-plugin-multi-cycle-")
+            try:
+                multi_cycle_dir = write_plugin(
+                    multi_cycle_root, manifest, library, depends=["oldhost"])
+                write_plugin(multi_cycle_root, oldhost_manifest, oldhost_library,
+                             name="oldhost", depends=["greeter"])
+                multi_cycle_log = os.path.join(multi_cycle_root, "multi-cycle.log")
+                proc, handle = start(binary, multi_cycle_dir, multi_cycle_log, env)
+                try:
+                    wait_for_log(
+                        multi_cycle_log,
+                        "dependency cycle: greeter -> oldhost -> greeter")
+                    wait_for_log(multi_cycle_log, "plugins: 0 loaded, 2 failed")
+                    wait_for_log(multi_cycle_log, "listening on")
+                except BaseException:
+                    handle.close()
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    raise
+                code = stop(proc, handle)
+                multi_cycle_text = read_log(multi_cycle_log)
+                assert code == 0, (
+                    f"a multi-plugin dependency cycle stopped the server (rc {code})")
+                assert "plugins: loaded greeter" not in multi_cycle_text
+                assert "plugins: loaded oldhost" not in multi_cycle_text
+                print("[E2] a two-plugin dependency cycle was refused as a unit", flush=True)
+            finally:
+                shutil.rmtree(multi_cycle_root, ignore_errors=True)
 
         # A malformed config refuses the plugin with the file and line; the
         # server still reaches the listener instead of starting half-configured.

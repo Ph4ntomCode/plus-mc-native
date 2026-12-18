@@ -204,11 +204,18 @@ const ServerProfile* selected_server(const ServerStore& store) {
 }
 
 std::string profile_directory_name(std::string_view host, std::uint16_t port) {
-  std::string name(host);
-  for (char& ch : name) {
-    if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' ||
-          ch == '_'))
-      ch = '_';
+  // Escape '%' too, so IPv6, zone IDs and literal underscores cannot alias.
+  constexpr char hex[] = "0123456789ABCDEF";
+  std::string name;
+  for (const unsigned char ch : host) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_') {
+      name += static_cast<char>(ch);
+    } else {
+      name += '%';
+      name += hex[ch >> 4];
+      name += hex[ch & 15];
+    }
   }
   return name + "_" + std::to_string(port);
 }
@@ -218,10 +225,27 @@ std::filesystem::path server_profile_path(const std::filesystem::path& cache,
   return cache / profile_directory_name(server.host, server.port);
 }
 
+static std::string read_revision_marker(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) ||
+      std::filesystem::file_size(path, ec) != 65)
+    return {};
+  std::ifstream in(path, std::ios::binary);
+  std::string hash;
+  if (!std::getline(in, hash) || hash.size() != 64 ||
+      hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+    return {};
+  return hash;
+}
+
 std::string active_revision(const std::filesystem::path& profile) {
-  std::ifstream in(profile / "active", std::ios::binary);
-  std::string sha;
-  if (!(in >> sha) || sha.size() != 64)
+  std::error_code ec;
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(profile, ec)))
+    return {};
+  const auto sha = read_revision_marker(profile / "active");
+  if (sha.empty() ||
+      !std::filesystem::is_directory(std::filesystem::symlink_status(profile / sha, ec)) ||
+      read_revision_marker(profile / sha / ".plusmc-installed") != sha)
     return {};
   return sha;
 }
@@ -229,18 +253,14 @@ std::string active_revision(const std::filesystem::path& profile) {
 std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profile) {
   std::vector<RevisionInfo> revisions;
   std::error_code ec;
-  if (!std::filesystem::is_directory(profile, ec))
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(profile, ec)))
     return revisions;
   for (const auto& entry : std::filesystem::directory_iterator(profile, ec)) {
     if (ec)
       break;
     const std::string name = entry.path().filename().string();
-    if (name.size() != 64 || !entry.is_directory(ec) ||
-        !std::filesystem::is_regular_file(entry.path() / ".plusmc-installed", ec))
-      continue;
-    if (!std::all_of(name.begin(), name.end(), [](unsigned char ch) {
-          return std::isxdigit(ch) != 0;
-        }))
+    if (name.size() != 64 || !std::filesystem::is_directory(entry.symlink_status(ec)) ||
+        read_revision_marker(entry.path() / ".plusmc-installed") != name)
       continue;
     const auto modified = std::filesystem::last_write_time(entry.path(), ec);
     revisions.push_back(RevisionInfo{name, false, ec ? 0 : file_time_seconds(modified)});
@@ -255,8 +275,6 @@ std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profi
   const std::string active = active_revision(profile);
   for (RevisionInfo& revision : revisions)
     revision.active = !active.empty() && revision.sha256 == active;
-  if (active.empty() && !revisions.empty())
-    revisions.back().active = true;
   return revisions;
 }
 
@@ -359,6 +377,8 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store,
       }
     } else if (key == "description")
       current.description = value;
+    else if (key == "author_key")
+      current.author_key = value;
     else if (key == "last_status")
       current.last_status = value;
     else if (key == "last_error")
@@ -387,11 +407,9 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store,
   }
   if (!finish())
     return false;
-  if (loaded.servers.empty())
-    loaded = default_server_store();
   if (const ServerProfile* selected = find_server(loaded, selected_key))
     loaded.selected = server_key(*selected);
-  else
+  else if (!loaded.servers.empty())
     loaded.selected = server_key(loaded.servers.front());
   *store = std::move(loaded);
   return true;
@@ -420,6 +438,7 @@ bool save_servers(const std::filesystem::path& path, const ServerStore& store,
     out << "host = " << quote_value(server.host) << "\n";
     out << "port = " << server.port << "\n";
     out << "description = " << quote_value(server.description) << "\n";
+    out << "author_key = " << quote_value(server.author_key) << "\n";
     out << "last_status = " << quote_value(server.last_status) << "\n";
     out << "last_error = " << quote_value(server.last_error) << "\n";
     out << "pack_id = " << quote_value(server.pack_id) << "\n";

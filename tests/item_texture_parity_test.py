@@ -46,10 +46,11 @@ def flat_expected(items: ItemTextures, name: str, size: int = 16):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--assets", "--jar", dest="source", type=Path,
-                        help="prepared asset tree or client jar")
+                        help="installed client jar")
+    parser.add_argument("--version", help="installed game profile to check")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parent.parent
-    source = args.source or find_texture_source(repo)
+    source = args.source or find_texture_source(repo, args.version)
     if source is None or not source.exists():
         print("skip: no client assets for item textures")
         return 77

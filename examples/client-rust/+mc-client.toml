@@ -1,0 +1,8 @@
+name = "rust-hud"
+version = "1.0.0"
+api = 1
+kind = "client"
+library = "rust-hud"
+entry = "pmc_client_mod_entry"
+author = "+MC"
+description = "Rust client HUD sample: tick log and magenta overlay"

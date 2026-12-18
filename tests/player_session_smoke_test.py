@@ -4,17 +4,25 @@
 
 This is deliberately an integration smoke test: it starts the server, joins as
 a player, receives and renders the world, and checks every frame plus the
-inventory sheet. The overworld case also opens the chest GUI. The wall-clock
-budget is a fixed outer timeout so a hung server or renderer fails instead of
-blocking CTest indefinitely.
+inventory sheet. The overworld case also opens the chest GUI.
+
+The budget is a stall window, not a clock. A fixed 180 s timeout measured the
+machine: under a full `ctest -j 4` the overworld case once spent 226 s without
+anything hanging, while finishing in about 20 s alone. Each run is bounded by
+the server's world-tick count instead (its metrics export, written into the
+run's output directory), which is the clock every stage here waits on: a run
+keeps going while that count moves, fails when it has been quiet for
+`STALL_SECONDS`, and is killed there with the server it started.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,10 +37,16 @@ sys.path.insert(0, str(REPO / "tests"))
 
 from block_textures import find_texture_source  # noqa: E402
 from player_session import (  # noqa: E402
-    SAMPLE_COUNTS, SAMPLE_DISPLAY_NAMES, SAMPLE_ITEMS, pixels_differing,
+    METRICS_NAME, SAMPLE_COUNTS, SAMPLE_DISPLAY_NAMES, SAMPLE_ITEMS,
+    pixels_differing,
 )
+from wire_client import TickClock  # noqa: E402
 
-BUDGET_SECONDS = 180
+# `--metrics-file` appends one record a second, so a stalled read is coarse.
+# The tick loop is 20/s; two minutes without a new reading is a hang, not a
+# slow stage, at every load this suite has been run under.
+STALL_SECONDS = 120.0
+POLL_SECONDS = 0.5
 SKIPPED_FRAME_MIN_PIXELS = 100
 CASES = (
     ("overworld", "minecraft:overworld", True),
@@ -187,6 +201,56 @@ def check_case(out_dir: pathlib.Path, output: str, dimension: str,
     check_placement(out_dir, output, dimension)
 
 
+def run_session(command: list[str], out_dir: pathlib.Path,
+                label: str) -> tuple[int, str, float]:
+    """Run one player_session, bounded by the server's progress, not the clock.
+
+    The world tick is the clock this run actually advances on: every stage here
+    waits for a packet, a chunk batch or a world update, and a contender only
+    makes the tick count move more slowly. So the run is bounded by that count
+    (`METRICS_NAME`, appended by the session's own server) through `TickClock`:
+    a stalled tick count is a real hang, while a slow box just runs longer.
+
+    A renderer hang does not move the tick count either way, so CTest's own
+    `TIMEOUT` remains the outer backstop for that one. The stalled child is
+    killed as a process group so the server it started cannot outlive it, and
+    its output is written unbuffered so the failure is readable.
+    """
+    log_path = out_dir / "session.log"
+    clock = TickClock(out_dir / METRICS_NAME, STALL_SECONDS)
+    started = time.monotonic()
+    stalled = False
+    with log_path.open("w", encoding="utf-8") as log:
+        proc = subprocess.Popen(
+            command, cwd=REPO, stdout=log, stderr=subprocess.STDOUT, text=True,
+            start_new_session=True,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        try:
+            while proc.poll() is None:
+                clock.sample()
+                if clock.stalled():
+                    stalled = True
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # it exited between the check and the kill
+                    proc.wait(timeout=30)
+                    break
+                time.sleep(POLL_SECONDS)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=30)
+    elapsed = time.monotonic() - started
+    output = log_path.read_text(errors="replace")
+    if stalled:
+        print(output[-6000:], file=sys.stderr, flush=True)
+        raise SmokeFailure(
+            f"{label}: the server's world tick was quiet for "
+            f"{STALL_SECONDS:.0f}s; killed the session and its server")
+    return proc.returncode, output, elapsed
+
+
 def run_negative_place_back(binary: pathlib.Path, keep: bool) -> int:
     """Run a real session with place-back skipped and require rejection."""
     root = pathlib.Path(tempfile.mkdtemp(prefix="plusmc-smoke-negative-"))
@@ -203,19 +267,13 @@ def run_negative_place_back(binary: pathlib.Path, keep: bool) -> int:
         print(f"artifacts kept at {root}", file=sys.stderr)
         return 1
 
-    started = time.monotonic()
     try:
-        result = subprocess.run(
-            command, cwd=REPO, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=BUDGET_SECONDS)
-    except subprocess.TimeoutExpired as exc:
-        print((exc.stdout or "")[-6000:], file=sys.stderr)
-        return fail(f"negative: player_session exceeded {BUDGET_SECONDS}s")
-    elapsed = time.monotonic() - started
-    output = result.stdout or ""
+        returncode, output, elapsed = run_session(command, out_dir, "negative")
+    except SmokeFailure as exc:
+        return fail(str(exc))
     print(output[-12000:], flush=True)
-    if result.returncode != 0:
-        return fail(f"negative: player_session exited {result.returncode}")
+    if returncode != 0:
+        return fail(f"negative: player_session exited {returncode}")
     if "place back skipped: --skip-place-back" not in output:
         return fail("negative: session did not report skipping place-back")
     try:
@@ -257,27 +315,14 @@ def run_case(binary: pathlib.Path, root: pathlib.Path, dimension: str,
     if expect_container:
         command.append("--container")
     print("$ " + " ".join(command), flush=True)
-    started = time.monotonic()
-    try:
-        result = subprocess.run(
-            command, cwd=REPO, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=BUDGET_SECONDS)
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or ""
-        print(output[-6000:], file=sys.stderr)
-        raise SmokeFailure(
-            f"{dimension}: player_session exceeded {BUDGET_SECONDS}s") from exc
-    elapsed = time.monotonic() - started
-    output = result.stdout or ""
+    returncode, output, elapsed = run_session(command, out_dir, dimension)
     print(output[-12000:], flush=True)
-    if result.returncode != 0:
-        raise SmokeFailure(f"{dimension}: player_session exited {result.returncode}")
-    if elapsed > BUDGET_SECONDS:
-        raise SmokeFailure(
-            f"{dimension}: player_session took {elapsed:.1f}s > {BUDGET_SECONDS}s")
+    if returncode != 0:
+        raise SmokeFailure(f"{dimension}: player_session exited {returncode}")
     check_case(out_dir, output, dimension, dimension_name, expect_container)
     print(f"{dimension}: {len(COMMON_FRAMES) + expect_container} outputs "
-          f"in {elapsed:.1f}s", flush=True)
+          f"in {elapsed:.1f}s ({STALL_SECONDS:.0f}s without a world tick "
+          f"is the failure)", flush=True)
 
 
 def main() -> int:
@@ -296,7 +341,7 @@ def main() -> int:
         return 1
     source = find_texture_source(REPO)
     if source is None:
-        print("SKIP: no client assets (run tools/vanilla_assets.py or set PLUSMC_ASSETS)")
+        print("SKIP: no client assets (set PLUSMC_MINECRAFT_DIR to the installed game)")
         return 77
     if args.negative_place_back:
         return run_negative_place_back(binary, args.keep)
