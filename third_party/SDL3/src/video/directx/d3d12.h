@@ -20,6 +20,7 @@
 #endif
 
 #include "rpc.h"
+
 #include "rpcndr.h"
 
 #ifndef __RPCNDR_H_VERSION__
@@ -27,8 +28,9 @@
 #endif /* __RPCNDR_H_VERSION__ */
 
 #ifndef COM_NO_WINDOWS_H
-#include "ole2.h"
 #include "windows.h"
+
+#include "ole2.h"
 #endif /*COM_NO_WINDOWS_H*/
 
 #ifndef __d3d12_h__
@@ -500,11 +502,15 @@ typedef interface ID3D12GBVDiagnostics ID3D12GBVDiagnostics;
 #endif /* __ID3D12GBVDiagnostics_FWD_DEFINED__ */
 
 /* header files for imported files */
-#include "d3dcommon.h"
-#include "dxgicommon.h"
-#include "dxgiformat.h"
 #include "oaidl.h"
+
 #include "ocidl.h"
+
+#include "dxgicommon.h"
+
+#include "dxgiformat.h"
+
+#include "d3dcommon.h"
 
 #ifdef __cplusplus
 extern "C" {

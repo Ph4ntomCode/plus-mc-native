@@ -247,6 +247,7 @@
 #define SDL_INTERNAL
 
 #include <SDL3/SDL.h>
+
 #include <SDL3/SDL_intrin.h>
 
 #define SDL_MAIN_NOIMPL // don't drag in header-only implementation of SDL_main
@@ -257,8 +258,9 @@
 extern "C" {
 #endif
 
-#include "SDL_hashtable.h"
 #include "SDL_utils_c.h"
+
+#include "SDL_hashtable.h"
 
 /* SDL_ExitProcess is not declared in any public header, although
    it is shared between some parts of SDL, because we don't want

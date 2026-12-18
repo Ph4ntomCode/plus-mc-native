@@ -3166,12 +3166,17 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             click_button(1); // Cancel.
           break;
         case 36:
-          if (check(menu.dialog == ServerDialog::None, "the server dialog Cancel did not close it"))
+          if (check(menu.dialog == ServerDialog::None,
+                    "the server dialog Cancel did not close it")) {
+            // Queue Refresh and Cancel in the same frame: no poll runs between the two events,
+            // so the probe cannot finish and persist servers.toml before Cancel kills it.
             click_button(5); // Refresh; its background probe disables other buttons.
+            click_button(6); // Cancel (footer); enabled while the probe runs.
+          }
           break;
         case 37:
-          if (check(menu.screen == MenuScreen::Multiplayer, "Refresh left the Multiplayer screen"))
-            click_button(6); // Cancel (footer); enabled while the probe runs.
+          check(menu.screen == MenuScreen::Title,
+                "Refresh followed by Cancel did not return to the title");
           break;
         case 38: {
           MenuSettings saved;

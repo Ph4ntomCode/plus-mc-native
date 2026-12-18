@@ -25,8 +25,9 @@
 #define SDL_fribidi_h_
 
 #ifdef HAVE_FRIBIDI_H
-#include <fribidi.h>
 #include <sys/types.h> // for ssize_t
+
+#include <fribidi.h>
 
 typedef FriBidiStrIndex (*SDL_FriBidiUnicodeToCharset)(FriBidiCharSet, const FriBidiChar *, FriBidiStrIndex, char *);
 typedef FriBidiStrIndex (*SDL_FriBidiCharsetToUnicode)(FriBidiCharSet, const char *, FriBidiStrIndex, FriBidiChar *);

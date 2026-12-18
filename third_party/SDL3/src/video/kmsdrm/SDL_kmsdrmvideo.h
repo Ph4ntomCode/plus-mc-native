@@ -28,13 +28,19 @@
 
 #include "../SDL_sysvideo.h"
 
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
 #include <fcntl.h>
-#include <gbm.h>
+
 #include <unistd.h>
+
 #include <xf86drm.h>
+
 #include <xf86drmMode.h>
+
+#include <gbm.h>
+
+#include <EGL/egl.h>
+
+#include <EGL/eglext.h>
 
 #ifndef DRM_FORMAT_MOD_INVALID
 #define DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffULL

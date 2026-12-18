@@ -22,8 +22,9 @@
 
 #ifdef HAVE_GAMEINPUT_H
 
-#include "SDL_gameinput.h"
 #include "SDL_windows.h"
+
+#include "SDL_gameinput.h"
 
 static SDL_SharedObject *g_hGameInputDLL;
 static IGameInput *g_pGameInput;

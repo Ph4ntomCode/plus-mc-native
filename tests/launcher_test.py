@@ -64,13 +64,14 @@ def serve(directory: Path) -> tuple[http.server.ThreadingHTTPServer, int]:
 
 
 def start_server(binary: Path, config: Path, mods: Path | None, public_key: Path | None,
-                 *extra: str, port: int = 0) -> tuple[subprocess.Popen, Path]:
+                 *extra: str, port: int = 0, data: Path | None = None) -> tuple[subprocess.Popen, Path]:
     config.mkdir(parents=True, exist_ok=True)
     log = config / "server.log"
     handle = log.open("w")
     command = [str(binary), "--host", HOST, "--port", str(port), "--protocol", "777",
                "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
-               "--view-distance", "1", "--data", str(DATA), "--config-dir", str(config),
+               "--view-distance", "1", "--data", str(data if data is not None else DATA),
+               "--config-dir", str(config),
                "--accept-eula"]
     if mods is not None:
         command += ["--mods", str(mods)]

@@ -23,10 +23,13 @@
 #ifndef SDL_x11dyn_h_
 #define SDL_x11dyn_h_
 
-#include <X11/Xatom.h>
 #include <X11/Xlib.h>
-#include <X11/Xresource.h>
+
 #include <X11/Xutil.h>
+
+#include <X11/Xatom.h>
+
+#include <X11/Xresource.h>
 
 #ifdef SDL_VIDEO_DRIVER_X11_HAS_XKBLIB
 #include <X11/XKBlib.h>
@@ -39,12 +42,15 @@
 #endif
 
 #include <X11/Xproto.h>
+
 #include <X11/extensions/Xext.h>
 
 #ifndef NO_SHARED_MEMORY
-#include <X11/extensions/XShm.h>
 #include <sys/ipc.h>
+
 #include <sys/shm.h>
+
+#include <X11/extensions/XShm.h>
 #endif
 
 #ifdef SDL_VIDEO_DRIVER_X11_XCURSOR

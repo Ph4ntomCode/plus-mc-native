@@ -124,9 +124,11 @@
 #define MINGW32_FORCEALIGN
 #endif
 
-#include <basetyps.h> // for REFIID with broken mingw.org headers
-#include <mmreg.h>
 #include <windows.h>
+
+#include <basetyps.h> // for REFIID with broken mingw.org headers
+
+#include <mmreg.h>
 
 // Routines to convert from UTF8 to native Windows text
 #define WIN_StringToUTF8W(S) SDL_iconv_string("UTF-8", "UTF-16LE", (const char *)(S), (SDL_wcslen(S) + 1) * sizeof(WCHAR))

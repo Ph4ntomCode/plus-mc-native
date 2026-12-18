@@ -25,12 +25,16 @@
 #define SDL_waylandevents_h_
 
 #include "../../events/SDL_keymap_c.h"
+
 #include "../../events/SDL_mouse_c.h"
+
 #include "../../events/SDL_pen_c.h"
 
-#include "SDL_waylanddatamanager.h"
 #include "SDL_waylandvideo.h"
+
 #include "SDL_waylandwindow.h"
+
+#include "SDL_waylanddatamanager.h"
 
 enum SDL_WaylandAxisEvent
 {

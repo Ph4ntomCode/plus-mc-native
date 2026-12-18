@@ -28,8 +28,9 @@
 #ifdef HAVE_XINPUT_H
 #if defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES)
 // Xbox supports an XInput wrapper which is a C++-only header...
-#include <XInputOnGameInput.h>
 #include <math.h> // Required to compile with recent MSVC...
+
+#include <XInputOnGameInput.h>
 using namespace XInputOnGameInput;
 #else
 #include <xinput.h>

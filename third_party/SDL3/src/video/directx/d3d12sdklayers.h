@@ -20,6 +20,7 @@
 #endif
 
 #include "rpc.h"
+
 #include "rpcndr.h"
 
 #ifndef __RPCNDR_H_VERSION__
@@ -27,8 +28,9 @@
 #endif /* __RPCNDR_H_VERSION__ */
 
 #ifndef COM_NO_WINDOWS_H
-#include "ole2.h"
 #include "windows.h"
+
+#include "ole2.h"
 #endif /*COM_NO_WINDOWS_H*/
 
 #ifndef __d3d12sdklayers_h__
@@ -169,9 +171,11 @@ typedef interface ID3D12InfoQueue1 ID3D12InfoQueue1;
 #endif /* __ID3D12InfoQueue1_FWD_DEFINED__ */
 
 /* header files for imported files */
-#include "d3d12.h"
 #include "oaidl.h"
+
 #include "ocidl.h"
+
+#include "d3d12.h"
 
 #ifdef __cplusplus
 extern "C" {

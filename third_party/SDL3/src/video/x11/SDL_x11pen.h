@@ -25,8 +25,9 @@
 
 // Pressure-sensitive pen support for X11.
 
-#include "../../events/SDL_pen_c.h"
 #include "SDL_x11video.h"
+
+#include "../../events/SDL_pen_c.h"
 
 // Prep pen support (never fails; pens simply won't be added if there's a problem).
 extern void X11_InitPen(SDL_VideoDevice *_this);

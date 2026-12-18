@@ -69,7 +69,7 @@ def check_layout_against_c_header(repo, root):
     cpp = checked([binary]).stdout
     rust = checked(
         ["cargo", "test", "--offline", "--manifest-path", repo / "sdk/rust/Cargo.toml",
-         "--test", "layout", "--", "--nocapture"],
+         "--target-dir", root / "layout-target", "--test", "layout", "--", "--nocapture"],
         cwd=repo,
     ).stdout
     cpp_lines = [
@@ -90,9 +90,10 @@ def check_layout_against_c_header(repo, root):
     print(f"[ok] Rust ABI 1 layout matches C/C++ headers ({len(rust_lines)} size/offset rows)")
 
 
-def run_cargo_checks(repo):
+def run_cargo_checks(repo, target_dir):
     result = checked(
-        ["cargo", "test", "--offline", "--manifest-path", repo / "sdk/rust/Cargo.toml", "--workspace"],
+        ["cargo", "test", "--offline", "--manifest-path", repo / "sdk/rust/Cargo.toml",
+         "--target-dir", target_dir, "--workspace"],
         cwd=repo,
     )
     if "test result: FAILED" in result.stdout:
@@ -242,7 +243,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="plusmc-rust-sdk-") as temporary:
         root = Path(temporary)
         check_layout_against_c_header(repo, root)
-        run_cargo_checks(repo)
+        run_cargo_checks(repo, root / "workspace-target")
         check_no_platform_imports(repo)
 
         client_target = root / "client-target"

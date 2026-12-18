@@ -22,11 +22,15 @@
 #ifndef SDL_hidapihaptic_c_h_
 #define SDL_hidapihaptic_c_h_
 
-#include "../../joystick/SDL_joystick_c.h"  // accessing _SDL_JoystickDriver
-#include "../../joystick/SDL_sysjoystick.h" // accessing _SDL_Joystick
-#include "../SDL_syshaptic.h"
 #include "SDL3/SDL_haptic.h"
+
 #include "SDL3/SDL_joystick.h"
+
+#include "../SDL_syshaptic.h"
+
+#include "../../joystick/SDL_joystick_c.h" // accessing _SDL_JoystickDriver
+
+#include "../../joystick/SDL_sysjoystick.h" // accessing _SDL_Joystick
 
 #define SDL_HAPTIC_HIDAPI_LG4FF
 
