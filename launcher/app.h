@@ -19,7 +19,7 @@ public:
   bool save(ServerStore updated, std::string& error);
   void connect(const ServerProfile& server, bool direct);
   void refresh();
-  void cancel_probe();
+  bool cancel_probe();
   bool probing() const;
   bool busy() const;
   std::string poll();

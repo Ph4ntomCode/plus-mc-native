@@ -20,7 +20,6 @@
 #endif
 
 #include "rpc.h"
-
 #include "rpcndr.h"
 
 #ifndef __RPCNDR_H_VERSION__
@@ -172,11 +171,9 @@ typedef interface ID3D12InfoQueue1 ID3D12InfoQueue1;
 
 /* header files for imported files */
 #include "oaidl.h"
-
 #include "ocidl.h"
 
 #include "d3d12.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif

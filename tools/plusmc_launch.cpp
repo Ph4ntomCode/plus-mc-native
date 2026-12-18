@@ -493,15 +493,18 @@ struct ScratchDirectory {
     if (!path.empty())
       fs::remove_all(path, ignored);
   }
-  bool reserve(const fs::path& destination, std::string* error) {
+  bool reserve(const fs::path& anchor, std::string* error) {
+    const fs::path parent = anchor.parent_path();
     std::error_code ec;
-    fs::create_directories(destination.parent_path(), ec);
+    fs::create_directories(parent, ec);
     if (ec) {
       *error = "cannot create profile: " + ec.message();
       return false;
     }
+    // Keep scratch names short: nested package-set staging sits under 64-byte
+    // SHA-256 directory names and must stay below Windows MAX_PATH.
     fs::path reserved;
-    if (!mc::modapi::detail::reserve_package_directory(destination, ".partial-", &reserved, error))
+    if (!mc::modapi::detail::reserve_package_directory(parent / ".t", "-", &reserved, error))
       return false;
     path = std::move(reserved);
     return true;

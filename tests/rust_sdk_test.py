@@ -136,9 +136,7 @@ def host_suffix():
     return ".dll" if sys.platform == "win32" else ".dylib" if sys.platform == "darwin" else ".so"
 
 
-def inspect_client_library(library):
-    lib = ctypes.CDLL(str(library))
-
+def _check_client_library(lib):
     class ClientModule(ctypes.Structure):
         _fields_ = [
             ("struct_size", ctypes.c_uint32),
@@ -167,6 +165,21 @@ def inspect_client_library(library):
     rc = load(None, ctypes.byref(data))
     assert rc == -1, f"null host table should be refused, got {rc}"
     print("[ok] Rust client mod exports the ABI 1 descriptor and refuses a null host")
+
+
+def inspect_client_library(library):
+    lib = ctypes.CDLL(str(library))
+    try:
+        _check_client_library(lib)
+    finally:
+        if sys.platform == "win32":
+            # ctypes does not unload Windows DLLs on destruction; release the
+            # handle so TemporaryDirectory can remove rust_hud.dll.
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.FreeLibrary.argtypes = [ctypes.c_void_p]
+            kernel32.FreeLibrary.restype = ctypes.c_int
+            if not kernel32.FreeLibrary(ctypes.c_void_p(lib._handle)):
+                raise ctypes.WinError(ctypes.get_last_error())
 
 
 def verify_live_server(server, repo, server_library, root):

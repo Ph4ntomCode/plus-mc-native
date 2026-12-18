@@ -479,6 +479,7 @@ def main() -> int:
         assert scripted.returncode == 0, (scripted.returncode, scripted.stdout, scripted.stderr)
         report = json.loads(scripted.stdout)
         assert report["ok"] is True and report["menu_input_ok"] is True, report
+        assert report["menu_probe_cancelled"] is True, report
         assert report["menu_error"] == "", report
         assert report["menu_checks"] >= 28, report
         assert report["menu_checks_passed"] == report["menu_checks"], report
@@ -505,6 +506,9 @@ def main() -> int:
         # settings directory holds only text settings — no copied pictures or
         # game resources.
         assert snapshot(lang_install) == install_before, "the menu wrote into the game install"
+        # Refresh queues a probe and Cancel kills and waits for it before the
+        # screen closes; run() then waits for the client, so every probe writer
+        # has stopped before the strict persisted-file set is checked.
         files = sorted(str(path.relative_to(input_settings))
                        for path in input_settings.rglob("*") if path.is_file())
         assert files == ["client-options.txt", "launcher.toml"], files

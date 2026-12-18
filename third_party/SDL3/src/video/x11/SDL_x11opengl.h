@@ -27,7 +27,6 @@
 #include <SDL3/SDL_opengl.h>
 
 #include <GL/glx.h>
-
 typedef void (*__GLXextFuncPtr)(void);
 
 typedef enum SDL_GLSwapIntervalTearBehavior

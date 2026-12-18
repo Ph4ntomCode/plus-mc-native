@@ -831,7 +831,9 @@ int main(int argc, char** argv) {
                 << ",\"mod_ticks\":" << window_summary.mod_ticks
                 << ",\"mod_frames\":" << window_summary.mod_frames
                 << ",\"menu_input_ok\":" << (window_summary.menu_input_ok ? "true" : "false")
-                << ",\"menu_error\":\"" << json_escape(window_summary.menu_error) << "\""
+                << ",\"menu_probe_cancelled\":"
+                << (window_summary.menu_probe_cancelled ? "true" : "false") << ",\"menu_error\":\""
+                << json_escape(window_summary.menu_error) << "\""
                 << ",\"menu_checks\":" << window_summary.menu_checks
                 << ",\"menu_checks_passed\":" << window_summary.menu_checks_passed
                 << ",\"local_container_input_ok\":"

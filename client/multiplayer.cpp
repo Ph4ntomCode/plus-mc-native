@@ -215,6 +215,7 @@ bool Multiplayer::activate(int button) {
     break;
   case 5:
     menu.status.clear();
+    probe_cancelled_ = false;
     if (session.reload(menu.status)) {
       menu.server = -1;
       sync();
@@ -224,7 +225,7 @@ bool Multiplayer::activate(int button) {
     }
     break;
   case 6:
-    session.cancel_probe();
+    probe_cancelled_ = session.cancel_probe();
     return true;
   }
   return false;

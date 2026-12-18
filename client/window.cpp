@@ -900,6 +900,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int menu_checks = 0;
   int menu_checks_passed = 0;
   bool menu_input_done = false;
+  bool menu_probe_cancelled = false;
   std::string menu_error;
   const auto open_worlds = [&]() {
     worlds = std::make_unique<Singleplayer>(menu, window, render_width, render_height,
@@ -3572,8 +3573,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           if (!worlds->launch && worlds->event(event))
             back_to_title();
         } else if (multiplayer) {
-          if (multiplayer->event(event))
+          if (multiplayer->event(event)) {
+            if (options.menu_input_smoke && multiplayer->probe_cancelled())
+              menu_probe_cancelled = true;
             back_to_title();
+          }
         } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
           menu.hovered = hit_at(event.motion.x, event.motion.y);
           int width = render_width, height = render_height;
@@ -3906,6 +3910,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   if (options.menu_input_smoke) {
     out.menu_checks = menu_checks;
     out.menu_checks_passed = menu_checks_passed;
+    out.menu_probe_cancelled = menu_probe_cancelled;
     out.settings_gui_scale = settings.gui_scale;
     out.settings_hide_splash = settings.hide_splash;
     out.settings_reduce_motion = settings.reduce_motion;

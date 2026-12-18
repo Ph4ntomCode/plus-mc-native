@@ -47,13 +47,10 @@ enum libdecor_capabilities;
 enum libdecor_window_state;
 
 #include "wayland-cursor.h"
-
 #include "wayland-util.h"
-
 #include "xkbcommon/xkbcommon.h"
 
 #include "xkbcommon/xkbcommon-compose.h"
-
 // Must be included before our #defines, see Bugzilla #4957
 #include "wayland-client-core.h"
 
@@ -141,7 +138,6 @@ extern void SDL_WAYLAND_UnloadSymbols(void);
  * pulls in the system Wayland protocol headers instead of ours.
  */
 #include "wayland-client-protocol.h"
-
 #include "wayland-egl.h"
 
 #ifdef HAVE_LIBDECOR_H
@@ -193,7 +189,6 @@ extern void SDL_WAYLAND_UnloadSymbols(void);
  * pulls in the system Wayland protocol headers instead of ours.
  */
 #include "wayland-client-protocol.h"
-
 #include "wayland-egl.h"
 
 #ifdef HAVE_LIBDECOR_H

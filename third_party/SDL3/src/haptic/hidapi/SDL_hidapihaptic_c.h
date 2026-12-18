@@ -23,7 +23,6 @@
 #define SDL_hidapihaptic_c_h_
 
 #include "SDL3/SDL_haptic.h"
-
 #include "SDL3/SDL_joystick.h"
 
 #include "../SDL_syshaptic.h"
@@ -31,7 +30,6 @@
 #include "../../joystick/SDL_joystick_c.h" // accessing _SDL_JoystickDriver
 
 #include "../../joystick/SDL_sysjoystick.h" // accessing _SDL_Joystick
-
 #define SDL_HAPTIC_HIDAPI_LG4FF
 
 typedef struct SDL_HIDAPI_HapticDriver SDL_HIDAPI_HapticDriver;

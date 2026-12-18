@@ -28,29 +28,20 @@
 #include "../../events/SDL_keymap_c.h"
 
 #include "../../core/linux/SDL_dbus.h"
-
 #include "../../core/linux/SDL_ime.h"
 
 #include "SDL_x11dyn.h"
 
 #include "SDL_x11clipboard.h"
-
 #include "SDL_x11events.h"
-
 #include "SDL_x11keyboard.h"
-
 #include "SDL_x11modes.h"
-
 #include "SDL_x11mouse.h"
-
 #include "SDL_x11opengl.h"
-
 #include "SDL_x11settings.h"
-
 #include "SDL_x11window.h"
 
 #include "SDL_x11vulkan.h"
-
 // Private display data
 
 struct SDL_VideoData

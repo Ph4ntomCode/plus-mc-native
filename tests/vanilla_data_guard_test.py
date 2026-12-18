@@ -68,6 +68,9 @@ def main() -> int:
     refuses("truncate", lambda: os.truncate(inside, 0))
     refuses("chmod", lambda: inside.chmod(0o644))
 
+    # Windows removes files with full paths, which the audit hook checks; release
+    # the scratch root before deleting the fixture tree.
+    vanilla_data_guard.release(root)
     shutil.rmtree(base)
     print(f"vanilla data guard: {len(refused)} write paths refused, "
           f"reads and sibling trees allowed OK")

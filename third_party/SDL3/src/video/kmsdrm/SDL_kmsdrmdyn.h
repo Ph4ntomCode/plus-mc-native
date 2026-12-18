@@ -25,11 +25,9 @@
 #include "SDL_internal.h"
 
 #include <xf86drm.h>
-
 #include <xf86drmMode.h>
 
 #include <gbm.h>
-
 #ifdef __cplusplus
 extern "C" {
 #endif

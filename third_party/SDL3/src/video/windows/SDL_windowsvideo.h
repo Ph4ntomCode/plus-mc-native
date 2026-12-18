@@ -48,22 +48,16 @@
 #define MAX_CANDSIZE   (sizeof(WCHAR) * MAX_CANDLIST * MAX_CANDLENGTH)
 
 #include "SDL_windowsclipboard.h"
-
 #include "SDL_windowsevents.h"
-
 #include "SDL_windowsgameinput.h"
-
 #include "SDL_windowsopengl.h"
 
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
 #include "SDL_windowsshape.h"
 
 #include "SDL_windowskeyboard.h"
-
 #include "SDL_windowsmodes.h"
-
 #include "SDL_windowsmouse.h"
-
 #include "SDL_windowsopengles.h"
 #endif
 

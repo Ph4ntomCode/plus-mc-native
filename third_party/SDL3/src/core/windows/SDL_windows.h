@@ -127,7 +127,6 @@
 #include <windows.h>
 
 #include <basetyps.h> // for REFIID with broken mingw.org headers
-
 #include <mmreg.h>
 
 // Routines to convert from UTF8 to native Windows text

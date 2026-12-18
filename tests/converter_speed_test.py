@@ -15,10 +15,12 @@ against the plan's budgets:
   catalog, one jar           <= 500 ms
 
 Measurement protocol (§8.2): one warm-up run, then five measured runs; the
-assertion is on the median CPU time (`user + sys` from `RUSAGE_CHILDREN`).
-Wall clock is printed for information and never asserted: on a loaded machine
-the same 30 ms command has been seen at 13.95 s wall. A regression is a real
-regression; this test does not raise a budget to hide one.
+assertion is on the median CPU time. POSIX reads `user + sys` from
+`RUSAGE_CHILDREN`; Windows uses `QueryProcessCycleTime` divided by a
+high-resolution cycle clock because `GetProcessTimes` is quantised to 15.625 ms
+scheduler ticks. Wall clock is printed for information and never asserted: on
+a loaded machine the same 30 ms command has been seen at 13.95 s wall. A
+regression is a real regression; this test does not raise a budget to hide one.
 
 Run: converter_speed_test.py /path/to/plusmc-convert
 """
@@ -55,43 +57,67 @@ BUDGETS = {
 
 def child_cpu_seconds():
     if os.name == "nt":
-        return _windows_child_cpu_seconds
+        return _windows_child_cpu_cycles / _windows_cycle_rate()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return usage.ru_utime + usage.ru_stime
 
 
-_windows_child_cpu_seconds = 0.0
+_windows_child_cpu_cycles = 0
+_windows_cycles_per_second = None
 
 
 if os.name == "nt":
     import ctypes
     from ctypes import wintypes
 
-    class _FileTime(ctypes.Structure):
-        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
-
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _kernel32.GetProcessTimes.argtypes = [
-        wintypes.HANDLE,
-        ctypes.POINTER(_FileTime),
-        ctypes.POINTER(_FileTime),
-        ctypes.POINTER(_FileTime),
-        ctypes.POINTER(_FileTime),
-    ]
-    _kernel32.GetProcessTimes.restype = wintypes.BOOL
+    _kernel32.GetCurrentThread.restype = wintypes.HANDLE
+    _kernel32.QueryThreadCycleTime.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64)]
+    _kernel32.QueryThreadCycleTime.restype = wintypes.BOOL
+    _kernel32.QueryProcessCycleTime.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint64)]
+    _kernel32.QueryProcessCycleTime.restype = wintypes.BOOL
 
-    def _windows_process_cpu_seconds(handle):
-        creation = _FileTime()
-        exit_time = _FileTime()
-        kernel = _FileTime()
-        user = _FileTime()
-        if not _kernel32.GetProcessTimes(
-            ctypes.c_void_p(handle), ctypes.byref(creation), ctypes.byref(exit_time),
-            ctypes.byref(kernel), ctypes.byref(user)
-        ):
+    def _windows_query_cycles(function, handle):
+        cycles = ctypes.c_uint64()
+        if not function(ctypes.c_void_p(handle), ctypes.byref(cycles)):
             raise ctypes.WinError(ctypes.get_last_error())
-        ticks = ((kernel.high << 32) | kernel.low) + ((user.high << 32) | user.low)
-        return ticks / 10_000_000.0  # FILETIME is 100 ns units
+        return cycles.value
+
+    def _windows_process_cpu_cycles(handle):
+        return _windows_query_cycles(_kernel32.QueryProcessCycleTime, handle)
+
+    def _calibrate_windows_cycle_rate():
+        """Return the rate of QueryProcessCycleTime in cycles per second.
+
+        GetProcessTimes advances in 15.625 ms scheduler ticks on Windows, which
+        quantises short processes to 0 or 15.625/31.25/46.875 ms. The cycle
+        counter does not quantise. Measure its rate against the high-resolution
+        wall clock on a busy thread and take the median: a preemption can only
+        lower occasional samples, and the median avoids using a short turbo
+        boost as the whole-process CPU rate.
+        """
+        thread = _kernel32.GetCurrentThread()
+        samples = []
+        for _ in range(30):
+            before = _windows_query_cycles(_kernel32.QueryThreadCycleTime, thread)
+            start = time.perf_counter()
+            while time.perf_counter() - start < 0.01:
+                pass
+            elapsed = time.perf_counter() - start
+            after = _windows_query_cycles(_kernel32.QueryThreadCycleTime, thread)
+            if elapsed > 0:
+                samples.append((after - before) / elapsed)
+        if not samples:
+            raise RuntimeError("could not calibrate the Windows CPU cycle clock")
+        return statistics.median(samples)
+
+    def _windows_cycle_rate():
+        global _windows_cycles_per_second
+        if _windows_cycles_per_second is None:
+            _windows_cycles_per_second = _calibrate_windows_cycle_rate()
+        return _windows_cycles_per_second
 
 
 class Pool:
@@ -193,7 +219,7 @@ def synthetic_jar(path):
 def invoke(cli, args):
     command = [str(cli), *[str(arg) for arg in args]]
     if os.name == "nt":
-        global _windows_child_cpu_seconds
+        global _windows_child_cpu_cycles
         process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE)
         try:
@@ -202,7 +228,7 @@ def invoke(cli, args):
             process.kill()
             process.communicate()
             raise
-        _windows_child_cpu_seconds += _windows_process_cpu_seconds(process._handle)
+        _windows_child_cpu_cycles += _windows_process_cpu_cycles(process._handle)
         proc = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     else:
         proc = subprocess.run(command, text=True, capture_output=True, timeout=TIMEOUT)

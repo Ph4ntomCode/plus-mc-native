@@ -23,11 +23,9 @@
 #ifdef HIDAPI_USE_DDK
 
 #include <cfgmgr32.h>
-
 #include <initguid.h>
 
 #include <devpkey.h>
-
 #include <propkey.h>
 
 #else

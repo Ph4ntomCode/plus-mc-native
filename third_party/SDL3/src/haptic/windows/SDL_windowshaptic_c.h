@@ -26,7 +26,6 @@
 #include "../SDL_syshaptic.h"
 
 #include "../../core/windows/SDL_directx.h"
-
 #include "../../core/windows/SDL_xinput.h"
 
 // Set up for C function definitions, even when using C++

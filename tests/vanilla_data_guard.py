@@ -118,6 +118,11 @@ def install(root):
         _installed = True
 
 
+def release(root):
+    """Stop refusing writes under `root`, so a scratch fixture can be removed."""
+    _ROOTS.discard(os.path.abspath(os.fspath(root)))
+
+
 def watch_repo():
     """Protect the checkout data and installed games when present."""
     home = pathlib.Path.home()
