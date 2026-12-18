@@ -1,0 +1,7 @@
+name = "multi-a"
+version = "1.0.0"
+api = 1
+library = "native-multi-a"
+entry = "pmc_plugin_entry"
+author = "+MC"
+description = "First two-plugin live-server acceptance fixture."

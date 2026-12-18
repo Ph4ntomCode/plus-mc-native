@@ -74,7 +74,9 @@ bool decode_png(const std::uint8_t* data, std::size_t size, Image* out, std::str
   }
   if (depth != 1 && depth != 2 && depth != 4 && depth != 8)
     return fail(error, "unsupported PNG bit depth");
-  if (colour != 3 && depth != 8)
+  // Sub-byte samples are used by palette images and by greyscale masks (26.3's
+  // 1-bit scroller_background.png, for example).
+  if (colour != 3 && colour != 0 && depth != 8)
     return fail(error, "unsupported PNG bit depth for its colour type");
   if (colour == 3 && palette.size() < 3)
     return fail(error, "palette PNG without a palette");
@@ -148,8 +150,8 @@ bool decode_png(const std::uint8_t* data, std::size_t size, Image* out, std::str
                        ? transparency[static_cast<std::size_t>(index)]
                        : 0xFF;
       } else if (colour == 0) {
-        // Greyscale is 8-bit only (sub-byte samples are palette-only above).
-        pixel[0] = pixel[1] = pixel[2] = line[x];
+        const int value = depth == 8 ? line[x] : sample(x) * 255 / max_sample;
+        pixel[0] = pixel[1] = pixel[2] = static_cast<std::uint8_t>(value);
         pixel[3] = 0xFF;
       } else if (colour == 4) {
         pixel[0] = pixel[1] = pixel[2] = line[x * 2];

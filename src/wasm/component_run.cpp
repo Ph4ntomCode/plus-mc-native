@@ -4096,6 +4096,11 @@ bool prepare_component(const std::filesystem::path& path, PreparedComponent* out
   if (!read_file(gate.module.file, &bytes, error))
     return false;
 
+  if (module_digest(bytes) != out->sha256) {
+    *error = "component changed during linking";
+    return false;
+  }
+
   // A compiler-produced component is linked at its core ABI: it carries a
   // nested component graph and a WIT type section far wider than the flat
   // strict linker models. Recognise that shape before attempting a strict

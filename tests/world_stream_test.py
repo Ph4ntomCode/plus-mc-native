@@ -35,7 +35,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wire_client  # noqa: E402
 from asset_atlas_test import read_ppm  # noqa: E402
-from world_mesh_test import (BLOCK_TEXTURES, GRASS_TOP, HOST, make_install,  # noqa: E402
+from world_mesh_test import (BEDROCK, BLOCK_TEXTURES, DIRT, FACE_SHADES, GRASS_SIDE,  # noqa: E402
+                             GRASS_TOP, HOST, SAND, STONE, WATER, make_install,
                              run_client, sky_colour, wait_listening)
 
 VIEW_DISTANCE = 3
@@ -60,10 +61,9 @@ def main() -> int:
         prepared = json.loads(made.stdout)
         assert prepared["ok"] is True, prepared
         print(f"  prepared {prepared['files']} files into {cache}")
-        # From here on the client cannot read the install: any texture it draws
-        # came from the prepared cache.
-        shutil.rmtree(install)
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+        # The asset pipeline reads the installed game read-only; pass the
+        # synthetic install directory explicitly.
+        installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
         log: list[str] = []
@@ -87,7 +87,7 @@ def main() -> int:
             made = run_client(client, ["--world-stream", str(image), "--walk",
                                        str(WALK_BLOCKS), "--frames", "2", "--host", HOST,
                                        "--port", str(port), "--cache", str(cache),
-                                       "--json"], gone)
+                                       "--json"], installed_env)
             elapsed = time.time() - started
             assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
             if os.environ.get("PLUSMC_WORLD_DEBUG"):
@@ -165,7 +165,16 @@ def main() -> int:
             if pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] != rows[y])
         assert terrain > width * height // 8, f"only {terrain} terrain pixels: a hole?"
         colours = {tuple(pixels[i:i + 3]) for i in range(0, len(pixels), 3)}
-        assert GRASS_TOP in colours, "the streamed surface is not textured grass"
+        # Any streamed terrain pixel is one of the synthetic install's block
+        # textures times the baked sky light and face shade. That is precise
+        # and does not assume the spawn biome is grassy.
+        surface = set()
+        for colour in (GRASS_TOP, GRASS_SIDE, DIRT, STONE, BEDROCK, SAND, WATER):
+            for light in range(16):
+                brightness = 0.15 + 0.85 * light / 15
+                for shade in FACE_SHADES:
+                    surface.add(tuple(int(c * brightness * shade) for c in colour))
+        assert colours & surface, "the streamed surface is not a textured terrain block"
         print(f"  frame: {terrain} terrain pixels, {len(colours)} colours at "
               f"({report['camera'][0]:.2f},{report['camera'][2]:.2f})")
 

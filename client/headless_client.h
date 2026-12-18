@@ -7,9 +7,12 @@
 #include <vector>
 
 #include "chunk_data.h"
+#include "companion.h"
 #include "chunk_store.h"
 #include "entity_store.h"
 #include "inventory.h"
+
+namespace mc::account { class LoginStream; }
 
 namespace mc::net {
 class Connection;
@@ -25,9 +28,8 @@ struct HeadlessOptions {
   uint16_t port = 25565;
   std::string name = "NativeClient";
   std::string chat = "hello from plusmc-client";
-  // The launcher's per-server profile. 14A has no pack loader yet, so the
-  // headless client accepts the path and leaves activation to the launcher.
   std::string profile;
+  bool safe_mode = false;
   int timeout_ms = 30000;
   // Keep the spawn batch's decoded chunks instead of only counting them; the
   // window's world view (Phase 14B step 3) meshes this snapshot.
@@ -103,6 +105,7 @@ struct PositionSnapshot {
 // authority and reconciliation are 14C.
 class LiveSession {
 public:
+  const auto& pack_lines() const { return companion_.lines(); }
   struct Spawn {
     double x = 0, y = 0, z = 0;
     float yaw = 0, pitch = 0;
@@ -128,6 +131,7 @@ public:
     int inventory_packets = 0; // container content / slot packets applied
     int windows_opened = 0;    // open_screen packets applied (a chest, a furnace)
     int windows_closed = 0;    // container_close packets that ended the window
+    int vitals_packets = 0;    // set_health / set_experience packets applied
     bool teleported = false;
     bool closed = false; // the server disconnected or the socket ended
   };
@@ -207,6 +211,11 @@ public:
   // The player menu as the server described it (container_set_content and
   // container_set_slot): slots 36..44 are the hotbar the HUD draws.
   const PlayerInventory& inventory() const { return inventory_; }
+  // The player's own vitals, updated from set_health (health, food, saturation)
+  // and set_experience (progress, level, total). Air is local (max_air 300).
+  const PlayerVitals& vitals() const { return vitals_; }
+  // Local air tracking for a caller that knows the player's head is underwater.
+  void set_air(int air, int max_air = 300);
   // The block menu the server opened over it (14C, the container screens): its
   // id, menu type, title and slots while open, and cleared once the server
   // closes it or the client does.
@@ -223,8 +232,19 @@ public:
   // double-click gather.
   static constexpr int kClickPickup = 0;
   static constexpr int kClickQuickMove = 1;
+  static constexpr int kClickSwap = 2;
+  static constexpr int kClickClone = 3;
+  static constexpr int kClickThrow = 4;
   static constexpr int kClickQuickCraft = 5;
   static constexpr int kClickPickupAll = 6;
+
+  // Clicks on the player's own inventory menu (window 0) while no block
+  // container is open. The click carries window 0's last state id and cursor;
+  // the server answers with container_set_slot (window 0) and set_cursor_item,
+  // which poll() applies to inventory_. The server recomputes the result itself,
+  // so no optimistic slot change is made here. False when a block container is
+  // open, the click names an invalid slot, or the write fails.
+  bool click_player_slot(int slot, int button, int click_type);
 
   // container_click for the open window: `slot` is a menu slot (-1 for a click
   // outside the window), `button` 0 is the left button and 1 the right. The
@@ -256,7 +276,9 @@ public:
   void close();
 
 private:
+  Companion companion_;
   std::unique_ptr<mc::net::Connection> connection_;
+  std::unique_ptr<mc::account::LoginStream> transport_;
   int threshold_ = -1;
   bool alive_ = false;
   std::string error_;
@@ -277,6 +299,7 @@ private:
   int ignored_packets_ = 0;
   EntityStore entities_;
   PlayerInventory inventory_;
+  PlayerVitals vitals_;
   ContainerWindow container_;
   // The kind a drag in progress started with, or -1: QUICK_CRAFT's sweep and end
   // clicks carry it in their button too, but taking it from here keeps the

@@ -12,21 +12,50 @@
 //     (`fire_block_place` / `fire_block_break`);
 //   * a bucket or flint-and-steel use on a block, before its effect
 //     (`fire_item_use_on`);
+//   * a modeled right-click-in-air item use, before its effect
+//     (`fire_player_item_use`);
 //   * a command line no built-in accepted (`dispatch_command`).
 //
 // Nothing here throws: a plugin that fails to load is logged and skipped, and
 // an exception escaping a plugin callback is caught, logged and contained.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "pluginapi/plugin.h"
 
 namespace mc::plugins {
+
+// Completion for a native command. Dynamic callbacks may answer first; the
+// host falls back to explicit alternatives in the registered usage string.
+struct NativeCommandSuggestion {
+  uint32_t start = 0;
+  uint32_t length = 0;
+  std::vector<std::string> values;
+};
+
+// Host-owned grammar snapshots; no pointer into a plugin image survives a read.
+struct NativeCommandNode {
+  uint32_t parent = UINT32_MAX;
+  uint32_t type = PMC_COMMAND_LITERAL;
+  std::string name;
+  uint32_t flags = 0;
+  int64_t min_integer = 0, max_integer = 0;
+  double min_decimal = 0, max_decimal = 0;
+};
+struct NativeCommandTree {
+  std::string name;
+  bool executable = true;
+  bool server_suggestions = false;
+  std::vector<NativeCommandNode> nodes;
+};
 
 // What the engine answers a plugin's `player_get` with. The host copies these
 // fields into the plugin's `pmc_player`, so a lookup can hand back a local
@@ -71,10 +100,9 @@ struct BlockEvent {
   int32_t block_id = -1;
 };
 
-// One player item use on a block, as the session reports it to
-// `PMC_EVENT_ITEM_USE_ON`. The string is the canonical item name; the clicked
-// cell's state and id sit beside it, because that is what the handler logs
-// and what a cancelled use restores.
+// One player item use, as the session reports it to `PMC_EVENT_ITEM_USE_ON` or
+// `PMC_EVENT_ITEM_USE`. An in-air use populates only `item`; block metadata and
+// face are absent.
 struct ItemUseEvent {
   int32_t x = 0;
   int32_t y = 0;
@@ -95,6 +123,14 @@ struct EntityDeathEvent {
   double x = 0, y = 0, z = 0;
   int32_t killer_entity_id = -1;
   std::string killer_name;
+};
+
+struct PlayerDamageEvent {
+  int32_t entity_id = -1;
+  std::string type;
+  float amount = 0;
+  int32_t attacker_entity_id = -1;
+  int32_t direct_entity_id = -1;
 };
 
 // One live entity, as the engine's registries answer `entities`. Copied under
@@ -159,10 +195,37 @@ using InventoryReader = std::function<int(const std::string& player, int slot, I
 using InventoryWriter =
     std::function<int(const std::string& player, int slot, const std::string& item, int count)>;
 
+struct StackEnchantment {
+  std::string name;
+  int32_t level = 1;
+};
+struct StackView : ItemView {
+  std::string variant_id, variant_label;
+  uint64_t revision = 0;
+  std::vector<StackEnchantment> enchantments;
+};
+// Shared only with engine work, never plugin memory. Unload cancels pending
+// receipts; the owner session checks this before applying a replacement.
+struct StackReceipt {
+  std::mutex mutex;
+  std::atomic<int> status{PMC_STACK_PENDING};
+  std::weak_ptr<std::atomic<bool>> session;
+};
+using StackReader = std::function<int(const std::string&, int, StackView*)>;
+using StackWriter = std::function<int(const std::string&, int, const StackView&,
+                                      const std::shared_ptr<StackReceipt>&)>;
+
 // The engine's ops.json view: a player name (case-insensitive) answers their
 // operator level, or -1 when they are not listed. Unset makes every plugin
 // command level 0 and `player_op_level` answer -1.
 using OpLevelLookup = std::function<int(const std::string& player)>;
+
+// Optional per-player plugin permission override. Return
+// PMC_PERMISSION_ALLOW / PMC_PERMISSION_DENY for a grant or explicit deny,
+// or PMC_PERMISSION_DEFER to use the node's registered default. Unknown
+// results and exceptions are denied.
+using PermissionProvider =
+    std::function<int(const std::string& player, const std::string& node)>;
 
 // The engine's world clock and weather behind `world_time` / `world_set_time` /
 // `world_weather` / `world_set_weather`. The readers answer -1 when no world is
@@ -235,6 +298,24 @@ public:
   };
   std::vector<PluginInfo> loaded_plugins() const;
 
+  // Names of native commands currently registered, for the client command tree.
+  // The snapshot is sorted and lower-case; it is safe to call from a session thread.
+  std::vector<std::string> command_names() const;
+
+  // Registered roots this player may execute under the same native operator
+  // level and named-permission checks used by dispatch_command.
+  std::vector<std::string> command_names_for_player(std::string_view player) const;
+  std::vector<NativeCommandTree> command_trees() const;
+
+  // Changes whenever native command registrations are added or removed.
+  uint64_t command_generation() const;
+
+  // Suggest an argument for a native command, including player context for a
+  // dynamic callback. A recognized native root returns true even for an empty
+  // result, so session code can always send the matching completion response.
+  bool suggest_command(std::string_view player, std::string_view input, uint32_t cursor,
+                       NativeCommandSuggestion* suggestion) const;
+
   // Queue a plugin unload, or a hot reload (disable, unload, re-read the
   // manifest and config, open the module again, enable). The work happens at
   // the end of the next tick, never on the caller's thread: the caller may be
@@ -264,12 +345,13 @@ public:
   bool fire(uint32_t type, const std::string* player, const std::string* message,
             const std::function<void(const std::string&)>& reply, bool cancelable,
             const BlockEvent* block = nullptr, const ItemUseEvent* item_use = nullptr,
-            const EntityDeathEvent* death = nullptr);
+            const EntityDeathEvent* death = nullptr, const PlayerDamageEvent* damage = nullptr);
 
   // Offer a tokenized command line to the plugins. Returns true when one
   // handled it. Built-in commands are not routed here (they keep precedence).
   bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
-                        const std::function<void(const std::string&)>& reply);
+                        const std::function<void(const std::string&)>& reply,
+                        std::string_view input = {});
 
   // Wire the engine's player/world lookups into the ABI's accessors
   // (`pmc_host_api::player_get` / `world_block` / `world_biome`). main.cpp
@@ -311,11 +393,16 @@ public:
   // `inventory_set`. Unset means reads answer -1 and writes
   // `PMC_INVENTORY_NO_PLAYER`; a host with no engine has no player to address.
   void set_inventory(InventoryReader read, InventoryWriter write);
+  void set_inventory_stacks(StackReader read, StackWriter write);
 
   // Wire the engine's ops.json view into `command_level` and
   // `player_op_level`. Unset leaves every command at level 0 and answers -1; a
   // command whose level is above the caller's is refused before its handler.
   void set_op_levels(OpLevelLookup levels);
+
+  // Install the permission override source used by `player_has_permission`
+  // and permission-bound commands. Unset uses registered defaults only.
+  void set_permission_provider(PermissionProvider provider);
 
   // Wire the engine's world clock and weather into `world_time` /
   // `world_set_time` / `world_weather` / `world_set_weather`. Unset answers -1
@@ -349,6 +436,35 @@ Host& host();
 bool fire_player_chat(const std::string& player, const std::string& message,
                       const std::function<void(const std::string&)>& reply);
 
+// An optional observer run after the native PLAYER_JOIN dispatch, on the
+// joining session's thread. The Paper bridge installs this to fire Paper's
+// PlayerJoinEvent. One observer at a time; nullptr clears it. The host logs
+// and contains an exception from the observer, so the join still completes.
+using PlayerJoinObserver = std::function<void(const std::string& player)>;
+void set_player_join_observer(PlayerJoinObserver observer);
+
+// An optional observer run after the native PLAYER_LEAVE dispatch, on the
+// leaving session's thread. The Paper bridge installs this to remove the
+// Paper player and fire Paper's PlayerQuitEvent. One observer at a time;
+// nullptr clears it. The host logs and contains an exception from the
+// observer, so the leave still completes.
+using PlayerLeaveObserver = std::function<void(const std::string& player)>;
+void set_player_leave_observer(PlayerLeaveObserver observer);
+
+// An optional observer run for a command line that no built-in or native
+// plugin accepted, on the issuing player's session thread. The Paper bridge
+// installs this to dispatch unmodified Paper commands and relay their chat
+// replies. It returns true when it handled the line; false lets the caller
+// report an unknown command. One observer at a time; nullptr clears it. The
+// host logs and contains an exception from the observer and then reports the
+// line as unhandled. Session threads may call this concurrently.
+using PlayerCommandObserver = std::function<bool(
+    const std::string& player, const std::string& line,
+    const std::function<void(const std::string&)>& reply)>;
+void set_player_command_observer(PlayerCommandObserver observer);
+bool fire_player_command(const std::string& player, const std::string& line,
+                         const std::function<void(const std::string&)>& reply);
+
 // Fire the player lifecycle events from the session that owns the player. Join
 // carries the joining player's reply handle; leave carries only the last known
 // name (the session is gone, so there is nobody to answer). Neither is
@@ -356,6 +472,7 @@ bool fire_player_chat(const std::string& player, const std::string& message,
 void fire_player_join(const std::string& player,
                       const std::function<void(const std::string&)>& reply);
 void fire_player_leave(const std::string& player);
+bool fire_player_damage(const std::string& player, const PlayerDamageEvent& damage);
 
 // Fire a player's block interaction from the session that owns them. Returns
 // true when a plugin cancelled it; the caller then must not write the world
@@ -370,12 +487,18 @@ bool fire_block_break(const std::string& player, const BlockEvent& block,
 // fire, wear or stat) and should restore the client's prediction.
 bool fire_item_use_on(const std::string& player, const ItemUseEvent& use,
                       const std::function<void(const std::string&)>& reply);
+void fire_player_item_use(const std::string& player, const std::string& item);
 
 // Fire a mob death from the thread that resolved it (the world tick, or the
 // killer's session). Not cancelable; the loot and kill credit are already
 // resolved when this runs.
 void fire_entity_death(const EntityDeathEvent& death);
+
+// Fire a player death from the victim's session after its death state and
+// counters are committed. The payload uses the same fields; player is the victim.
+void fire_player_death(const std::string& player, const EntityDeathEvent& death);
 bool dispatch_command(const std::string& player, const std::vector<std::string>& tokens,
-                      const std::function<void(const std::string&)>& reply);
+                      const std::function<void(const std::string&)>& reply,
+                      std::string_view input = {});
 
 } // namespace mc::plugins

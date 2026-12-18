@@ -8,10 +8,7 @@ client jar's blockstate JSON, resolves the model parent chain and samples the
 referenced block PNGs, so the preview can draw what a Java client draws instead
 of the old flat-colour fallback.
 
-The source is Mojang data and is intentionally not shipped here. It can be a
-client jar (`PLUSMC_CLIENT_JAR`, or a `client-*.jar` under
-`data/vanilla/_cache/`) or the extracted `data/vanilla/<version>/assets` tree
-prepared by `vanilla_assets.py` (`PLUSMC_ASSETS`).
+Read the installed client jar directly. No asset trees are created or used.
 """
 
 from __future__ import annotations
@@ -105,52 +102,26 @@ class _Model:
 
 
 class BlockTextures:
-    """A read-only view of a client jar or an extracted asset tree."""
+    """Read the installed client jar in place."""
 
     def __init__(self, source: str | Path):
-        self.source = Path(source)
-        self._zip: zipfile.ZipFile | None = None
-        self._root: Path | None = None
-        self._names: set[str] | None = None
-        if self.source.is_dir():
-            self._root = self.source
-            if (self._root / "assets" / "minecraft").is_dir():
-                self._root = self._root / "assets"
-            if not (self._root / "minecraft").is_dir():
-                raise ValueError(f"not a client asset tree: {self.source}")
-        elif self.source.is_file():
-            self._zip = zipfile.ZipFile(self.source)
-            self._names = set(self._zip.namelist())
-        else:
-            raise FileNotFoundError(self.source)
+        from vanilla_assets import installed_jar
+        self.source = installed_jar(Path(source))
+        self._zip = zipfile.ZipFile(self.source)
+        self._names = set(self._zip.namelist())
         self._models: dict[str, _Model] = {}
         self._blockstates: dict[str, dict | None] = {}
         self._appearances: dict[str, Appearance] = {}
         self._textures: dict[str, Image.Image | None] = {}
 
     def close(self) -> None:
-        if self._zip is not None:
-            self._zip.close()
-
-    def _asset_path(self, asset: str) -> Path | None:
-        assert self._root is not None
-        relative = asset[len("assets/"):] if asset.startswith("assets/") else asset
-        path = self._root / relative
-        return path if path.is_file() else None
+        self._zip.close()
 
     def _has_asset(self, asset: str) -> bool:
-        if self._zip is not None:
-            assert self._names is not None
-            return asset in self._names
-        return self._asset_path(asset) is not None
+        return asset in self._names
 
     def _read_asset(self, asset: str) -> bytes:
-        if self._zip is not None:
-            return self._zip.read(asset)
-        path = self._asset_path(asset)
-        if path is None:
-            raise KeyError(asset)
-        return path.read_bytes()
+        return self._zip.read(asset)
 
     def _read_json(self, kind: str, ref: str) -> dict | None:
         path = _bare_name(ref)
@@ -566,67 +537,19 @@ class BlockTextures:
         return self.appearance(state).faces
 
     def corpus(self, kind: str) -> list[str]:
-        if self._zip is not None:
-            assert self._names is not None
-            prefix = f"assets/minecraft/textures/{kind}/"
-            relative = "assets/minecraft/textures/"
-            return sorted(n[len(relative):] for n in self._names
-                          if n.startswith(prefix) and n.endswith(".png"))
-        assert self._root is not None
-        base = self._root / "minecraft" / "textures" / kind
-        if not base.is_dir():
-            return []
-        relative = self._root / "minecraft" / "textures"
-        return sorted(path.relative_to(relative).as_posix()
-                      for path in base.rglob("*.png") if path.is_file())
+        base = "assets/minecraft/textures/"
+        return sorted(n[len(base):] for n in self._names
+                      if n.startswith(f"{base}{kind}/") and n.endswith(".png"))
 
     def definitions(self, kind: str) -> list[str]:
-        """Relative JSON names under ``assets/minecraft/<kind>``."""
-        if self._zip is not None:
-            assert self._names is not None
-            prefix = f"assets/minecraft/{kind}/"
-            return sorted(name[len(prefix):-5] for name in self._names
-                          if name.startswith(prefix) and name.endswith(".json"))
-        assert self._root is not None
-        base = self._root / "minecraft" / kind
-        if not base.is_dir():
-            return []
-        return sorted(path.relative_to(base).with_suffix("").as_posix()
-                      for path in base.rglob("*.json") if path.is_file())
+        prefix = f"assets/minecraft/{kind}/"
+        return sorted(name[len(prefix):-5] for name in self._names
+                      if name.startswith(prefix) and name.endswith(".json"))
 
 
-def find_client_jar(repo: Path) -> Path | None:
-    """Find a client jar without ever requiring one at import time."""
-    import os
-
-    env = os.environ.get("PLUSMC_CLIENT_JAR")
-    if env:
-        path = Path(env).expanduser()
-        if path.is_file():
-            return path
-    candidates = sorted((repo / "data" / "vanilla" / "_cache").glob("client-*.jar"))
-    return candidates[-1] if candidates else None
-
-
-def find_texture_source(repo: Path) -> Path | None:
-    """Prefer a prepared asset tree; fall back to a cached client jar."""
-    import os
-
-    env = os.environ.get("PLUSMC_ASSETS")
-    if env:
-        path = Path(env).expanduser()
-        if path.is_file() or path.is_dir():
-            return path
-    version = latest_version_name(repo)
-    if version:
-        path = repo / "data" / "vanilla" / version / "assets"
-        if (path / "minecraft" / "models").is_dir():
-            return path
-    for path in reversed(sorted((repo / "data" / "vanilla").glob("*/assets"))):
-        if ((path / "minecraft" / "blockstates").is_dir() and
-                (path / "minecraft" / "models").is_dir()):
-            return path
-    return find_client_jar(repo)
+def find_texture_source(repo: Path, version: str | None = None) -> Path | None:
+    from vanilla_assets import find_client_jar
+    return find_client_jar(repo, version)
 
 
 def latest_version_name(repo: Path) -> str | None:

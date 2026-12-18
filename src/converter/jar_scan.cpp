@@ -87,6 +87,115 @@ void sort_unique(std::vector<std::string>* values) {
   values->erase(std::unique(values->begin(), values->end()), values->end());
 }
 
+std::string lower_ascii(const std::string& text) {
+  std::string out(text);
+  for (char& c : out)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
+// Strip a trailing ` # comment`, but only outside quotes: a URL or a quoted
+// scalar may contain '#'.
+std::string strip_comment(const std::string& line) {
+  bool quoted = false;
+  char quote = 0;
+  for (std::size_t i = 0; i < line.size(); ++i) {
+    const char c = line[i];
+    if (quoted) {
+      if (c == quote)
+        quoted = false;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      quoted = true;
+      quote = c;
+      continue;
+    }
+    if (c == '#' && (i == 0 || std::isspace(static_cast<unsigned char>(line[i - 1]))))
+      return line.substr(0, i);
+  }
+  return line;
+}
+
+// A manifest is a small YAML subset: top-level scalars, list values and the
+// nested `commands:`/`permissions:` maps almost every real plugin declares.
+// The reader tracks the open keys by indentation instead of accepting only
+// `key: value` at column 0, which is what refused MiniMOTD's `- jmp`.
+struct ManifestFrame {
+  std::size_t indent = 0;
+  std::string key;
+};
+
+// One `dependencies.server`/`dependencies.bootstrap` entry, in file order.
+// Paper accepts both a map (`PluginName:` with nested `required:`/`load:`) and
+// a block list (`- name: PluginName` with nested keys); both become the same
+// pending entry here.
+struct PendingDependency {
+  std::string section;
+  std::string name;
+  bool required = true;
+  bool list_item = false;
+};
+
+bool dependency_section(const std::string& path, std::string* section) {
+  if (path == "dependencies.server") {
+    *section = "server";
+    return true;
+  }
+  if (path == "dependencies.bootstrap") {
+    *section = "bootstrap";
+    return true;
+  }
+  return false;
+}
+
+bool nested_dependency(const std::string& path, std::string* section,
+                       std::string* name) {
+  static const char* kServer = "dependencies.server.";
+  static const char* kBootstrap = "dependencies.bootstrap.";
+  for (const char* prefix : {kServer, kBootstrap}) {
+    const std::string text(prefix);
+    if (starts_with(path, text) && path.size() > text.size()) {
+      *section = text == kServer ? "server" : "bootstrap";
+      *name = path.substr(text.size());
+      return true;
+    }
+  }
+  return false;
+}
+
+PendingDependency* find_pending(std::vector<PendingDependency>& pending,
+                                const std::string& section,
+                                const std::string& name) {
+  const std::string lowered = lower_ascii(name);
+  for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
+    if (it->section == section && lower_ascii(it->name) == lowered)
+      return &*it;
+  }
+  return nullptr;
+}
+
+std::string frame_path(const std::vector<ManifestFrame>& stack) {
+  std::string path;
+  for (const ManifestFrame& frame : stack) {
+    if (!path.empty())
+      path.push_back('.');
+    path += lower_ascii(frame.key);
+  }
+  return path;
+}
+
+// `|`, `>`, `|-`, `>-`, `|+` and `>+` start a multi-line scalar.
+bool is_block_scalar(const std::string& value) {
+  if (value.empty() || (value.front() != '|' && value.front() != '>'))
+    return false;
+  for (std::size_t i = 1; i < value.size(); ++i) {
+    if (value[i] != '-' && value[i] != '+')
+      return false;
+  }
+  return true;
+}
+
 bool is_supported_api(const std::string& name) {
   static const char* kSupported[] = {
       "org/bukkit/plugin/",    "org/bukkit/event/",         "org/bukkit/command/",
@@ -101,18 +210,30 @@ bool is_supported_api(const std::string& name) {
 
 bool is_bukkit(const std::string& name) {
   return starts_with(name, "org/bukkit/") || starts_with(name, "io/papermc/") ||
-         starts_with(name, "com/destroystokyo/paper/") || starts_with(name, "org/spigotmc/");
+         starts_with(name, "com/destroystokyo/paper/") ||
+         starts_with(name, "com/mojang/brigadier/") || starts_with(name, "org/spigotmc/");
 }
 
 bool is_server_internal(const std::string& name) {
+  // Brigadier is Paper's public command API, not a server internal: plugins
+  // link `LiteralArgumentBuilder` and `CommandContext` through `paper-api`.
+  if (starts_with(name, "com/mojang/brigadier/"))
+    return false;
   return starts_with(name, "net/minecraft/") || starts_with(name, "org/bukkit/craftbukkit/") ||
          starts_with(name, "com/mojang/") || contains(name, "/nms/");
 }
 
 bool is_reflection_class(const std::string& name) {
-  return starts_with(name, "java/lang/reflect/") || starts_with(name, "java/lang/invoke/") ||
-         starts_with(name, "java/lang/instrument/") || starts_with(name, "sun/reflect/") ||
-         name == "sun/misc/Unsafe" || starts_with(name, "org/objectweb/asm/");
+  if (starts_with(name, "java/lang/reflect/") || starts_with(name, "java/lang/instrument/") ||
+      starts_with(name, "sun/reflect/") || name == "sun/misc/Unsafe" ||
+      starts_with(name, "org/objectweb/asm/"))
+    return true;
+  // `invokedynamic` plumbing: every lambda and every concatenated string names
+  // `LambdaMetafactory` or `StringConcatFactory`. That is not reflection, and
+  // counting it as such made almost every modern plugin score red.
+  return name == "java/lang/invoke/MethodHandles" || name == "java/lang/invoke/MethodHandle" ||
+         name == "java/lang/invoke/MethodHandles$Lookup" ||
+         name == "java/lang/invoke/VarHandle";
 }
 
 bool is_platform(const std::string& name) {
@@ -192,7 +313,18 @@ void classify(const std::vector<std::string>& class_refs,
 }
 
 std::string count_text(std::size_t count, const char* noun) {
-  return std::to_string(count) + " " + noun + (count == 1 ? "" : "s");
+  std::string name = noun;
+  if (count != 1) {
+    // "class" and "entry" are the two nouns this file uses whose plural is
+    // not made by appending 's'.
+    if (name.size() >= 5 && name.compare(name.size() - 5, 5, "class") == 0)
+      name.replace(name.size() - 5, 5, "classes");
+    else if (name.size() >= 5 && name.compare(name.size() - 5, 5, "entry") == 0)
+      name.replace(name.size() - 5, 5, "entries");
+    else
+      name += "s";
+  }
+  return std::to_string(count) + " " + name;
 }
 
 void print_list(std::string* out, const char* title, const std::vector<std::string>& values) {
@@ -210,7 +342,26 @@ void print_list(std::string* out, const char* title, const std::vector<std::stri
 
 bool parse_manifest(const std::string& text, PluginManifest* out, std::string* error) {
   *out = PluginManifest{};
-  std::string active_block;
+  std::vector<ManifestFrame> stack;
+  std::vector<PendingDependency> pending;
+  // A `|` or `>` scalar continues on the following, more-indented lines. Its
+  // text is kept for `description`; everywhere else it is skipped, so a
+  // multi-line message cannot be mistaken for keys.
+  bool in_block_scalar = false;
+  bool folded_scalar = false;
+  std::size_t block_scalar_indent = 0;
+  std::string block_scalar_path;
+  std::string block_scalar_text;
+  const auto finish_block_scalar = [&]() {
+    if (!in_block_scalar)
+      return;
+    if (block_scalar_path == "description")
+      out->description = block_scalar_text;
+    in_block_scalar = false;
+    block_scalar_text.clear();
+    block_scalar_path.clear();
+  };
+
   std::size_t start = 0;
   int line_number = 0;
   while (start <= text.size()) {
@@ -222,17 +373,89 @@ bool parse_manifest(const std::string& text, PluginManifest* out, std::string* e
     ++line_number;
     start = end == std::string::npos ? text.size() + 1 : end + 1;
 
-    const std::size_t comment = line.find(" #");
-    if (comment != std::string::npos)
-      line.erase(comment);
-    const std::string stripped = trim(line);
-    if (stripped.empty() || stripped.front() == '#')
+    // Inside a block scalar every line is content, including `#` and `key:`.
+    if (in_block_scalar) {
+      std::size_t indent = 0;
+      while (indent < line.size() && line[indent] == ' ')
+        ++indent;
+      if (trim(line).empty())
+        continue;
+      if (indent > block_scalar_indent) {
+        if (!block_scalar_text.empty())
+          block_scalar_text.push_back(folded_scalar ? ' ' : '\n');
+        block_scalar_text += trim(line);
+        continue;
+      }
+      finish_block_scalar();
+    }
+
+    line = strip_comment(line);
+    if (trim(line).empty())
       continue;
 
     std::size_t indent = 0;
     while (indent < line.size() && line[indent] == ' ')
       ++indent;
-    const std::string content = trim(line);
+    if (indent < line.size() && line[indent] == '\t') {
+      *error = "line " + std::to_string(line_number) + ": tab indentation is not accepted";
+      return false;
+    }
+    const std::string content = trim(line.substr(indent));
+    if (content == "---" || content == "...") {
+      *error =
+          "line " + std::to_string(line_number) + ": multiple YAML documents are not accepted";
+      return false;
+    }
+    if (content.front() == '&' || content.front() == '*' || content.front() == '!') {
+      *error = "line " + std::to_string(line_number) +
+               ": YAML anchors, aliases and tags are not accepted";
+      return false;
+    }
+
+    // A block-list item belongs to the innermost open key.
+    if (content == "-" || starts_with(content, "- ")) {
+      if (stack.empty()) {
+        *error = "line " + std::to_string(line_number) + ": list item outside a key";
+        return false;
+      }
+      const std::string item = unquote(trim(content.substr(1)));
+      if (item.empty())
+        continue;
+      if (item.front() == '&' || item.front() == '*' || item.front() == '!') {
+        *error = "line " + std::to_string(line_number) +
+                 ": YAML anchors, aliases and tags are not accepted";
+        return false;
+      }
+      if (item.front() == '{') {
+        *error = "line " + std::to_string(line_number) +
+                 ": flow mappings are not accepted; use a block mapping";
+        return false;
+      }
+      const std::string path = frame_path(stack);
+      std::string section;
+      if (dependency_section(path, &section)) {
+        // Paper's list form: `- name: Required`, with `required:` and `load:`
+        // on the following, more-indented lines.
+        std::string name = item;
+        const std::size_t colon = item.find(':');
+        if (colon != std::string::npos &&
+            lower_ascii(trim(item.substr(0, colon))) == "name")
+          name = unquote(trim(item.substr(colon + 1)));
+        if (!name.empty())
+          pending.push_back(PendingDependency{section, name, true, true});
+        continue;
+      }
+      if (path == "authors" || path == "author")
+        append_unique(&out->authors, item);
+      else if (path == "depend")
+        append_unique(&out->depend, item);
+      else if (path == "softdepend")
+        append_unique(&out->softdepend, item);
+      else if (path == "commands")
+        append_unique(&out->commands, item);
+      continue;
+    }
+
     const std::size_t colon = content.find(':');
     if (colon == std::string::npos) {
       *error = "line " + std::to_string(line_number) + ": expected 'key: value'";
@@ -244,41 +467,106 @@ bool parse_manifest(const std::string& text, PluginManifest* out, std::string* e
       *error = "line " + std::to_string(line_number) + ": empty key";
       return false;
     }
-    if (indent > 0) {
-      if (active_block == "commands" && indent == 2 && value.empty())
-        append_unique(&out->commands, key);
-      else if (active_block == "permissions" && indent == 2 && value.empty())
-        append_unique(&out->permissions, key);
+    if (!value.empty() && value.front() == '{') {
+      *error = "line " + std::to_string(line_number) +
+               ": flow mappings are not accepted; use a block mapping";
+      return false;
+    }
+    if (!value.empty() && (value.front() == '&' || value.front() == '*' || value.front() == '!')) {
+      *error = "line " + std::to_string(line_number) +
+               ": YAML anchors, aliases and tags are not accepted";
+      return false;
+    }
+    while (!stack.empty() && stack.back().indent >= indent)
+      stack.pop_back();
+    const std::string path = frame_path(stack);
+    const std::string lowered = lower_ascii(key);
+
+    // A `required:`/`load:` line under an already-open dependency entry. The
+    // map form nests it under `dependencies.server.<name>`; the list form
+    // keeps the path at `dependencies.server` and applies it to the last item.
+    std::string dep_section;
+    std::string dep_name;
+    if (nested_dependency(path, &dep_section, &dep_name)) {
+      if (PendingDependency* dep = find_pending(pending, dep_section, dep_name)) {
+        if (lowered == "required")
+          dep->required = lower_ascii(unquote(value)) != "false";
+      }
+      continue;
+    }
+    if (dependency_section(path, &dep_section) && !value.empty()) {
+      if (!pending.empty() && pending.back().section == dep_section &&
+          pending.back().list_item) {
+        if (lowered == "required")
+          pending.back().required = lower_ascii(unquote(value)) != "false";
+      }
       continue;
     }
 
-    if (value.empty() && (key == "commands" || key == "permissions")) {
-      active_block = key;
+    if (value.empty()) {
+      if (path == "commands")
+        append_unique(&out->commands, key);
+      else if (path == "permissions")
+        append_unique(&out->permissions, key);
+      else if (dependency_section(path, &dep_section))
+        pending.push_back(PendingDependency{dep_section, key, true, false});
+      stack.push_back(ManifestFrame{indent, key});
       continue;
     }
-    active_block.clear();
-    if (key == "name")
-      out->name = unquote(value);
-    else if (key == "version")
-      out->version = unquote(value);
-    else if (key == "main")
-      out->main = unquote(value);
-    else if (key == "api-version")
-      out->api_version = unquote(value);
-    else if (key == "description")
-      out->description = unquote(value);
-    else if (key == "author")
-      out->authors.push_back(unquote(value));
-    else if (key == "authors") {
-      for (std::string author : split_list(value))
-        out->authors.push_back(std::move(author));
-    } else if (key == "depend") {
-      for (std::string item : split_list(value))
-        out->depend.push_back(std::move(item));
-    } else if (key == "softdepend") {
-      for (std::string item : split_list(value))
-        out->softdepend.push_back(std::move(item));
+    if (is_block_scalar(value)) {
+      in_block_scalar = true;
+      folded_scalar = value.front() == '>';
+      block_scalar_indent = indent;
+      block_scalar_path = path.empty() ? lowered : path + "." + lowered;
+      continue;
     }
+
+    // Nested values are metadata (a command's description, a permission's
+    // default): accepted and not scored.
+    if (!path.empty())
+      continue;
+
+    if (lowered == "authors" || lowered == "author") {
+      for (std::string item : split_list(value))
+        append_unique(&out->authors, item);
+    } else if (lowered == "depend") {
+      for (std::string item : split_list(value))
+        append_unique(&out->depend, item);
+    } else if (lowered == "softdepend") {
+      for (std::string item : split_list(value))
+        append_unique(&out->softdepend, item);
+    } else if (lowered == "commands") {
+      for (std::string item : split_list(value))
+        append_unique(&out->commands, item);
+    } else if (lowered == "permissions") {
+      for (std::string item : split_list(value))
+        append_unique(&out->permissions, item);
+    } else if (lowered == "name") {
+      out->name = unquote(value);
+    } else if (lowered == "version") {
+      out->version = unquote(value);
+    } else if (lowered == "main") {
+      out->main = unquote(value);
+    } else if (lowered == "bootstrapper") {
+      out->bootstrapper = unquote(value);
+    } else if (lowered == "loader") {
+      out->loader = unquote(value);
+    } else if (lowered == "api-version") {
+      out->api_version = unquote(value);
+    } else if (lowered == "description") {
+      out->description = unquote(value);
+    }
+  }
+  finish_block_scalar();
+  // Dependency order follows the file. `required: false` is Bukkit's
+  // `softdepend`; a required bootstrap dependency is as hard as a server one.
+  for (const PendingDependency& dep : pending) {
+    if (dep.name.empty())
+      continue;
+    if (dep.required)
+      append_unique(&out->depend, dep.name);
+    else
+      append_unique(&out->softdepend, dep.name);
   }
   return true;
 }
@@ -306,12 +594,13 @@ Analysis analyze_jar(const std::filesystem::path& path) {
   }
   analysis.entries = zip.entries().size();
 
-  const ZipEntry* manifest_entry = zip.find("plugin.yml");
-  const char* manifest_name = "plugin.yml";
-  if (manifest_entry == nullptr) {
-    manifest_entry = zip.find("paper-plugin.yml");
-    manifest_name = "paper-plugin.yml";
-  }
+  // Paper's loader prefers `paper-plugin.yml`: MiniMOTD ships a `plugin.yml`
+  // whose main is a stub that disables itself, and the real main is only in
+  // the Paper manifest. Read the same file the server would load, and never
+  // fall back to `plugin.yml` after a parse error in the preferred one.
+  const ZipEntry* paper_entry = zip.find("paper-plugin.yml");
+  const ZipEntry* manifest_entry = paper_entry != nullptr ? paper_entry : zip.find("plugin.yml");
+  const char* manifest_name = paper_entry != nullptr ? "paper-plugin.yml" : "plugin.yml";
   if (manifest_entry != nullptr) {
     if (manifest_entry->uncompressed_size > kMaxManifestBytes) {
       analysis.error = std::string(manifest_name) + " is larger than the analyzer's limit";
@@ -327,6 +616,8 @@ Analysis analyze_jar(const std::filesystem::path& path) {
       return analysis;
     }
     analysis.manifest.file = manifest_name;
+    if (!analysis.manifest.main.empty() || !analysis.manifest.bootstrapper.empty())
+      analysis.manifest.main_source = manifest_name;
     analysis.has_manifest = true;
   } else {
     analysis.notes.push_back("no plugin.yml or paper-plugin.yml");
@@ -403,9 +694,9 @@ Analysis analyze_jar(const std::filesystem::path& path) {
   }
 
   if (analysis.has_manifest) {
-    if (analysis.manifest.main.empty()) {
+    if (analysis.manifest.main.empty() && analysis.manifest.bootstrapper.empty()) {
       analysis.notes.push_back("plugin manifest declares no main class");
-    } else {
+    } else if (!analysis.manifest.main.empty()) {
       std::string main = analysis.manifest.main;
       std::replace(main.begin(), main.end(), '.', '/');
       if (!std::binary_search(class_names.begin(), class_names.end(), main))
@@ -425,7 +716,8 @@ Analysis analyze_jar(const std::filesystem::path& path) {
   if (!analysis.has_manifest) {
     analysis.score = Score::Red;
     analysis.reason = "no plugin manifest, so this is not a Bukkit plugin";
-  } else if (!analysis.usage.nms.empty() && !analysis.usage.reflection.empty()) {
+  } else if (!analysis.usage.nms.empty() && (!analysis.usage.reflection.empty() ||
+                                           !analysis.usage.reflection_members.empty())) {
     analysis.score = Score::Red;
     analysis.reason = "uses " + count_text(analysis.usage.nms.size(), "server-internal class") +
                       " and reflection";
@@ -465,8 +757,15 @@ std::string report_text(const Analysis& analysis) {
     if (!manifest.api_version.empty())
       out += ", api-version " + manifest.api_version;
     out += "\n";
-    if (!manifest.main.empty())
+    if (!manifest.main.empty()) {
       out += "main: " + manifest.main + "\n";
+      if (!manifest.main_source.empty())
+        out += "main-source: " + manifest.main_source + "\n";
+    }
+    if (!manifest.bootstrapper.empty())
+      out += "bootstrapper: " + manifest.bootstrapper + "\n";
+    if (!manifest.loader.empty())
+      out += "loader: " + manifest.loader + "\n";
     if (!manifest.authors.empty()) {
       out += "authors:";
       for (const std::string& author : manifest.authors)
@@ -524,8 +823,16 @@ std::string report_json(const Analysis& analysis) {
   out += json_quote(manifest.version);
   out += ",\"main\":";
   out += json_quote(manifest.main);
+  out += ",\"main_source\":";
+  out += json_quote(manifest.main_source);
+  out += ",\"bootstrapper\":";
+  out += json_quote(manifest.bootstrapper);
+  out += ",\"loader\":";
+  out += json_quote(manifest.loader);
   out += ",\"api_version\":";
   out += json_quote(manifest.api_version);
+  out += ",\"description\":";
+  out += json_quote(manifest.description);
   out += ",\"authors\":";
   json_list(&out, manifest.authors);
   out += ",\"depend\":";

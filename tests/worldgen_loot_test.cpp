@@ -19,6 +19,7 @@
 #include "world/enchantment.h"
 #include "world/enchantment_table.h"
 #include "world/generated_chunk.h"
+#include "world/installed_templates.h"
 #include "world/item.h"
 #include "world/item_registry.h"
 #include "world/nbt.h"
@@ -323,11 +324,17 @@ void test_monster_room_block_entities() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--templates") == 0) {
+    if (!installed_templates_available())
+      return 77;
+    test_shipwreck_chests();
+    std::printf("worldgen-loot templates: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+  }
   test_generated_tables();
   test_table_lookup_all();
   test_determinism();
-  test_shipwreck_chests();
   test_monster_room_block_entities();
   std::printf("worldgen-loot: %d checks, %d failed\n", checks, failures);
   return failures == 0 ? 0 : 1;

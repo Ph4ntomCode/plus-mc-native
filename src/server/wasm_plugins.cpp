@@ -451,13 +451,29 @@ public:
   }
 
   std::int32_t player_count_in_world(std::string_view world) override {
-    return has_world(world) ? online_player_count() : 0;
+    if (!has_world(world))
+      return 0;
+    std::vector<std::string> players;
+    all_players(&players);
+    std::int32_t count = 0;
+    for (const std::string& name : players) {
+      PlayerSnapshot snapshot;
+      if (lookup_player_snapshot(name, &snapshot) && snapshot.world == world)
+        ++count;
+    }
+    return count;
   }
 
   void players_in_world(std::string_view world, std::vector<std::string>* out) override {
     if (out == nullptr || !has_world(world))
       return;
-    all_players(out);
+    std::vector<std::string> players;
+    all_players(&players);
+    for (const std::string& name : players) {
+      PlayerSnapshot snapshot;
+      if (lookup_player_snapshot(name, &snapshot) && snapshot.world == world)
+        out->push_back(name);
+    }
   }
 
   std::int32_t item_max_count(std::string_view registry_key) override {
@@ -617,6 +633,61 @@ public:
     return config_.keys(keys);
   }
 
+  bool register_permission(const mc::wasm::PermissionGrant& permission,
+                           std::string* error) override {
+    if (permission.node.empty() || permission.node.find(':') == std::string::npos) {
+      if (error != nullptr)
+        *error = "permission node must be namespaced (namespace:node)";
+      return false;
+    }
+    if (permission.default_case < 0 || permission.default_case > 2) {
+      if (error != nullptr)
+        *error = "permission default is invalid";
+      return false;
+    }
+    if (permission.default_case == 2 &&
+        (permission.default_level < 0 || permission.default_level > 4)) {
+      if (error != nullptr)
+        *error = "permission default level is invalid";
+      return false;
+    }
+    if (permissions_.contains(permission.node)) {
+      if (error != nullptr)
+        *error = "permission node is already registered";
+      return false;
+    }
+    permissions_.emplace(permission.node, permission);
+    return true;
+  }
+
+  bool command_permission_allowed(std::string_view node, std::int32_t level) const {
+    if (node.empty())
+      return true;
+    const auto it = permissions_.find(std::string(node));
+    const auto granted_by_default = [level](const mc::wasm::PermissionGrant& permission) {
+      if (permission.default_case == 1)
+        return true;
+      return permission.default_case == 2 && level >= permission.default_level;
+    };
+    if (it != permissions_.end())
+      return granted_by_default(it->second);
+
+    // A parent permission can declare defaults for child nodes. Without an
+    // external per-player permission provider, apply that child default only
+    // when the parent itself is granted to this sender.
+    for (const auto& [parent_node, permission] : permissions_) {
+      (void)parent_node;
+      if (!granted_by_default(permission))
+        continue;
+      for (const mc::wasm::PermissionChild& child : permission.children)
+        if (child.node == node && child.value)
+          return true;
+    }
+    // No registered default means no grant. In particular, an undeclared
+    // command permission must not silently become public.
+    return false;
+  }
+
   void set_context_player(std::string player) {
     context_player_ = std::move(player);
   }
@@ -658,6 +729,7 @@ private:
   std::int32_t difficulty_ = 2;
   bool online_mode_ = true;
   bool whitelist_enabled_ = false;
+  std::map<std::string, mc::wasm::PermissionGrant> permissions_;
   std::vector<mc::wasm::CommandRegistration> commands_;
   std::int32_t last_success_count_ = 0;
 };
@@ -738,6 +810,17 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     return true;
   }
 
+  const auto plugin_name_key = [](std::string value) {
+    for (char& c : value)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return value;
+  };
+  std::map<std::string, std::string> loaded_names;
+  // Config/data paths use sanitized package names. Reserve those identities
+  // before guest startup so distinct manifests cannot share persisted state,
+  // even if the first guest later fails during its lifecycle.
+  std::map<std::string, std::string> loaded_storage_names;
+
   for (const fs::path& package : packages) {
     const mc::wasm::PackageReport gate = mc::wasm::inspect_wasm(package);
     if (!gate.ok) {
@@ -747,6 +830,13 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
     }
     const std::string name =
         gate.package.name.empty() ? package.stem().string() : gate.package.name;
+    std::string name_key = plugin_name_key(name);
+    if (const auto existing = loaded_names.find(name_key); existing != loaded_names.end()) {
+      mc::log::warn("wasm: ", name, " refused: duplicate plugin name '", name,
+                    "' conflicts with earlier plugin '", existing->second, "'");
+      ++failed_;
+      continue;
+    }
     if (gate.status != "component" && gate.status != "hostable") {
       mc::log::warn("wasm: ", name, " refused: ", refusal_reasons(gate));
       ++failed_;
@@ -758,6 +848,19 @@ bool WasmPlugins::load_directory(const fs::path& dir, const fs::path& config_dir
       ++failed_;
       continue;
     }
+
+    const std::string storage_key = plugin_name_key(sanitize_name(name));
+    if (const auto existing = loaded_storage_names.find(storage_key);
+        existing != loaded_storage_names.end()) {
+      mc::log::warn("wasm: ", name, " refused: sanitized config/data name conflicts with plugin '",
+                    existing->second, "'");
+      ++failed_;
+      continue;
+    }
+    // A guest can write config during load/enable, so claim its names before
+    // any guest code runs, not only after a successful start.
+    loaded_names.emplace(name_key, name);
+    loaded_storage_names.emplace(storage_key, name);
 
     auto host = std::make_unique<ServerHost>(
         name, config_dir / "wasm" / (sanitize_name(name) + ".toml"), settings);
@@ -843,10 +946,17 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
       continue;
 
     outcome->handled = true;
+    if (!route->plugin->host->command_permission_allowed(
+            registration.permission, sender.permission_level)) {
+      outcome->ok = false;
+      outcome->error = "You do not have permission to use /" + registration.name;
+      return true;
+    }
     const std::vector<mc::wasm::CommandNodeRegistration>* children = &registration.nodes;
     const mc::wasm::CommandNodeRegistration* selected = nullptr;
     std::vector<std::pair<const mc::wasm::CommandNodeRegistration*, std::string>> consumed;
     bool valid = true;
+    bool has_unsupported_requirement = false;
     for (std::size_t index = 0; index < args.size();) {
       const mc::wasm::CommandNodeRegistration* literal = nullptr;
       std::vector<const mc::wasm::CommandNodeRegistration*> arguments;
@@ -862,11 +972,36 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
       const auto accepts = [&args, index](const mc::wasm::CommandNodeRegistration& node) {
         const std::string& type = node.argument.type;
         const std::string& token = args[index];
-        if (type == "integer" || type == "long" || type == "time") {
+        const auto parse_i32 = [&token]() -> std::optional<std::int32_t> {
+          std::int32_t parsed = 0;
+          const auto result =
+              std::from_chars(token.data(), token.data() + token.size(), parsed);
+          if (result.ec != std::errc() || result.ptr != token.data() + token.size())
+            return std::nullopt;
+          return parsed;
+        };
+        const auto parse_i64 = [&token]() -> std::optional<std::int64_t> {
           std::int64_t parsed = 0;
           const auto result =
               std::from_chars(token.data(), token.data() + token.size(), parsed);
-          return result.ec == std::errc() && result.ptr == token.data() + token.size();
+          if (result.ec != std::errc() || result.ptr != token.data() + token.size())
+            return std::nullopt;
+          return parsed;
+        };
+        if (type == "integer") {
+          const auto parsed = parse_i32();
+          return parsed &&
+                 (!node.argument.min_integer || *parsed >= *node.argument.min_integer) &&
+                 (!node.argument.max_integer || *parsed <= *node.argument.max_integer);
+        }
+        if (type == "long") {
+          const auto parsed = parse_i64();
+          return parsed && (!node.argument.min_long || *parsed >= *node.argument.min_long) &&
+                 (!node.argument.max_long || *parsed <= *node.argument.max_long);
+        }
+        if (type == "time") {
+          const auto parsed = parse_i32();
+          return parsed && (!node.argument.time_min || *parsed >= *node.argument.time_min);
         }
         if (type == "bool")
           return token == "true" || token == "false";
@@ -900,9 +1035,16 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
         ++index;
       }
       selected = node;
+      has_unsupported_requirement =
+          has_unsupported_requirement || node->require_handler_id.has_value();
       children = &node->children;
     }
 
+    if (has_unsupported_requirement) {
+      outcome->ok = false;
+      outcome->error = "Command requirement handlers are not supported";
+      return true;
+    }
     if (!valid || (selected != nullptr && !selected->executable)) {
       outcome->ok = false;
       outcome->error = "Invalid arguments for /" + registration.name;
@@ -999,6 +1141,9 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
         matches = lower(alias) == lower(tokens[0].text);
     if (!matches)
       continue;
+    if (!route->plugin->host->command_permission_allowed(
+            registration.permission, sender.permission_level))
+      return true;
 
     // The packet sends the text up to the cursor. A trailing space means the
     // next token is empty; otherwise the final token is the partial word and
@@ -1010,6 +1155,7 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
       --complete;
     const std::vector<mc::wasm::CommandNodeRegistration>* children = &registration.nodes;
     const mc::wasm::CommandNodeRegistration* selected = nullptr;
+    bool has_unsupported_requirement = false;
     for (std::size_t index = 1; index < complete; ++index) {
       const mc::wasm::CommandNodeRegistration* literal = nullptr;
       const mc::wasm::CommandNodeRegistration* argument = nullptr;
@@ -1025,8 +1171,12 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
       selected = literal != nullptr ? literal : argument;
       if (selected == nullptr)
         break;
+      has_unsupported_requirement =
+          has_unsupported_requirement || selected->require_handler_id.has_value();
       children = &selected->children;
     }
+    if (has_unsupported_requirement)
+      return true;
     if (selected == nullptr || !selected->suggest_handler_id)
       continue;
 

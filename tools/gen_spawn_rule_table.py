@@ -1,63 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Generates src/world/spawn_rule_table.h from the decompiled 26.2 `Blocks.java`:
-# the per-block overrides of `BlockBehaviour.BlockStateBase.isValidSpawn`, which
-# is the *ground* question a mob's spawn position asks (`SpawnPlacementTypes
-# .ON_GROUND` -> `belowState.isValidSpawn(level, below, type)`, called through
-# `Mob.checkMobSpawnRules`).
-#
-# The default is `isFaceSturdy(level, pos, Direction.UP)` — a full top face —
-# and 26.2 overrides it for 32 registrations (Phase 4 milestone C). Each
-# override is one of:
-#
-#   * `Blocks::never`   (23 registrations: glass, the trapdoors, ice-free
-#     decorative cubes) — no mob may spawn on it;
-#   * `Blocks::always`  (5: soul_sand, carved_pumpkin, jack_o_lantern,
-#     redstone_lamp, mud);
-#   * a lambda, which is *per entity type*: `entityType == POLAR_BEAR` (ice,
-#     frosted_ice), `entityType == OCELOT || entityType == PARROT` (the two
-#     leaves) and `entityType.fireImmune()` (magma_block).
-#
-# So the emitted table is a rule id per block name, and the runtime resolves the
-# per-type rules against the mob's own type name and flags (world/mob_spawn.cpp,
-# `block_is_valid_spawn`). A block with no override is absent and reads the
-# default — that is the whole lookup, one binary search.
-#
-# `STAINED_GLASS` is registered as a `ColorCollection`, so its one source line
-# stands for every colour; the expansion is the project registry's own
-# `*_stained_glass` names, which is checkable and fails loudly if the colour set
-# ever changes.
-#
-# The same run also emits `spawn_placement_table.h` from `SpawnPlacements.java`:
-# the *per-type* half of the question — the placement type (`ON_GROUND`,
-# `IN_WATER`, `IN_LAVA`, `NO_RESTRICTIONS`), the heightmap the type measures
-# against, and the spawn-rule predicate (`Monster::checkMonsterSpawnRules`,
-# `Animal::checkAnimalSpawnRules`, ...). `mob_spawn.cpp` resolves the predicate
-# id for a type it can spawn; the mob-specific predicates (a goat's slope, a
-# turtle's beach) are carried for provenance and refused at runtime, because
-# there is no mob for them yet.
-#
-# Regenerate with: python3 tools/gen_spawn_rule_table.py
+"""Rebuild the spawn rule and placement headers from 26.2 compatibility tables."""
 
 import argparse
 import pathlib
 import re
-import sys
-
-# `isValidSpawn(Blocks::<ref>)` and the lambdas, in the order the enum names them.
-BLOCK_RULES = {
-    "never": "Never",
-    "always": "Always",
-    # `Blocks.ocelotOrParrot`: the two `UntintedParticleLeavesBlock`s (cherry and
-    # pale oak) build the same predicate from a helper method.
-    "ocelotOrParrot": "OcelotOrParrot",
-}
-LAMBDA_RULES = [
-    ("entityType == EntityTypes.POLAR_BEAR", "PolarBear"),
-    ("entityType == EntityTypes.OCELOT", "OcelotOrParrot"),
-    ("entityType.fireImmune()", "FireImmune"),
-]
 
 
 def block_names(registry_header: pathlib.Path):
@@ -65,144 +12,16 @@ def block_names(registry_header: pathlib.Path):
     return set(re.findall(r'\{"(minecraft:[a-z0-9_/]+)",', text))
 
 
-# A one-line registration that stands for a *family* of blocks: the constant's
-# own suffix is looked up in the project registry, so the expansion is checkable
-# (16 colours, 8 weathering stages) instead of a list copied into this script.
-COLLECTIONS = {
-    "STAINED_GLASS": ("stained_glass", 16),
-    # `WeatheringCopperCollection.registerBlocks` builds the four stages and
-    # their waxed twins from the constant's own name (`copper_trapdoor`), so the
-    # base suffix finds all eight — including the unaugmented one, which has no
-    # `_` in front of the base.
-    "COPPER_TRAPDOOR": ("copper_trapdoor", 8),
-    "COPPER_GRATE": ("copper_grate", 8),
-}
-
-
-def build(blocks_java: pathlib.Path, registry: set):
-    """(name -> rule) for every block whose isValidSpawn is overridden."""
-    rules = {}
-    lines = blocks_java.read_text(encoding="utf-8").splitlines()
-    registrations = [line for line in lines if "isValidSpawn(" in line and ".register" in line]
-    skipped = [line for line in lines if "isValidSpawn(" in line and ".register" not in line]
-    # One non-registration line is expected: the leaf helper that builds its
-    # properties from `Blocks.ocelotOrParrot`. Anything else means a source
-    # change that this script would otherwise drop silently.
-    for line in skipped:
-        if "leavesProperties" not in line and "return BlockBehaviour.Properties" not in line:
-            print(f"UNHANDLED isValidSpawn line: {line.strip()[:120]}", file=sys.stderr)
-            sys.exit(1)
-    for line in registrations:
-        ref = re.search(r"BlockItemIds\.([A-Z_0-9]+)|BlockIds\.([A-Z_0-9]+)", line)
-        if ref is None:
-            continue
-        constant = ref.group(1) or ref.group(2)
-        # Take the call's argument by balancing parentheses: a lambda argument
-        # carries its own `(state, blockGetter, ...)` inside it, so a regex that
-        # stops at the first `)` splits it in half.
-        start = line.index("isValidSpawn(") + len("isValidSpawn(")
-        depth = 1
-        end = start
-        while end < len(line) and depth > 0:
-            if line[end] == "(":
-                depth += 1
-            elif line[end] == ")":
-                depth -= 1
-            end += 1
-        if depth != 0:
-            continue
-        argument = line[start:end - 1]
-        rule = None
-        for needle, name in BLOCK_RULES.items():
-            if argument == f"Blocks::{needle}":
-                rule = name
-        if rule is None:
-            for needle, name in LAMBDA_RULES:
-                if needle in argument:
-                    rule = name
-        if rule is None:
-            print(f"UNRECOGNISED isValidSpawn argument: {argument}", file=sys.stderr)
-            sys.exit(1)
-
-        names = []
-        if constant in COLLECTIONS:
-            suffix, expected = COLLECTIONS[constant]
-            names = sorted(n for n in registry if n.endswith(suffix))
-            if len(names) != expected:
-                print(f"{constant} expansion found {len(names)} blocks, expected {expected}",
-                      file=sys.stderr)
-                sys.exit(1)
-        else:
-            names = ["minecraft:" + constant.lower()]
-        for name in names:
-            if name not in registry:
-                print(f"NOT IN THE PROJECT REGISTRY: {name}", file=sys.stderr)
-                sys.exit(1)
-            previous = rules.get(name)
-            if previous is not None and previous != rule:
-                print(f"CONFLICTING RULES for {name}: {previous} vs {rule}", file=sys.stderr)
-                sys.exit(1)
-            rules[name] = rule
-    if not rules:
-        print("no isValidSpawn overrides found: is Blocks.java present?", file=sys.stderr)
-        sys.exit(1)
-    return rules
-
-
-# `SpawnPlacementTypes.NAME` and the predicate reference `Class::method`, as
-# `SpawnPlacements.java` spells them.
-PLACEMENT_FIELDS = ["NO_RESTRICTIONS", "IN_WATER", "IN_LAVA"]
-PLACEMENT_LAMBDA = re.compile(r"^\(level, blockPos, type\)")
-REGISTRATION_PLACEMENT = re.compile(
-    r"SpawnPlacements\.register\(EntityTypes\.([A-Z_0-9]+),\s*"
-    r"(?:SpawnPlacementTypes\.([A-Z_0-9]+)|(new SpawnPlacementType\{\s*))\)?")
-PLACEMENT_ENTRY = re.compile(
-    r"SpawnPlacements\.register\(EntityTypes\.([A-Z_0-9]+),\s*"
-    r"SpawnPlacementTypes\.([A-Z_0-9]+),\s*"
-    r"Heightmap\.Types\.([A-Z_0-9]+),\s*"
-    r"([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\)")
-ON_GROUND_ENTRY = re.compile(
-    r"SpawnPlacements\.register\(EntityTypes\.([A-Z_0-9]+),\s*"
-    r"SpawnPlacementTypes\.ON_GROUND,\s*"
-    r"Heightmap\.Types\.([A-Z_0-9]+),\s*"
-    r"([A-Za-z0-9_]+)::([A-Za-z0-9_]+)\)")
-
-
-def build_placements(spawn_placements_java: pathlib.Path) -> dict:
-    """(entity -> (placement, heightmap, predicate)) for every registration.
-
-    `ON_GROUND` is not a constant in the source — it is an anonymous
-    `SpawnPlacementType`, so its registrations are matched on their own shape
-    rather than on a `SpawnPlacementTypes.X` field reference.
-    """
-    text = spawn_placements_java.read_text(encoding="utf-8")
-    flat = re.sub(r"\s+", " ", text)
-    out = {}
-    for match in ON_GROUND_ENTRY.finditer(flat):
-        entity, heightmap, cls, method = match.group(1, 2, 3, 4)
-        out[entity] = ("ON_GROUND", heightmap, cls, method)
-    for match in PLACEMENT_ENTRY.finditer(flat):
-        entity, placement, heightmap, cls, method = match.group(1, 2, 3, 4, 5)
-        if placement == "ON_GROUND":
-            continue  # impossible; kept so the two patterns cannot disagree
-        out[entity] = (placement, heightmap, cls, method)
-    return out
-
-
 def main():
     root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--blocks-java", type=pathlib.Path,
-                        default=root / "build/_decomp/net/minecraft/world/level/block/Blocks.java")
     parser.add_argument("--registry", type=pathlib.Path,
                         default=root / "src/world/block_states.h")
     parser.add_argument("--tsv", type=pathlib.Path,
                         default=root / "data/vanilla/26.2/spawn_rules.tsv")
     parser.add_argument("--header", type=pathlib.Path,
                         default=root / "src/world/spawn_rule_table.h")
-    parser.add_argument("--spawn-placements-java", type=pathlib.Path,
-                        default=root / "build/_decomp/net/minecraft/world/entity/SpawnPlacements.java")
     parser.add_argument("--placements-tsv", type=pathlib.Path,
                         default=root / "data/vanilla/26.2/spawn_placements.tsv")
     parser.add_argument("--placements-header", type=pathlib.Path,
@@ -212,16 +31,19 @@ def main():
     args = parser.parse_args()
 
     registry = block_names(args.registry)
-    rules = build(args.blocks_java, registry)
+    rules = {}
+    for line in args.tsv.read_text().splitlines()[1:]:
+        name, rule = line.split("\t")
+        if name in rules or name not in registry or rule not in {
+                "Never", "Always", "PolarBear", "OcelotOrParrot", "FireImmune"}:
+            parser.error(f"Invalid spawn rule {line!r}")
+        rules[name] = rule
+    if not rules:
+        parser.error("No spawn rules found")
 
     counts = {}
     for rule in rules.values():
         counts[rule] = counts.get(rule, 0) + 1
-
-    lines = ["block\tspawn_rule"]
-    lines += [f"{name}\t{rules[name]}" for name in sorted(rules)]
-    args.tsv.parent.mkdir(parents=True, exist_ok=True)
-    args.tsv.write_text("\n".join(lines) + "\n")
 
     out = []
     out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
@@ -294,21 +116,12 @@ def main():
     args.header.write_text("\n".join(out) + "\n")
     print(f"{len(rules)} blocks override isValidSpawn: "
           + ", ".join(f"{rule}={count}" for rule, count in sorted(counts.items())))
-    print(f"wrote {args.tsv} and {args.header}")
+    print(f"wrote {args.header}")
     write_placements(args)
 
 
 def write_placements(args):
     """The per-type half: `SpawnPlacements.java`'s registration table."""
-    placements = build_placements(args.spawn_placements_java)
-    if not placements:
-        print("no SpawnPlacements registrations found", file=sys.stderr)
-        sys.exit(1)
-    # Cross-check the name this script derives from the Java constant against
-    # the entity names the biome data pack actually lists. Types that are never
-    # in a biome list (the ender dragon, a summoned golem) are informational;
-    # a name that *looks* deriveable but does not appear anywhere is worth
-    # knowing about, so both counts are printed.
     known = set()
     if args.biome_spawns.exists():
         for line in args.biome_spawns.read_text(encoding="utf-8").splitlines()[1:]:
@@ -316,17 +129,16 @@ def write_placements(args):
             if len(parts) > 2:
                 known.add(parts[2])
     rows = {}
-    for entity, (placement, heightmap, cls, method) in placements.items():
-        name = "minecraft:" + entity.lower()
-        if heightmap not in ("MOTION_BLOCKING_NO_LEAVES", "MOTION_BLOCKING", "WORLD_SURFACE_WG"):
-            print(f"UNEXPECTED heightmap {heightmap} for {entity}", file=sys.stderr)
-            sys.exit(1)
-        rows[name] = (placement, f"{cls}::{method}")
+    for line in args.placements_tsv.read_text().splitlines()[1:]:
+        name, placement, rule = line.split("\t")
+        if (not re.fullmatch(r"minecraft:[a-z0-9_]+", name) or name in rows or
+                placement not in {"ON_GROUND", "IN_WATER", "IN_LAVA", "NO_RESTRICTIONS"} or
+                not re.fullmatch(r"[a-zA-Z0-9_]+::[a-zA-Z0-9_]+", rule)):
+            raise SystemExit(f"Invalid placement row {line!r}")
+        rows[name] = (placement, rule)
+    if not rows:
+        raise SystemExit("No spawn placements found")
     unknown = sorted(n for n in rows if known and n not in known)
-
-    lines = ["entity\tplacement\tspawn_rule"]
-    lines += [f"{name}\t{rows[name][0]}\t{rows[name][1]}" for name in sorted(rows)]
-    args.placements_tsv.write_text("\n".join(lines) + "\n")
 
     counts = {}
     for placement, _ in rows.values():
@@ -408,7 +220,7 @@ def write_placements(args):
           + ", ".join(f"{p}={c}" for p, c in sorted(counts.items()))
           + f"; {len(unknown)} are in no biome spawn list ("
           + ", ".join(unknown[:6]) + ")" if unknown else "")
-    print(f"wrote {args.placements_tsv} and {args.placements_header}")
+    print(f"wrote {args.placements_header}")
 
 
 # The predicate the *runtime* implements for a source name. Anything else is

@@ -7,8 +7,7 @@ JSON (density functions etc.)" and the standing bar for every mechanic in this
 repo is the same: the game itself is the judge. This tool produces that judge
 for terrain. It compiles a small Java probe against the 26.2 server jar, loads
 the vanilla data pack's worldgen registries **through the game's own codecs**
-(so the JSON under `data/vanilla/<version>/data/minecraft/worldgen/` is read the
-way the server reads it), and writes four artifacts:
+directly from the installation, and writes compatibility fixtures.
 
 * `primitives.tsv` — the random and noise primitives the generator is built
   from, so a divergence can be localized to `XoroshiroRandomSource`, a
@@ -58,8 +57,8 @@ All floating-point values are printed as `Double.toHexString`, so the C++ side
 compares bit patterns rather than decimal prefixes.
 
 Usage:
-    gen_worldgen_dump.py --jar build/_dl/boot/versions/26.2/server-26.2.jar \\
-        --libraries build/_dl/boot/libraries \\
+    gen_worldgen_dump.py --jar /path/to/installed/server/versions/26.2/server-26.2.jar \\
+        --libraries /path/to/installed/server/libraries \\
         --out tests/fixtures/worldgen --seed 42 --chunk 0 0 --chunk -1 -1
 
 Requires a JDK (javac/java) on PATH, like the other probes in this directory.
@@ -928,7 +927,7 @@ def library_jars(dirs: list[pathlib.Path]) -> list[pathlib.Path]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=pathlib.Path, required=True, help="server jar (bundler)")
+    parser.add_argument("--jar", type=pathlib.Path, required=True, help="installed server jar containing the game classes")
     parser.add_argument("--libraries", type=pathlib.Path, action="append", default=[],
                         help="directory of third-party library jars (repeatable)")
     parser.add_argument("--out", type=pathlib.Path, required=True, help="output directory")

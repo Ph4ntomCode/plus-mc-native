@@ -295,8 +295,8 @@ def main() -> None:
             churners = []
             for i in range(CHURN):
                 c = Client(port)
-                wire_client.record(c, note=f"churn: the cycle {cyc} bot C{cyc}-{i}")
-                c.join_to_play(f"C{cyc}-{i}")
+                wire_client.record(c, note=f"churn: the cycle {cyc} bot C{cyc}_{i}")
+                c.join_to_play(f"C{cyc}_{i}")
                 c.move(cyc * CHURN + i)
                 churners.append(c)
             # Group movement storm, then drop them all.
@@ -377,11 +377,13 @@ def main() -> None:
         print(f"churn: {CYCLES} cycles x {CHURN} churners + {STEADY} steady bots OK")
     except BaseException:
         rc = proc.poll()
-        if rc is None:
+        killed_by_test = rc is None
+        if killed_by_test:
             proc.kill()
             rc = proc.wait()
         out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
-        sys.stderr.write(f"--- plusmc rc={rc} ---\n{out}\n----------------------\n")
+        how = "server already dead" if not killed_by_test else "test cleanup killed a live server"
+        sys.stderr.write(f"--- plusmc rc={rc} ({how}) ---\n{out}\n----------------------\n")
         raise
 
 

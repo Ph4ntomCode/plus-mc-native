@@ -1,0 +1,12 @@
+[package]
+name = "rust-hud"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "rust_hud"
+crate-type = ["cdylib"]
+
+[dependencies]
+plusmc = { path = "../../sdk/rust/plusmc" }

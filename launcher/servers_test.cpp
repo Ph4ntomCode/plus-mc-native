@@ -56,6 +56,7 @@ int main() {
   local.host = "mc.example.net";
   local.port = 25580;
   local.description = "Shared world";
+  local.author_key = "/keys/Server One.pub.pem";
   local.last_status = "online";
   local.pack_id = "Sundown Core";
   local.pack_version = "1.4.0";
@@ -79,6 +80,12 @@ int main() {
   expect(loaded.selected == "127.0.0.1:25566", "selected server round trips");
   expect(loaded.servers[0].name == "Sundown \"Core\"", "quoted name round trips");
   expect(loaded.servers[0].host == "mc.example.net", "host round trips");
+  expect(loaded.servers[0].author_key == local.author_key && loaded.servers[1].author_key.empty(),
+         "the local trust key stays scoped to one server");
+  expect(profile_directory_name("::1", 25565) != profile_directory_name("__1", 25565) &&
+             profile_directory_name("::1", 25565) != profile_directory_name("%3A%3A1", 25565) &&
+             profile_directory_name("::1", 25565) != profile_directory_name("::1", 25566),
+         "profile addresses and ports remain distinct");
   expect(loaded.servers[0].pack_required, "required bit round trips");
   expect(loaded.servers[0].pack_sha256 == hex('a'), "pack hash round trips");
   expect(loaded.servers[0].last_played_at == 1234567, "timestamp round trips");
@@ -92,12 +99,12 @@ int main() {
   std::filesystem::create_directories(root / "cache" / "mc.example.net_25580" / hex('b'));
   {
     std::ofstream marker(root / "cache" / "mc.example.net_25580" / hex('a') /
-                         ".plusmc-installed");
+                         ".plusmc-installed", std::ios::binary);
     marker << hex('a') << "\n";
     std::ofstream marker2(root / "cache" / "mc.example.net_25580" / hex('b') /
-                          ".plusmc-installed");
+                          ".plusmc-installed", std::ios::binary);
     marker2 << hex('b') << "\n";
-    std::ofstream active(root / "cache" / "mc.example.net_25580" / "active");
+    std::ofstream active(root / "cache" / "mc.example.net_25580" / "active", std::ios::binary);
     active << hex('b') << "\n";
   }
   const std::filesystem::path profile =
@@ -112,6 +119,16 @@ int main() {
       active_seen = true;
   }
   expect(active_seen, "the active revision is marked");
+
+  std::ofstream(profile / "active", std::ios::app) << "extra";
+  expect(active_revision(profile).empty(), "active marker rejects trailing data");
+  std::ofstream(profile / "active", std::ios::binary) << hex('b') << std::endl;
+  std::ofstream(profile / hex('b') / ".plusmc-installed", std::ios::app) << "extra";
+  expect(active_revision(profile).empty() && installed_revisions(profile).size() == 1,
+         "damaged installed marker is excluded from selection and history");
+  std::filesystem::remove(profile / "active");
+  for (const auto& revision : installed_revisions(profile))
+    expect(!revision.active, "an unselected download is never displayed as active");
 
   const std::filesystem::path broken = root / "broken.toml";
   {

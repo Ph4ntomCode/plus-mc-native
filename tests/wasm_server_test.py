@@ -631,6 +631,41 @@ def main():
         assert "wasm: unloaded serverprobe" in final, final[-2000:]
         print("PASS load, live host and shutdown")
 
+        # Distinct package names can still map to the same persisted config/data
+        # path after sanitization. Refuse the later package before running its
+        # lifecycle, while allowing an unrelated package to keep loading.
+        storage_plugins = root / "storage_plugins"
+        for folder, manifest_name in (
+            ("a_first", "storage/probe"),
+            ("b_collision", "storage?probe"),
+            ("c_independent", "independent"),
+        ):
+            package_dir = storage_plugins / folder
+            package_dir.mkdir(parents=True)
+            package_dir.joinpath("probe.wasm").write_bytes(module_bytes())
+            package_dir.joinpath("+mc-wasm.toml").write_text(
+                f'name = "{manifest_name}"\nversion = "1.0.0"\napi = 1\nmodule = "probe.wasm"\n',
+                encoding="utf-8",
+            )
+        storage_log = root / "storage_server.log"
+        storage_proc, storage_handle = start(binary, storage_plugins, config, storage_log)
+        try:
+            storage_text = wait_for(storage_log, storage_proc, "listening on")
+            assert "wasm: loaded storage/probe 1.0.0" in storage_text, storage_text[-2500:]
+            assert (
+                "wasm: storage?probe refused: sanitized config/data name conflicts "
+                "with plugin 'storage/probe'" in storage_text
+            ), storage_text[-2500:]
+            assert "wasm: [storage?probe] wasm load" not in storage_text, storage_text[-2500:]
+            assert "wasm: loaded independent 1.0.0" in storage_text, storage_text[-2500:]
+            storage_files = {path.name for path in (config / "wasm").glob("*.toml")}
+            assert storage_files == {
+                "serverprobe.toml", "storage-probe.toml", "independent.toml"
+            }, storage_files
+        finally:
+            assert stop(storage_proc, storage_handle) == 0
+        print("PASS colliding sanitized names are isolated before lifecycle")
+
         # A v0.2 component is linked and run through the same persistent host:
         # init-plugin and async on-load at startup, async on-unload at shutdown.
         component_dir = plugins / "pumpkin"
@@ -668,18 +703,35 @@ def main():
             'name = "compiled"\nversion = "0.2.0"\napi = 1\nmodule = "pumpkin.wasm"\n',
             encoding="utf-8",
         )
+        duplicate_dir = compiled_plugins / "compiled_duplicate"
+        duplicate_dir.mkdir()
+        duplicate_dir.joinpath("pumpkin.wasm").write_bytes(
+            compiled_dir.joinpath("pumpkin.wasm").read_bytes()
+        )
+        duplicate_dir.joinpath("+mc-wasm.toml").write_text(
+            'name = "COMPILED"\nversion = "0.2.0"\napi = 1\nmodule = "pumpkin.wasm"\n',
+            encoding="utf-8",
+        )
         config.joinpath("ops.json").write_text(
-            json.dumps([{"uuid": "00112233-4455-6677-8899-aabbccddeeff",
-                         "name": "Buffy", "level": 4,
-                         "bypassesPlayerLimit": False}], indent=2),
+            json.dumps([
+                {"uuid": "00112233-4455-6677-8899-aabbccddeeff",
+                 "name": "Buffy", "level": 4, "bypassesPlayerLimit": False},
+                {"uuid": "10112233-4455-6677-8899-aabbccddeeff",
+                 "name": "Guest", "level": 3, "bypassesPlayerLimit": False},
+            ], indent=2),
             encoding="utf-8",
         )
         log3 = root / "server3.log"
         proc3, log_handle3 = start(binary, compiled_plugins, config, log3)
         try:
             text3 = wait_for(log3, proc3, "listening on")
-            assert "wasm: loaded compiled 0.2.0 (component)" in text3, text3[-2000:]
-            assert "wasm: [compiled] compiled on-load" in text3, text3[-2000:]
+            assert text3.count("wasm: loaded compiled 0.2.0 (component)") == 1, text3[-3000:]
+            assert (
+                "wasm: COMPILED refused: duplicate plugin name 'COMPILED' "
+                "conflicts with earlier plugin 'compiled'" in text3
+            ), text3[-3000:]
+            assert text3.count("wasm: [compiled] compiled on-load") == 1, text3[-3000:]
+            assert "wasm: [COMPILED] compiled on-load" not in text3, text3[-3000:]
             text3 = wait_for(log3, proc3, "wasm: [compiled] scheduled delayed=")
             assert "wasm: [compiled] task 12" in text3 or "task 12" in wait_for(
                 log3, proc3, "wasm: [compiled] task 12"
@@ -747,6 +799,98 @@ def main():
                     f"{[pid for pid, _ in feedback]}"
                 )
                 print("PASS a cargo-component plugin executes a live command")
+
+                # Permission nodes are declared by the plugin and use the
+                # registered default for the sender's operator level.
+                bot.send(0x07, wire.varint(len("compiled sub leaf"))
+                         + b"compiled sub leaf")
+                requirement_packets = bot.reader.collect(
+                    deadline=time.time() + 2.0, quiet=0.2
+                )
+                requirement_text = [
+                    nbt_component.chat_text(body)
+                    for pid, body in requirement_packets if pid == 0x7C
+                ]
+                assert any("requirement handlers are not supported" in message
+                           for message in requirement_text), requirement_text
+                text3 = wait_for(
+                    log3, proc3,
+                    "plugin command '/compiled sub leaf' failed: "
+                    "Command requirement handlers are not supported",
+                )
+                print("PASS unsupported command requirements fail closed")
+
+                # The client advertises the integer argument's 1..10 bounds.
+                # The sibling greedy string remains a valid fallback, but an
+                # invalid integer must select that handler instead of the
+                # constrained integer handler. The integer parser is signed
+                # 32-bit, so overflow and non-integers take the same fallback.
+                bot.send(0x07, wire.varint(len("compiled sub 4"))
+                         + b"compiled sub 4")
+                text3 = wait_for(
+                    log3, proc3,
+                    "plugin command '/compiled sub 4' -> 1",
+                )
+                assert "wasm: [compiled] command id=25 sender=Buffy" in text3, text3[-3000:]
+                for invalid_count in ("0", "11", "2147483648", "not-an-int"):
+                    command = f"compiled sub {invalid_count}"
+                    bot.send(0x07, wire.varint(len(command)) + command.encode())
+                    text3 = wait_for(
+                        log3, proc3,
+                        f"plugin command '/compiled sub {invalid_count}' -> 1",
+                    )
+                    assert (
+                        f"wasm: [compiled] command id=26 sender=Buffy player=true "
+                        f"permission=4 locale=21 label={invalid_count}" in text3
+                    ), text3[-3000:]
+                assert "command id=25 sender=Buffy" in text3, text3[-3000:]
+                print("PASS live plugin command dispatch respects bounded argument alternatives")
+
+                guest = LiveBot("Guest", port3)
+                wire.record(guest, note="wasm-server: permission denial")
+                try:
+                    guest.join()
+                    wire.drain(guest, 0.5)
+                    guest.send(0x07, wire.varint(len("compiled sub hello"))
+                               + b"compiled sub hello")
+                    denied_packets = guest.reader.collect(
+                        deadline=time.time() + 2.0, quiet=0.2
+                    )
+                    denied_text = [
+                        nbt_component.chat_text(body)
+                        for pid, body in denied_packets if pid == 0x7C
+                    ]
+                    assert any("permission" in message.lower()
+                               and "compiled" in message.lower()
+                               for message in denied_text), denied_text
+                    text3 = wait_for(
+                        log3, proc3,
+                        "plugin command '/compiled sub hello' failed: "
+                        "You do not have permission to use /compiled",
+                    )
+                    completion = "compiled sub h"
+                    guest.send(
+                        0x0F,
+                        wire.varint(41) + wire.varint(len(completion))
+                        + completion.encode(),
+                    )
+                    denied_suggestions = guest.reader.collect(
+                        deadline=time.time() + 2.0, quiet=0.2
+                    )
+                    empty_suggestion = (wire.varint(41) + wire.varint(0)
+                                        + wire.varint(0) + wire.varint(0))
+                    assert any(pid == 0x0F and body == empty_suggestion
+                               for pid, body in denied_suggestions), (
+                        "denied plugin completion must return an empty response",
+                        denied_suggestions,
+                    )
+                    assert "suggestion handler=22 sender=Guest" not in read(log3), (
+                        "an unauthorized sender reached the plugin suggestion handler"
+                    )
+                finally:
+                    guest.close()
+                print("PASS operator level 3 is denied execution and suggestions "
+                      "by the declared level 4 command permission")
 
                 # Tab completion goes through the same command tree. The
                 # fixture's `sub` node owns suggestion handler 22; the request

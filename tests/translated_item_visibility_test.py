@@ -253,7 +253,8 @@ def main():
                     f"the canonical drop reached the translated peer as count {count} item "
                     f"{item}, expected count 1 item {tier['dirt']} ({body.hex()})")
                 print(f"[A] {protocol}: the canonical drop reached the translated peer "
-                      f"(type {tier['item_type']}, item {item})", flush=True)
+                      f"(type {tier['item_type']}, item {item}, entity {translated_drop})",
+                      flush=True)
                 break
         else:  # no break
             translated_drop = None
@@ -286,7 +287,8 @@ def main():
                     f"{count} item {item}, expected count 1 item {CANONICAL_DIRT} "
                     f"({body.hex()})")
                 print(f"[B] {protocol}: the translated break's drop reached the canonical "
-                      f"observer (type {CANONICAL_ITEM_TYPE}, item {item})", flush=True)
+                      f"observer (type {CANONICAL_ITEM_TYPE}, item {item}, "
+                      f"entity {canonical_drop})", flush=True)
                 break
         assert canonical_drop is not None, (
             "the translated break's drop never reached the canonical observer: "
@@ -306,12 +308,16 @@ def main():
             f"the translated {protocol} client never took the canonical drop")
         amounts = []
         removed_ids = set()
+        taken_ids = []
         for pid, body in taken:
             if pid == tier["take_item"]:
                 eid, pos = read_varint(body)
                 _player, pos = read_varint(body, pos)
                 amount, _ = read_varint(body, pos)
-                assert eid == translated_drop, (eid, translated_drop)
+                taken_ids.append(eid)
+                # The whole window's ids are in the message: a second take here
+                # is a different finding from the wrong entity being taken.
+                assert eid == translated_drop, (eid, translated_drop, taken_ids)
                 amounts.append(amount)
             if pid == tier["remove_entities"]:
                 count, pos = read_varint(body)

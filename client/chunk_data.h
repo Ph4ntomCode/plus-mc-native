@@ -48,6 +48,13 @@ struct DecodedSection {
   // The section's own non-air and fluid counts, straight off the wire.
   int block_count = 0;
   int fluid_count = 0;
+  // Canonical biome names ("minecraft:plains") and their palette indices for
+  // this section's 4x4x4 biome cells, in the same (y*4+z)*4+x order as the raw
+  // chunk model. Local generation fills these from the chunk's biome palette;
+  // wire chunks carry numeric registry ids, so they stay empty unless a caller
+  // resolves them against the connection's biome registry.
+  std::vector<std::string> biome_palette;
+  std::vector<std::uint16_t> biome_cells;
 };
 
 struct DecodedChunk {
@@ -63,12 +70,20 @@ struct DecodedChunk {
   // y divided by 16, which is what makes these agree with the mesh.
   std::uint8_t sky_light_at(int wx, int wy, int wz) const;
   std::uint8_t block_light_at(int wx, int wy, int wz) const;
+  // Canonical biome name at a world cell ("minecraft:plains"), or an empty
+  // string when the column carries no named biome container.
+  std::string biome_name_at(int wx, int wy, int wz) const;
+  // The palette slot for a world cell, or null when the column carries no
+  // named biome container. Lets the mesher read the name without copying it
+  // for every face.
+  const std::string* biome_ptr_at(int wx, int wy, int wz) const;
 };
 
 // Cell index the encoder writes: `(y * 16 + z) * 16 + x` (blocks are stored
 // column-major within a section).
 constexpr int kSectionSide = 16;
 constexpr int kCellsPerSection = kSectionSide * kSectionSide * kSectionSide;
+constexpr int kBiomeCellsPerSection = 4 * 4 * 4;
 
 // Decodes one chunk-data packet body (everything after the packet id).
 // Returns false with `error` on a truncated or malformed body; a section whose

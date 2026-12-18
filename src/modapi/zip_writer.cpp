@@ -51,8 +51,8 @@ struct PlacedEntry {
 
 } // namespace
 
-bool write_zip(const std::filesystem::path& path, std::vector<ZipWriteEntry> entries,
-               std::string* error) {
+bool encode_zip(std::vector<ZipWriteEntry> entries, std::vector<uint8_t>* encoded,
+                std::string* error) {
   if (entries.size() > kMaxEntries) {
     *error = "zip: too many entries";
     return false;
@@ -137,6 +137,15 @@ bool write_zip(const std::filesystem::path& path, std::vector<ZipWriteEntry> ent
   put32(&output, central_offset);
   put16(&output, 0); // comment
 
+  *encoded = std::move(output);
+  return true;
+}
+
+bool write_zip(const std::filesystem::path& path, std::vector<ZipWriteEntry> entries,
+               std::string* error) {
+  std::vector<uint8_t> output;
+  if (!encode_zip(std::move(entries), &output, error))
+    return false;
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) {
     *error = "cannot write " + path.string();

@@ -6,6 +6,7 @@
 
 #include "asset_cache.h"
 #include "headless_client.h"
+#include "account.h"
 #include "window.h"
 
 #include <charconv>
@@ -29,7 +30,11 @@ void usage(const char* program) {
             << "  --chat <message>    Message to send and wait for (default "
                "\"hello from plusmc-client\")\n"
             << "  --no-chat           Join and move without sending chat\n"
+            << "  --safe-mode         Decline all companion packs\n"
             << "  --profile <dir>     Per-server profile selected by the launcher\n"
+            << "  --mods <dir>        Load mandatory client ABI 1 mods from <dir>\n"
+            << "  --mod-smoke <ppm>   Load --mods, tick once, draw one native world frame\n"
+            << "                      through the real mod host and write it as a PPM\n"
             << "  --timeout <ms>      Socket receive timeout, 1000..120000 (default 30000)\n"
             << "  --json              Print one machine-readable report\n"
             << "\n"
@@ -37,17 +42,19 @@ void usage(const char* program) {
             << "  --window            Open the client window on the title screen and run\n"
             << "                      until it is closed\n"
             << "  --menu-smoke <ppm>  Render the menu offscreen and write it as a PPM\n"
-            << "  --menu-screen <id>  Menu to open on: title (default), select-world or multiplayer\n"
+            << "  --menu-screen <id>  Menu to open on: title (default), select-world, multiplayer,\n"
+            << "                      language, options, accessibility or video\n"
+            << "  --menu-input-smoke  Drive every title and settings button with scripted\n"
+            << "                      input and report the saved settings (needs a fresh\n"
+            << "                      --launcher-settings directory; for CI)\n"
             << "  --scene             Draw the in-world placeholder scene instead of the menu\n"
             << "  --render-smoke <ppm>\n"
             << "                      Render one placeholder scene frame offscreen and write it\n"
             << "                      as a PPM; works with SDL_VIDEODRIVER=dummy (no display)\n"
             << "  --size <WxH>        Frame size (default 960x540)\n"
-            << "  --atlas-smoke <ppm>\n"
-            << "                      Render the block atlas from the prepared cache, one texel\n"
-            << "                      per pixel (default 256x256), and write it as a PPM\n"
+            << "  --atlas-smoke       Report the installed block atlas RGB digest in memory\n"
             << "  --atlas-mip <0..4>  Which level --atlas-smoke draws (default 0)\n"
-            << "  --world             Join, draw the spawn chunk batch from the cache's\n"
+            << "  --world             Join, draw the spawn chunk batch from the live\n"
             << "                      atlas and keep streaming as you walk, in first person\n"
             << "                      until the window is closed (needs --host/--port; click\n"
             << "                      to capture the mouse, WASD to walk, Shift to sprint,\n"
@@ -77,17 +84,17 @@ void usage(const char* program) {
             << "                      block back into the hole through the real click path,\n"
             << "                      write one frame as a PPM, then exit\n"
             << "  --frames <n>        Frames to render in --window mode (default 0 = until closed)\n"
-            << "  --assets <path>     Minecraft game directory or client jar to prepare the\n"
-            << "                      title screen's textures from (default: auto-detect)\n"
-            << "  --cache <dir>       Asset cache root (default: the per-user cache)\n"
+            << "  --assets <path>     Installed Minecraft directory or version jar for the\n"
+            << "                      title screen and world (default: auto-detect)\n"
+            << "  --cache <dir>       Asset index root (default: the per-user cache)\n"
             << "\n"
-            << "The menu draws only the textures in your own Minecraft install (prepared\n"
-            << "into the cache on first use). It never substitutes generated art: without\n"
-            << "them a menu run fails and says what is missing.\n"
+            << "The menu draws only the textures in your own Minecraft install. The\n"
+            << "index stores only paths, sizes and hashes. Without installed textures,\n"
+            << "a menu run fails and says what is missing.\n"
             << "\n"
             << "Assets (Phase 14B):\n"
-            << "  --prepare-assets    Build the asset cache from the player's own client jar\n"
-            << "                      and exit; the window reads only that cache\n"
+            << "  --prepare-assets    Index the installed game without extracting assets\n"
+            << "                      and exit. The installation is required at runtime.\n"
             << "  --version <id>      Version id for --prepare-assets (default: the jar's\n"
             << "                      own version.json)\n"
             << "  --help              Show this help\n";
@@ -213,6 +220,7 @@ int main(int argc, char** argv) {
   mc::client::WindowOptions window_options;
   bool json = false;
   bool window_mode = false;
+  bool online = false;
   bool prepare_assets = false;
   std::string prepare_version;
 
@@ -272,12 +280,48 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.profile.assign(value);
+      window_options.profile = options.profile;
+    } else if (arg == "--mods") {
+      const std::string_view value = next("--mods");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --mods needs a directory\n";
+        return 2;
+      }
+      window_options.mods_dir.assign(value);
+    } else if (arg == "--mod-smoke") {
+      const std::string_view value = next("--mod-smoke");
+      if (value.empty()) {
+        std::cerr << "plusmc-client: --mod-smoke needs a path\n";
+        return 2;
+      }
+      window_mode = true;
+      window_options.mod_smoke = true;
+      window_options.frames = 1;
+      window_options.width = 320;
+      window_options.height = 180;
+      window_options.screenshot.assign(value);
+    } else if (arg == "--safe-mode") {
+      options.safe_mode = window_options.safe_mode = true;
     } else if (arg == "--timeout") {
       const std::string_view value = next("--timeout");
       if (!parse_int(value, 1000, 120000, &options.timeout_ms)) {
         std::cerr << "plusmc-client: --timeout must be 1000..120000 ms\n";
         return 2;
       }
+    } else if (arg == "--online-stdin") {
+      online = true;
+    } else if (arg == "--launcher-menu") {
+      // Older launchers pass this flag. Multiplayer is always in-window now.
+    } else if (arg == "--launcher-settings") {
+      window_options.launcher_settings = next("--launcher-settings");
+    } else if (arg == "--singleplayer-smoke") {
+      window_options.singleplayer_smoke = true;
+    } else if (arg == "--multiplayer-smoke") {
+      window_options.multiplayer_smoke = true;
+    } else if (arg == "--menu-input-smoke") {
+      window_mode = true;
+      window_options.open_window = true;
+      window_options.menu_input_smoke = true;
     } else if (arg == "--window") {
       window_mode = true;
       window_options.open_window = true;
@@ -483,8 +527,17 @@ int main(int argc, char** argv) {
         window_options.menu_screen = mc::client::MenuScreen::SelectWorld;
       } else if (value == "multiplayer") {
         window_options.menu_screen = mc::client::MenuScreen::Multiplayer;
+      } else if (value == "language") {
+        window_options.menu_screen = mc::client::MenuScreen::Language;
+      } else if (value == "options") {
+        window_options.menu_screen = mc::client::MenuScreen::Options;
+      } else if (value == "accessibility") {
+        window_options.menu_screen = mc::client::MenuScreen::Accessibility;
+      } else if (value == "video") {
+        window_options.menu_screen = mc::client::MenuScreen::Video;
       } else {
-        std::cerr << "plusmc-client: --menu-screen must be title, select-world or multiplayer\n";
+        std::cerr << "plusmc-client: --menu-screen must be title, select-world, multiplayer, "
+                     "language, options, accessibility or video\n";
         return 2;
       }
     } else if (arg == "--assets") {
@@ -512,17 +565,11 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else if (arg == "--atlas-smoke") {
-      const std::string_view value = next("--atlas-smoke");
-      if (value.empty()) {
-        std::cerr << "plusmc-client: --atlas-smoke needs a path\n";
-        return 2;
-      }
       window_mode = true;
       window_options.atlas_smoke = true;
       window_options.frames = 1;
       window_options.width = 256;
       window_options.height = 256;
-      window_options.screenshot.assign(value);
     } else if (arg == "--atlas-mip") {
       const std::string_view value = next("--atlas-mip");
       if (!parse_int(value, 0, 4, &window_options.atlas_mip)) {
@@ -555,6 +602,16 @@ int main(int argc, char** argv) {
     }
   }
 
+  if (window_options.menu_input_smoke && window_options.frames <= 0)
+    window_options.frames = 240;
+  if (window_options.mod_smoke && window_options.mods_dir.empty()) {
+    std::cerr << "plusmc-client: --mod-smoke needs --mods <dir>\n";
+    return 2;
+  }
+  if (online && !mc::account::read_profile(options.name)) {
+    std::cerr << "plusmc-client: Online profile expired or invalid. Sign in again.\n";
+    return 1;
+  }
   if (prepare_assets) {
     mc::client::PrepareAssetsOptions prepare_options;
     prepare_options.minecraft_dir = window_options.minecraft_dir;
@@ -588,7 +645,7 @@ int main(int argc, char** argv) {
         std::cout << ", asset index " << prepared.asset_index;
       std::cout << ")\n";
       std::cout << "from:   " << prepared.source_jar << "\n";
-      std::cout << "wrote:  " << prepared.files << " files, "
+      std::cout << "indexed: " << prepared.files << " files, "
                 << (static_cast<double>(prepared.bytes) / 1'000'000.0) << " MB\n";
     } else {
       std::cerr << "plusmc-client: " << prepared.error << "\n";
@@ -597,7 +654,7 @@ int main(int argc, char** argv) {
   }
 
   if (window_mode) {
-    if (json && window_options.open_window) {
+    if (json && window_options.open_window && !window_options.menu_input_smoke) {
       std::cerr << "plusmc-client: --json is for the headless report; --window is interactive\n";
       return 2;
     }
@@ -613,6 +670,7 @@ int main(int argc, char** argv) {
                 << ",\"assets\":\""
                 << (window_summary.vanilla_assets ? "vanilla" : "none") << "\""
                 << ",\"assets_source\":\"" << json_escape(window_summary.assets) << "\""
+                << ",\"atlas_sha1\":\"" << window_summary.atlas_sha1 << "\""
                 << ",\"atlas_tiles\":" << window_summary.atlas_tiles
                 << ",\"atlas_mips\":" << window_summary.atlas_mips
                 << ",\"atlas\":\"" << json_escape(window_summary.atlas) << "\""
@@ -801,6 +859,25 @@ int main(int argc, char** argv) {
       std::cout << "]"
                 << ",\"world_error\":\"" << json_escape(window_summary.world_error)
                 << "\""
+                << ",\"mods_loaded\":" << window_summary.mods_loaded
+                << ",\"mod_ticks\":" << window_summary.mod_ticks
+                << ",\"mod_frames\":" << window_summary.mod_frames
+                << ",\"menu_input_ok\":"
+                << (window_summary.menu_input_ok ? "true" : "false")
+                << ",\"menu_error\":\"" << json_escape(window_summary.menu_error) << "\""
+                << ",\"menu_checks\":" << window_summary.menu_checks
+                << ",\"menu_checks_passed\":" << window_summary.menu_checks_passed
+                << ",\"settings_gui_scale\":" << window_summary.settings_gui_scale
+                << ",\"settings_hide_splash\":"
+                << (window_summary.settings_hide_splash ? "true" : "false")
+                << ",\"settings_reduce_motion\":"
+                << (window_summary.settings_reduce_motion ? "true" : "false")
+                << ",\"settings_panorama_speed\":" << window_summary.settings_panorama_speed
+                << ",\"settings_fov\":" << window_summary.settings_fov
+                << ",\"settings_fullscreen\":"
+                << (window_summary.settings_fullscreen ? "true" : "false")
+                << ",\"settings_language\":\"" << json_escape(window_summary.settings_language)
+                << "\""
                 << ",\"screenshot\":\"" << window_summary.screenshot << "\"";
       if (!window_summary.ok)
         std::cout << ",\"error\":\"" << window_summary.error << "\"";
@@ -811,6 +888,8 @@ int main(int argc, char** argv) {
                 << " frame(s), " << window_summary.distinct_colours << " distinct colours\n";
       std::cout << "assets: " << (window_summary.vanilla_assets ? "vanilla" : "none")
                 << " (" << window_summary.assets << ")\n";
+      if (!window_summary.atlas_sha1.empty())
+        std::cout << "atlas RGB SHA-1: " << window_summary.atlas_sha1 << "\n";
       std::cout << "atlas:  " << window_summary.atlas << "\n";
       if (window_summary.world) {
         if (window_summary.world_error.empty())
@@ -927,6 +1006,12 @@ int main(int argc, char** argv) {
     } else {
       std::cerr << "plusmc-client: " << window_summary.error << "\n";
     }
+    if (window_options.singleplayer_smoke && !window_summary.singleplayer_returned)
+      return 1;
+    if (window_options.multiplayer_smoke && !window_summary.multiplayer_returned)
+      return 1;
+    if (window_options.menu_input_smoke && !window_summary.menu_input_ok)
+      return 1;
     return status;
   }
 

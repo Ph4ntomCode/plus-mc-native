@@ -1,0 +1,5 @@
+name = "permission-fixture"
+version = "1.0.0"
+api = 1
+library = "permission-fixture"
+entry = "pmc_plugin_entry"

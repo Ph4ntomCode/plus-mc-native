@@ -33,6 +33,10 @@ public:
   }
   const ZipEntry* find(const std::string& name) const;
   bool read(const ZipEntry& entry, std::vector<uint8_t>* out, std::string* error) const;
+  // Hash and extract the same immutable archive snapshot.
+  const std::vector<uint8_t>& bytes() const {
+    return data_;
+  }
   uint64_t size() const {
     return data_.size();
   }

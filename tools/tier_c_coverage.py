@@ -65,6 +65,9 @@ import json
 import pathlib
 import re
 import sys
+import zipfile
+
+from vanilla_assets import find_client_jar
 
 # The pack the rest of this repo is pinned to (`data/vanilla/<version>`), and
 # the version whose `clientconfig/registries` the wire tables derive from.
@@ -93,12 +96,9 @@ def registry_ids(repo, name):
 def pack_ids(pack, subdir, suffix=".json"):
     """`minecraft:<relative-path-without-suffix>` for every file under a data
     pack registry directory."""
-    base = pack / subdir
-    out = set()
-    for path in base.rglob(f"*{suffix}"):
-        rel = path.relative_to(base)
-        out.add("minecraft:" + "/".join(rel.with_suffix("").parts))
-    return out
+    prefix = f"data/minecraft/{subdir}/"
+    return {"minecraft:" + name[len(prefix):-len(suffix)] for name in pack
+            if name.startswith(prefix) and name.endswith(suffix)}
 
 
 def header_ids(repo, relpath):
@@ -128,7 +128,11 @@ def measure(repo, pack_version=PACK_VERSION):
     so a reader can re-derive it by hand.
     """
     repo = pathlib.Path(repo).resolve()
-    pack = repo / "data" / "vanilla" / pack_version / "data" / "minecraft"
+    jar = find_client_jar(version=pack_version)
+    if not jar:
+        raise FileNotFoundError(f"Install {pack_version} to check the data pack")
+    with zipfile.ZipFile(jar) as archive:
+        pack = archive.namelist()
     rows = []
 
     def add(key, label, total, carried, method, note=""):
@@ -269,14 +273,18 @@ def main(argv=None):
     parser.add_argument("--repo", default=str(pathlib.Path(__file__).resolve().parent.parent),
                         help="repository root (default: the tool's parent tree)")
     parser.add_argument("--pack", default=PACK_VERSION,
-                        help=f"data-pack version under data/vanilla (default: {PACK_VERSION})")
+                        help=f"installed game version (default: {PACK_VERSION})")
     parser.add_argument("--json", action="store_true",
                         help="print the ledger as JSON instead of the table")
     parser.add_argument("--check", action="store_true",
                         help="assert the ledger is well-formed (exit 1 otherwise)")
     args = parser.parse_args(argv)
 
-    ledger = measure(args.repo, args.pack)
+    try:
+        ledger = measure(args.repo, args.pack)
+    except FileNotFoundError as exc:
+        print(f"Missing coverage input: {exc}", file=sys.stderr)
+        return 77
     if args.json:
         print(json.dumps(ledger, indent=2, sort_keys=True))
     else:

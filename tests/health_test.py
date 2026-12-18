@@ -11,6 +11,9 @@ One survival bot joins and the server has to *actually* run the survival layer:
     menu's chest slot — pushes the armour attribute modifier (0x86) and tells
     the *other* player with set_equipment (0x66),
   * armour really reduces the next hit (the CombatRules formula, on the wire),
+  * the hit's wear reaches the *other* client as Set Equipment carrying the
+    piece's new `minecraft:damage` component (`detectEquipmentUpdates`
+    compares whole stacks),
   * a lethal hit runs the death sequence: player_combat_kill (0x44) with the
     translated death message, the death entity_event (0x22), set_health 0,
   * the respawn click (client_command 0x0c action 0) sends respawn (0x52), the
@@ -151,6 +154,69 @@ def read_stack(body, pos):
     removed, pos = rd_varint(body, pos)
     assert added == 0 and removed == 0, f"unmodelled stack component patch {added}/{removed}"
     return (item, count), pos
+
+
+COMPONENT_DAMAGE = 3  # minecraft:data_component_type; DataComponents.DAMAGE's id
+
+
+def read_stack_wear(body, pos):
+    """An ItemStack with the `minecraft:damage` component decoded.
+
+    `read_stack` refuses every component patch because the stacks it reads are
+    whole; a worn armour piece is exactly the stack that carries one, and the
+    value is a varint (DataComponents.DAMAGE is VAR_INT). -> ((item, count,
+    damage), pos).
+    """
+    count, pos = rd_varint(body, pos)
+    if count <= 0:
+        return (0, 0, 0), pos
+    item, pos = rd_varint(body, pos)
+    added, pos = rd_varint(body, pos)
+    removed, pos = rd_varint(body, pos)
+    damage = 0
+    for _ in range(added):
+        cid, pos = rd_varint(body, pos)
+        assert cid == COMPONENT_DAMAGE, f"component {cid} on a worn stack"
+        damage, pos = rd_varint(body, pos)
+    assert removed == 0, "a worn stack must not remove a component"
+    return (item, count, damage), pos
+
+
+def read_equipment_wear(body):
+    """: [varint entity][u8 slot | 0x80][stack]... — the continuation bit ends
+    it; the stacks carry their damage component."""
+    eid, pos = rd_varint(body, 0)
+    entries = []
+    while True:
+        raw = body[pos]
+        pos += 1
+        slot = raw & 0x7F
+        more = (raw & 0x80) != 0
+        stack, pos = read_stack_wear(body, pos)
+        entries.append((slot, stack))
+        if not more:
+            break
+    assert pos == len(body), f"set_equipment: {len(body) - pos} trailing byte(s)"
+    return eid, entries
+
+
+def chest_slot_wear(packets):
+    """The chest slot's `container_set_slot` damage in this batch, or None.
+
+    The owner's own copy of a wear is its slot update; the other client's copy is
+    Set Equipment. Both carry the same `minecraft:damage` value, which is what
+    makes the two assertions agree instead of each merely being non-zero.
+    """
+    for body in all_of(packets, CB_CONTAINER_SET_SLOT):
+        _window, pos = rd_varint(body, 0)
+        _state, pos = rd_varint(body, pos)
+        slot = struct.unpack(">h", body[pos:pos + 2])[0]
+        if slot != SLOT_MENU_CHEST:
+            continue
+        stack, _ = read_stack_wear(body, pos + 2)
+        if stack[0] == ITEM_DIAMOND_CHESTPLATE:
+            return stack[2]
+    return None
 
 
 def read_set_health(body):
@@ -837,7 +903,7 @@ def main():
         # tracker starts tracking an entity that already exists, vanilla packs
         # the non-default synched values (the health word's other half) and the
         # one Set Equipment holding what that entity wears and carries. The
-        # change path (`broadcast_equipment`) cannot cover it — it fires on a
+        # change path (`publish_equipment`) cannot cover it — it fires on a
         # slot *moving*, and nothing moves for a client that was not there to
         # see it — so without the pairing a newcomer drew every player already
         # in the world empty-handed and unarmoured until a slot next changed.
@@ -907,6 +973,34 @@ def main():
         last_health = after_hit[0]
         step(f"  OK the chestplate turned 10 damage into {round(landed, 4)}"
              f" (health {after_hit[0]})")
+        owner_damage = chest_slot_wear(packets)
+        assert owner_damage is not None and owner_damage > 0, \
+            f"the owner's own chest slot must show the wear: {owner_damage}"
+
+        # ...and the wear is equipment news for everyone tracking this player:
+        # `LivingEntity.detectEquipmentUpdates` compares whole stacks, so the
+        # `minecraft:damage` component the hit added is resent with Set
+        # Equipment. Without it the viewer keeps drawing the pristine
+        # chestplate's durability bar for the piece's whole life. The owner's
+        # own view follows through the container_set_slot above; this is the
+        # *other* client, which no slot packet reaches.
+        viewer_packets = drain(viewer, 1.0)
+        worn = []
+        for body in all_of(viewer_packets, CB_SET_EQUIPMENT):
+            seen_eid, entries = read_equipment_wear(body)
+            if seen_eid != bot.entity_id:
+                continue
+            worn += [entry for entry in entries
+                     if entry[0] == EQUIPMENT_CHEST
+                     and entry[1][0] == ITEM_DIAMOND_CHESTPLATE]
+        assert worn, \
+            f"the viewer must be told the chestplate wore: " \
+            f"{[hex(p) for p, _ in viewer_packets]}"
+        assert worn[-1][1][2] == owner_damage, \
+            f"the viewer's chestplate damage {worn[-1][1][2]} must equal the " \
+            f"owner's slot update {owner_damage}"
+        step(f"  OK the viewer sees the worn chestplate: damage {worn[-1][1][2]}"
+             f" (owner's slot agrees)")
 
         # --- 4. death --------------------------------------------------------
         step("-> /damage HealthBot 100 player_attack (lethal)")

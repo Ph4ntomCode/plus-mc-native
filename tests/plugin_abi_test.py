@@ -10,6 +10,7 @@ baseline froze fails with a line naming it.
 Run: tests/plugin_abi_test.py [/path/to/check_plugin_abi.py]
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,12 @@ def main():
     with open(HEADER, "r", encoding="utf-8") as fh:
         original = fh.read()
 
+    with open(os.path.join(ROOT, "src", "pluginapi", "native_slots.inc"), encoding="utf-8") as fh:
+        slots = re.findall(r"^(?:SIMPLE|SPECIAL)\((\w+)\)$", fh.read(), re.MULTILINE)
+    table = original.split("typedef struct pmc_host_api {", 1)[1].split("} pmc_host_api;", 1)[0]
+    calls = re.findall(r"\(\*(\w+)\)\(", re.sub(r"//.*", "", table))
+    assert slots == calls and len(calls) >= 50, (slots, calls)
+    print(f"[ok] native worker tracks all {len(calls)} ABI calls in order", flush=True)
     code, output = run(original)
     assert code == 0, f"the current header must pass: {output[-900:]}"
     print("[ok] current header matches abi-v1.json", flush=True)

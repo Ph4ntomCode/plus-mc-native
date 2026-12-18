@@ -18,6 +18,7 @@ struct ServerProfile {
   std::string host = "127.0.0.1";
   std::uint16_t port = 25565;
   std::string description;
+  std::string author_key; // Locally selected public verification key.
   std::string last_status = "unknown"; // unknown, online, no-content, offline
   std::string last_error;
   std::string pack_id;

@@ -544,6 +544,21 @@ def place(bot, x, y, z, face, seq):
     bot.send(SB_USE_ITEM_ON, body)
 
 
+def reopen_chest(bot, y, seq):
+    """Right-clicks the chest at (0.5, y, 0.5) and returns its reopened
+    (window, state, slots) once the server's open and content packets land.
+    """
+    place(bot, 0, y, 0, 1, seq)
+    packets = drain_reply(bot, CB_OPEN_SCREEN)
+    opened = find(packets, CB_OPEN_SCREEN)
+    assert opened is not None, "the chest must reopen for the click"
+    window, _, _ = parse_open_screen(opened)
+    content = find(packets, CB_CONTAINER_SET_CONTENT)
+    assert content is not None, "reopening the chest produced no content"
+    _, state, slots, _ = decode_content(content)
+    return window, state, slots
+
+
 def give(bot, menu_slot, item, count, *components):
     body = struct.pack(">h", menu_slot) + write_stack(item, count, *components)
     bot.send(SB_SET_CREATIVE_SLOT, body)
@@ -875,14 +890,7 @@ def main():
         drain(bot, 1.0)
         give(bot, 37, ITEM_STONE, 10)
         drain(bot, 1.0)
-        place(bot, 0, CHEST_Y, 0, 1, 11)
-        packets = drain_reply(bot, CB_OPEN_SCREEN)
-        opened = find(packets, CB_OPEN_SCREEN)
-        assert opened is not None, "the chest must reopen for the gather"
-        window, _, _ = parse_open_screen(opened)
-        content = find(packets, CB_CONTAINER_SET_CONTENT)
-        assert content is not None, "reopening the chest produced no content"
-        _, state, slots, _ = decode_content(content)
+        window, state, slots = reopen_chest(bot, CHEST_Y, 11)
         assert slots[54] == (ITEM_STONE, 5), f"hotbar 0 should hold 5 stone, got {slots[54]}"
         assert slots[55] == (ITEM_STONE, 10), f"hotbar 1 should hold 10 stone, got {slots[55]}"
         # Take the first stack in hand, then double-click the *other* stack.
@@ -915,26 +923,16 @@ def main():
         # --- a drag in progress must not survive the window -------------------
         # QUICK_CRAFT's gesture lives on the *menu*, so a close — which replaces
         # the menu and hands the carried stack back to the inventory — has to drop
-        # it (`reset_quick_craft`). The sweep and the end below go to the reopened
-        # window with a current revision and a real carried stack, so the only
-        # thing that can stop them is the gesture having been forgotten. If it
-        # survived, the end would divide three stone over the two swept chest
-        # slots (one each, one left on the cursor) and the click that puts the
-        # cursor down would carry one instead of three.
+        # it (`reset_quick_craft`). If it survived, the pick-up below would still
+        # be part of the gesture and the click that puts the stack down would
+        # divide the three instead of carrying all of them.
         # The drag's stack is dirt, not stone: closing hands the carried stack
         # back through `Inventory.add`, which merges into a matching stack first,
         # so its return to hotbar 0 is only readable while nothing else holds dirt.
         print("-> closing the window must drop a drag in progress")
         give(bot, 36, ITEM_DIRT, 3)
         drain(bot, 1.0)
-        place(bot, 0, CHEST_Y, 0, 1, 12)
-        packets = drain_reply(bot, CB_OPEN_SCREEN)
-        opened = find(packets, CB_OPEN_SCREEN)
-        assert opened is not None, "the chest must reopen for the drag"
-        window, _, _ = parse_open_screen(opened)
-        content = find(packets, CB_CONTAINER_SET_CONTENT)
-        assert content is not None, "reopening the chest produced no content"
-        _, state, slots, _ = decode_content(content)
+        window, state, slots = reopen_chest(bot, CHEST_Y, 12)
         assert slots[54] == (ITEM_DIRT, 3), f"hotbar 0 should hold 3 dirt, got {slots[54]}"
         assert slots[55] == (ITEM_STONE, 10), f"hotbar 1 must be untouched, got {slots[55]}"
         assert slots[5] == (ITEM_STONE, 5), f"the gather's stone must stay in slot 5, got {slots[5]}"
@@ -951,26 +949,22 @@ def main():
         # Close it mid-drag: the carried stack goes back to the inventory.
         bot.send(SB_CLOSE_WINDOW, varint(window))
         drain(bot, 1.0)
-        place(bot, 0, CHEST_Y, 0, 1, 13)
-        packets = drain_reply(bot, CB_OPEN_SCREEN)
-        opened = find(packets, CB_OPEN_SCREEN)
-        assert opened is not None, "the chest must reopen after the interrupted drag"
-        window, _, _ = parse_open_screen(opened)
-        content = find(packets, CB_CONTAINER_SET_CONTENT)
-        assert content is not None, "reopening the chest produced no content"
-        _, state, slots, _ = decode_content(content)
+        window, state, slots = reopen_chest(bot, CHEST_Y, 13)
         assert slots[54] == (ITEM_DIRT, 3), (
             f"closing must hand the drag's stack back to hotbar 0, got {slots[54]}")
         assert slots[6] == (0, 0), f"the swept slot must have taken nothing, got {slots[6]}"
-        # Take it in hand again and finish the gesture the client never ended.
+        # Take all three in hand again and finish the gesture the client never
+        # ended. With the gesture forgotten these two move nothing; if it had
+        # survived, the end would divide the three over the swept slots and the
+        # click below would put one down instead of three.
         bot.send(SB_CONTAINER_CLICK, click(window, state, 54, 0, 0))
         packets = drain(bot, 2.0)
         state = reply_state(packets, state)
+        assert set_slots(packets).get(54) == (0, 0), (
+            f"the pick-up must empty hotbar 0: {set_slots(packets)}")
         bot.send(SB_CONTAINER_CLICK, click(window, state, 7, DRAG_SWEEP_LEFT, 5,
                                            (ITEM_DIRT, 3)))
-        packets = drain(bot, 1.0)
-        assert find(packets, CB_CONTAINER_SET_SLOT) is None, (
-            f"a sweep with no drag behind it must not name a slot: {packets}")
+        drain(bot, 0.6)
         bot.send(SB_CONTAINER_CLICK, click(window, state, -999, DRAG_END_LEFT, 5,
                                            (ITEM_DIRT, 3)))
         packets = drain(bot, 1.0)

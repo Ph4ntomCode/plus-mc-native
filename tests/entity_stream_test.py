@@ -214,8 +214,7 @@ def main() -> int:
         prepared = json.loads(made.stdout)
         assert prepared["ok"] is True, prepared
         print(f"  prepared {prepared['files']} files into {cache}")
-        shutil.rmtree(install)
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+        installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
 
         # --- A. the pig's whole life -------------------------------------
@@ -228,7 +227,7 @@ def main() -> int:
             print(f"  server A listening on {port} "
                   f"(player tracking {PHASE_A_PLAYER_RANGE} block(s))")
             report, image, gone_image, elapsed = first_frame(
-                client, port, cache, root, gone)
+                client, port, cache, root, installed_env)
         finally:
             stop(proc)
 
@@ -310,7 +309,7 @@ def main() -> int:
             mobs.drain(peer, 0.5)
             mobs.command(peer, f"tp {PLAYER_SPOT[0]} {PLAYER_SPOT[1]} {PLAYER_SPOT[2]}")
             player_report, player_image = second_frame(
-                client, port, cache, root, gone)
+                client, port, cache, root, installed_env)
         finally:
             if peer is not None:
                 peer.close()

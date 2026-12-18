@@ -14,8 +14,8 @@
 namespace mc::launcher {
 namespace {
 
-constexpr int kStyleCount = 5;
-constexpr int kPixelSizes[kStyleCount] = {0, 11, 13, 17, 26};
+constexpr int kStyleCount = 6;
+constexpr int kPixelSizes[kStyleCount] = {0, 13, 16, 20, 30, 56};
 
 int clamped_style(int style) {
   return std::clamp(style, 1, kStyleCount - 1);

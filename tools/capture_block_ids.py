@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Capture clientbound packet IDs for block updates from a live vanilla 26.2 server."""
-import socket, struct, sys, time, zlib, os, subprocess, signal
+"""Capture clientbound packet IDs for block updates from your running local 26.2 test server on port 25566."""
+import socket, struct, sys, time, zlib
 
 PROTO = 776
 HOST = "127.0.0.1"
@@ -57,26 +57,7 @@ def write_frame(sock, threshold, payload):
 def position(x, y, z):
     return struct.pack(">q", ((x & 0x3FFFFFF) << 38) | ((y & 0xFFF) << 26) | (z & 0x3FFFFFF))
 
-# Start server
-work_dir = "/tmp/capture_blocks"
-os.makedirs(work_dir, exist_ok=True)
-with open(os.path.join(work_dir, "server.properties"), "w") as f:
-    f.write(f"online-mode=false\nserver-port={PORT}\nlevel-type=minecraft\\:flat\ngamemode=creative\n")
-with open(os.path.join(work_dir, "eula.txt"), "w") as f:
-    f.write("eula=true\n")
-
-proc = subprocess.Popen(
-    ["java", "-Xmx1G", "-jar", os.path.abspath("build/_dl/boot/server-boot.jar"), "nogui"],
-    cwd=work_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-print("Waiting for server...", file=sys.stderr)
-for _ in range(120):
-    line = proc.stdout.readline().decode(errors="replace")
-    if line: sys.stderr.write(line)
-    if "Done" in line and "For help" in line:
-        time.sleep(1)  # let the server finish binding
-        break
-
+# Use an existing test installation. This tool never starts or stops a server.
 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 sock.settimeout(15)
 for attempt in range(10):
@@ -107,7 +88,7 @@ try:
             break
 except EOFError as e:
     print(f"Login read failed: {e}", file=sys.stderr)
-    sock.close(); proc.kill(); proc.wait(); sys.exit(1)
+    sock.close(); sys.exit(1)
 
 # Send Login Acknowledged
 write_frame(sock, threshold, varint(0x03))
@@ -173,5 +154,3 @@ drain(3)
 print("\n=== CAPTURED CLIENTBOUND PACKET IDs ===")
 for pid, bodies in sorted(all_packets.items()):
     print(f"  {pid}: {len(bodies)}x  first_body={bodies[0]}")
-
-proc.kill(); proc.wait()

@@ -1,0 +1,7 @@
+name = "native-hello"
+version = "1.0.0"
+api = 1
+library = "native-hello"
+entry = "pmc_plugin_entry"
+author = "Your name"
+description = "Standalone native C++ SDK example"

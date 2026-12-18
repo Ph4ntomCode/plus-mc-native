@@ -23,6 +23,7 @@ struct Settings {
   // Empty means "use the selected theme's accent".
   std::string accent;
   std::string offline_name = "Alex";
+  std::string microsoft_client_id; // Public application ID only.
   std::string client_executable = "plusmc-client";
   std::string cache_path;
 };

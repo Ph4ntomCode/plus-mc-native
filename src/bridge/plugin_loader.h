@@ -12,13 +12,14 @@
 // produces a load plan with a reason for every plugin it will not load. The
 // manifest subset is the part the loader itself consumes: identity
 // (`name`/`version`/`main`/`api-version`), the ordering keys (`depend`,
-// `softdepend`, `loadbefore`, Paper's `dependencies:` block) and `libraries`,
-// whose coordinates the host resolves against a Maven repository before the
-// plugin's class loader exists.
+// `softdepend`, `loadbefore`, Paper's legacy lists and sequence-object
+// dependencies) and `libraries`, whose coordinates the host resolves against a
+// Maven repository before the plugin's class loader exists.
 //
 // Not here, deliberately: starting a JVM, resolving or downloading libraries,
-// and the Bukkit event/command marshalling behind them. Those need a JDK and a
-// repository, neither of which this build has (docs/PHASE10.md records it).
+// and the Bukkit event/command marshalling behind them. The optional JVM host is
+// separate from this manifest-only front end; docs/PHASE10.md records its scope
+// and the remaining API, library-resolution and plugin-execution work.
 #pragma once
 
 #include <cstddef>
@@ -51,6 +52,16 @@ struct PluginManifest {
   std::vector<std::string> softdepend;
   // Load this plugin before the named ones when they are present.
   std::vector<std::string> loadbefore;
+  // Paper's object form (`dependencies.server: - name: ...`) carries a
+  // required flag separately from its load direction, so preserve it until
+  // dependency planning rather than flattening it into Bukkit's keys.
+  struct PaperDependency {
+    enum class LoadOrder { Before, After, Omit };
+    std::string name;
+    bool required = true;
+    LoadOrder load_order = LoadOrder::After;
+  };
+  std::vector<PaperDependency> paper_dependencies;
   // Maven coordinates (`group:artifact:version[:classifier]`), in declared
   // order. Resolving them is the host's job and needs a repository.
   std::vector<std::string> libraries;

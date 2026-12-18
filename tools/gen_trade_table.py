@@ -4,7 +4,7 @@
 
 Trading in 26.2 is **data-driven**: `data/<ns>/trade_set/<profession>/level_N.json`
 names a tag of `villager_trade` entries and how many of them a villager of that
-profession and level picks. This tool walks that tree of the extracted version:
+profession and level picks. This tool walks that tree of the installed version:
 
   * `trade_set/**/level_*.json` — the amount (a NumberProvider, constant in the
     pack), the trades tag and the random sequence;
@@ -42,13 +42,15 @@ Usage:
     gen_trade_table.py <data dir> <out header>
 
 e.g.
-    gen_trade_table.py data/vanilla/26.2/data/minecraft src/world/trade_table.h
+    gen_trade_table.py src/world/trade_table.h
 """
 
 import argparse
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 # The seven villager types, in `VillagerType.bootstrap`'s registration order —
 # the order the wire's registry ids come from. The generator needs it only to
@@ -337,11 +339,10 @@ def emit(table: Table, out: pathlib.Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("data", type=pathlib.Path, help="the extracted data/minecraft dir")
     parser.add_argument("out", type=pathlib.Path, help="the header to write")
     args = parser.parse_args()
 
-    table = Table(args.data)
+    table = Table(installed_pack())
     table.run()
     emit(table, args.out)
     modelled = len(table.trades) - table.unmodelled

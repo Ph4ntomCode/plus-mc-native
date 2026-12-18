@@ -30,8 +30,10 @@
 #include <utility>
 #include <vector>
 
+#include "gui_textures.h"
 #include "hotbar.h"
 #include "inventory.h"
+#include "item_icons.h"
 #include "net/byte_buffer.h"
 #include "world/item.h"
 
@@ -39,8 +41,13 @@ namespace {
 
 using mc::client::BlockAtlas;
 using mc::client::draw_hotbar;
+using mc::client::draw_hud_bars;
+using mc::client::GuiTextures;
 using mc::client::hotbar_tile_for;
 using mc::client::HotbarStats;
+using mc::client::HudStatus;
+using mc::client::Image;
+using mc::client::ItemIconAtlas;
 using mc::client::ItemStack;
 using mc::client::PlayerInventory;
 using mc::client::read_container_content;
@@ -388,6 +395,164 @@ void test_container_packets() {
   }
 }
 
+Image solid_image(int width, int height, std::uint8_t r, std::uint8_t g, std::uint8_t b,
+                  std::uint8_t a = 0xFF) {
+  Image image;
+  image.width = width;
+  image.height = height;
+  image.rgba.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+  for (int i = 0; i < width * height; ++i) {
+    image.rgba[static_cast<std::size_t>(i) * 4 + 0] = r;
+    image.rgba[static_cast<std::size_t>(i) * 4 + 1] = g;
+    image.rgba[static_cast<std::size_t>(i) * 4 + 2] = b;
+    image.rgba[static_cast<std::size_t>(i) * 4 + 3] = a;
+  }
+  return image;
+}
+
+GuiTextures make_gui_textures() {
+  GuiTextures gui;
+  gui.hotbar = solid_image(182, 22, 0x01, 0x02, 0x03);
+  gui.hotbar_selection = solid_image(24, 23, 0x11, 0x11, 0x11);
+  gui.crosshair = solid_image(15, 15, 0xEE, 0xEE, 0xEE);
+  gui.heart_container = solid_image(9, 9, 0x20, 0x00, 0x00);
+  gui.heart_full = solid_image(9, 9, 0xE0, 0x10, 0x10);
+  gui.heart_half = solid_image(9, 9, 0xE0, 0x60, 0x10);
+  gui.heart_absorbing_full = solid_image(9, 9, 0xE0, 0xC0, 0x10);
+  gui.heart_absorbing_half = solid_image(9, 9, 0xE0, 0x90, 0x10);
+  gui.armor_empty = solid_image(9, 9, 0x30, 0x30, 0x30);
+  gui.armor_full = solid_image(9, 9, 0xC0, 0xC0, 0xC0);
+  gui.armor_half = solid_image(9, 9, 0x80, 0x80, 0x80);
+  gui.food_empty = solid_image(9, 9, 0x30, 0x20, 0x10);
+  gui.food_full = solid_image(9, 9, 0xC0, 0x80, 0x40);
+  gui.food_half = solid_image(9, 9, 0x90, 0x60, 0x30);
+  gui.food_empty_hunger = solid_image(9, 9, 0x40, 0x30, 0x10);
+  gui.food_full_hunger = solid_image(9, 9, 0xD0, 0x90, 0x20);
+  gui.food_half_hunger = solid_image(9, 9, 0x90, 0x60, 0x20);
+  gui.air = solid_image(9, 9, 0x30, 0x80, 0xF0);
+  gui.air_empty = solid_image(9, 9, 0x10, 0x20, 0x40);
+  gui.air_bursting = solid_image(9, 9, 0x90, 0xC0, 0xFF);
+  gui.experience_bar_background = solid_image(182, 5, 0x30, 0x30, 0x30);
+  gui.experience_bar_progress = solid_image(182, 5, 0x80, 0xFF, 0x20);
+  gui.loaded = true;
+  return gui;
+}
+
+void test_hud_bars() {
+  GuiTextures gui = make_gui_textures();
+  check(gui.has_hud_bars(), "the synthetic HUD texture set is complete");
+  const int width = 320, height = 180;
+  std::vector<std::uint32_t> frame(static_cast<std::size_t>(width) * height, 0xFF000000u);
+  HudStatus status;
+  status.health = 15.0f;
+  status.max_health = 20.0f;
+  status.food = 16;
+  status.armor = 7;
+  status.air = 150;
+  status.max_air = 300;
+  status.xp_progress = 0.5f;
+  status.xp_level = 12;
+  status.underwater = true;
+  check(draw_hud_bars(frame.data(), width, height, status, &gui, 1),
+        "draw_hud_bars draws the real-sprite status bars");
+  const int x_left = width / 2 - 91;
+  const int x_right = width / 2 + 91;
+  const int y_line = height - 39;
+  const int xp_y = height - 29;
+  const int armor_y = y_line - 10;
+  const int air_y = y_line - 10;
+  // Health: 15 points = 7 full hearts, one half heart, then empty containers.
+  check(pixel_at(frame, width, x_left, y_line) == 0xFFE01010u,
+        "a full heart uses the real heart/full sprite");
+  // Sprite spacing is 8 px for 9 px art, so sample the middle of each icon
+  // instead of a column the next icon overwrites.
+  check(pixel_at(frame, width, x_left + 7 * 8 + 4, y_line) == 0xFFE06010u,
+        "a half heart uses the real heart/half sprite");
+  check(pixel_at(frame, width, x_left + 8 * 8 + 4, y_line) == 0xFF200000u,
+        "an empty heart uses the real container sprite");
+  // Food is drawn right-to-left over the empty food slots; 16 points = 8 full.
+  check(pixel_at(frame, width, x_right - 9 + 4, y_line) == 0xFFC08040u,
+        "the first food icon is a full hunger sprite");
+  check(pixel_at(frame, width, x_right - 7 * 8 - 9 + 4, y_line) == 0xFFC08040u,
+        "the eighth food icon is full for 16 points");
+  check(pixel_at(frame, width, x_right - 8 * 8 - 9 + 4, y_line) == 0xFF302010u,
+        "the ninth food icon is empty for 16 points");
+  // Armour: 7 points = 3 full, 1 half, then empty icons.
+  check(pixel_at(frame, width, x_left, armor_y) == 0xFFC0C0C0u,
+        "a full armour icon uses the real armor_full sprite");
+  check(pixel_at(frame, width, x_left + 3 * 8, armor_y) == 0xFF808080u,
+        "a half armour icon uses the real armor_half sprite");
+  check(pixel_at(frame, width, x_left + 4 * 8, armor_y) == 0xFF303030u,
+        "an empty armour icon uses the real armor_empty sprite");
+  // Air bubbles: 150/300 underwater shows 5 full bubbles and empty bubbles.
+  check(pixel_at(frame, width, x_right - 9 + 4, air_y) == 0xFF3080F0u,
+        "a full air bubble uses the real air sprite");
+  check(pixel_at(frame, width, x_right - 6 * 8 - 9 + 4, air_y) == 0xFF102040u,
+        "a missing air bubble uses the real air_empty sprite");
+  // XP: background is 182 wide, progress clipped at floor(0.5 * 183) = 91.
+  check(pixel_at(frame, width, x_left, xp_y) == 0xFF80FF20u,
+        "the XP progress fill uses the real progress sprite");
+  check(pixel_at(frame, width, x_left + 150, xp_y) == 0xFF303030u,
+        "the unfilled XP bar keeps the background sprite");
+  bool green_level = false;
+  for (int y = height - 35; y < height - 26; ++y)
+    for (int x = width / 2 - 20; x < width / 2 + 20; ++x)
+      if (pixel_at(frame, width, x, y) == 0xFF80FF20u)
+        green_level = true;
+  check(green_level, "the XP level number is drawn in vanilla green above the bar");
+  // With no armour, no XP level and full air in air, only hearts/food/XP draw.
+  std::vector<std::uint32_t> calm(static_cast<std::size_t>(width) * height, 0xFF000000u);
+  HudStatus relaxed;
+  relaxed.air = 300;
+  relaxed.underwater = false;
+  relaxed.armor = 0;
+  relaxed.xp_level = 0;
+  draw_hud_bars(calm.data(), width, height, relaxed, &gui, 1);
+  check(pixel_at(calm, width, x_left, armor_y) == 0xFF000000u,
+        "the armour row is hidden when no armour is worn");
+  check(pixel_at(calm, width, x_right - 9 + 4, air_y) == 0xFF000000u,
+        "the air row is hidden when the air supply is full");
+  // Without real HUD sprites nothing is invented.
+  GuiTextures empty;
+  check(!draw_hud_bars(calm.data(), width, height, relaxed, &empty, 1),
+        "draw_hud_bars draws nothing without installed sprites");
+}
+
+void test_item_icons_and_real_hotbar() {
+  ItemIconAtlas icons;
+  icons.items.emplace("apple", solid_image(16, 16, 0xA1, 0xB2, 0xC3));
+  icons.loaded = true;
+  check(icons.find("minecraft:apple") != nullptr && icons.find("apple") != nullptr,
+        "item icons are found by short or namespaced item name");
+  check(icons.find("minecraft:stone") == nullptr,
+        "an item without a real icon has no synthetic fallback");
+
+  GuiTextures gui = make_gui_textures();
+  const int stone = item("minecraft:stone");
+  const int apple = item("minecraft:apple");
+  check(apple >= 0 && stone >= 0, "the registry has apple and stone");
+  const BlockAtlas atlas = make_atlas("block/stone");
+  PlayerInventory inventory;
+  inventory.slots[36] = ItemStack{apple, 3};
+  inventory.slots[37] = ItemStack{stone, 1};
+  inventory.held_slot = 0;
+  const int width = 320, height = 180;
+  std::vector<std::uint32_t> frame(static_cast<std::size_t>(width) * height, 0);
+  HotbarStats stats;
+  draw_hotbar(frame.data(), width, height, inventory, atlas, &stats, &gui, 1, &icons);
+  check(stats.slots == 9, "the real-sprite hotbar still reports nine slots");
+  check(stats.items == 2 && stats.icons == 2,
+        "the hotbar draws both a real item icon and a block-atlas fallback");
+  const int left = width / 2 - 91;
+  const int top = height - 22;
+  check(pixel_at(frame, width, left + 3, top + 3) == 0xFFA1B2C3u,
+        "the hotbar draws the real item texture for apple");
+  check(pixel_at(frame, width, left + 1 + 20 + 2, top + 1 + 2) == 0xFF112233u,
+        "the hotbar falls back to the block atlas for an item with no item texture");
+  check(pixel_at(frame, width, left + 100, top + 10) == 0xFF010203u,
+        "the real hotbar background sprite is drawn");
+}
+
 void test_hotbar() {
   const int stone = item("minecraft:stone");
   const BlockAtlas atlas = make_atlas("block/stone");
@@ -461,6 +626,8 @@ int main() {
   test_item_stacks();
   test_container_packets();
   test_hotbar();
+  test_hud_bars();
+  test_item_icons_and_real_hotbar();
   if (failures != 0) {
     std::printf("client inventory: %d check(s) failed\n", failures);
     return 1;

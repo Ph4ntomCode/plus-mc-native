@@ -198,6 +198,16 @@ struct ItemStack {
   // Components whose values are carried verbatim across the server echo. The
   // order is the order they arrived in; it is not observable to the client.
   std::vector<RawItemComponent> raw_components;
+  // Only the server assigns variant identity. Clients see a vanilla label.
+  std::string variant_id, variant_label;
+  bool has_variant_label() const {
+    if (variant_label.empty())
+      return false;
+    for (const auto& raw : raw_components)
+      if (raw.type == kComponentCustomNameId)
+        return false;
+    return true;
+  }
 
   bool empty() const {
     return count <= 0 || item == kAirItemId;
@@ -210,6 +220,8 @@ struct ItemStack {
     potion_contents.reset();
     trim.reset();
     raw_components.clear();
+    variant_id.clear();
+    variant_label.clear();
   }
   // EnchantmentHelper.getItemEnchantmentLevel: 0 when the stack does not carry
   // that enchantment.
@@ -271,7 +283,8 @@ struct ItemStack {
   // which in 1.20.5+ means `isSameItemSameComponents`, so an enchanted sword
   // does not stack with a plain one.
   bool same_item(const ItemStack& other) const {
-    if (item != other.item || damage != other.damage)
+    if (item != other.item || damage != other.damage || variant_id != other.variant_id ||
+        variant_label != other.variant_label)
       return false;
     if (enchantments.size() != other.enchantments.size())
       return false;

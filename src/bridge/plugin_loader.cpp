@@ -188,6 +188,23 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
   *out = PluginManifest{};
   out->paper = paper;
   std::vector<Frame> stack;
+  bool paper_dependency_active = false;
+  std::size_t paper_dependency_indent = 0;
+  std::size_t paper_dependency_line = 0;
+  PluginManifest::PaperDependency paper_dependency;
+  const auto finish_paper_dependency = [&]() -> bool {
+    if (!paper_dependency_active)
+      return true;
+    if (paper_dependency.name.empty()) {
+      *error = "line " + std::to_string(paper_dependency_line) +
+               ": Paper dependency entry has no name";
+      return false;
+    }
+    out->paper_dependencies.push_back(std::move(paper_dependency));
+    paper_dependency = PluginManifest::PaperDependency{};
+    paper_dependency_active = false;
+    return true;
+  };
   int line_number = 0;
   std::size_t start = 0;
   while (start <= text.size()) {
@@ -212,6 +229,61 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
     }
     const std::string content = trim(line.substr(indent));
 
+    // Paper's current descriptor schema represents server/bootstrap
+    // dependencies as sequence objects, for example:
+    //   dependencies:
+    //     server:
+    //       - name: Example
+    //         required: true
+    //         load: BEFORE
+    // The legacy required/optional list form below is still accepted.
+    if (paper_dependency_active && indent <= paper_dependency_indent) {
+      if (!finish_paper_dependency())
+        return false;
+    } else if (paper_dependency_active && content.rfind("- ", 0) != 0 &&
+               content != "-") {
+      const std::size_t colon = content.find(':');
+      if (colon != std::string::npos) {
+        const std::string field = lower_ascii(trim(content.substr(0, colon)));
+        const std::string value = unquote(trim(content.substr(colon + 1)));
+        if (field == "name") {
+          paper_dependency.name = value;
+          continue;
+        }
+        if (field == "required") {
+          const std::string boolean = lower_ascii(value);
+          if (boolean == "true")
+            paper_dependency.required = true;
+          else if (boolean == "false")
+            paper_dependency.required = false;
+          else {
+            *error = "line " + std::to_string(line_number) +
+                     ": Paper dependency required must be true or false";
+            return false;
+          }
+          continue;
+        }
+        if (field == "load") {
+          const std::string order = lower_ascii(value);
+          if (order == "before")
+            paper_dependency.load_order = PluginManifest::PaperDependency::LoadOrder::Before;
+          else if (order == "after")
+            paper_dependency.load_order = PluginManifest::PaperDependency::LoadOrder::After;
+          else if (order == "omit")
+            paper_dependency.load_order = PluginManifest::PaperDependency::LoadOrder::Omit;
+          else {
+            *error = "line " + std::to_string(line_number) +
+                     ": Paper dependency load must be BEFORE, AFTER or OMIT";
+            return false;
+          }
+          continue;
+        }
+        // Other Paper dependency fields (such as join-classpath) do not
+        // affect discovery or ordering and are intentionally ignored.
+        continue;
+      }
+    }
+
     // A block-list item belongs to the innermost open key.
     if (content == "-" || content.rfind("- ", 0) == 0) {
       if (stack.empty()) {
@@ -219,6 +291,23 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
         return false;
       }
       std::string item = unquote(trim(content.substr(1)));
+      const std::string path = join_path(stack);
+      if (paper && (path == "dependencies.server" ||
+                    path == "dependencies.bootstrap")) {
+        const std::size_t colon = item.find(':');
+        if (colon == std::string::npos ||
+            lower_ascii(trim(item.substr(0, colon))) != "name") {
+          *error = "line " + std::to_string(line_number) +
+                   ": Paper dependency entry must start with 'name: value'";
+          return false;
+        }
+        paper_dependency_active = true;
+        paper_dependency_indent = indent;
+        paper_dependency_line = static_cast<std::size_t>(line_number);
+        paper_dependency = PluginManifest::PaperDependency{};
+        paper_dependency.name = unquote(trim(item.substr(colon + 1)));
+        continue;
+      }
       attach_list(out, list_target(join_path(stack)), item);
       continue;
     }
@@ -280,6 +369,8 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
     // `commands`, `permissions`, `loader`, `bootstrapper` and the rest of the
     // manifest are not part of the load order and are deliberately ignored.
   }
+  if (!finish_paper_dependency())
+    return false;
   if (out->name.empty()) {
     *error = (paper ? "paper-plugin.yml" : "plugin.yml") + std::string(" has no name");
     return false;
@@ -388,6 +479,13 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
     const auto found = by_name.find(lower_ascii(name));
     return found == by_name.end() ? count : found->second;
   };
+  const auto for_each_dependency = [&](std::size_t index, auto&& visit) {
+    for (const std::string& name : plugins[index].depend)
+      visit(name, true, PluginManifest::PaperDependency::LoadOrder::After);
+    for (const PluginManifest::PaperDependency& dependency :
+         plugins[index].paper_dependencies)
+      visit(dependency.name, dependency.required, dependency.load_order);
+  };
 
   // Hard requirements first: a chain of absent or refused dependencies must
   // refuse the whole chain, not only its last link.
@@ -397,27 +495,33 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
     for (std::size_t i = 0; i < count; ++i) {
       if (refused[i])
         continue;
-      for (const std::string& dep : plugins[i].depend) {
+      bool dependency_failed = false;
+      for_each_dependency(i, [&](const std::string& dep, bool required,
+                                 PluginManifest::PaperDependency::LoadOrder) {
+        if (!required || dependency_failed)
+          return;
         const std::size_t at = lookup(dep);
         if (at == i) {
           refused[i] = true;
           reasons[i] = "requires '" + dep + "', which is itself";
           changed = true;
-          break;
+          dependency_failed = true;
+          return;
         }
         if (at == count) {
           refused[i] = true;
           reasons[i] = "requires '" + dep + "', which is not installed";
           changed = true;
-          break;
+          dependency_failed = true;
+          return;
         }
         if (refused[at]) {
           refused[i] = true;
           reasons[i] = "requires '" + dep + "', which was refused";
           changed = true;
-          break;
+          dependency_failed = true;
         }
-      }
+      });
     }
   }
 
@@ -431,13 +535,19 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
     for (std::size_t i = 0; i < count; ++i) {
       if (refused[i])
         continue;
-      for (const std::string& dep : plugins[i].depend) {
+      for_each_dependency(i, [&](const std::string& dep, bool required,
+                                 PluginManifest::PaperDependency::LoadOrder load_order) {
+        if (!required || load_order == PluginManifest::PaperDependency::LoadOrder::Omit)
+          return;
         const std::size_t at = lookup(dep);
         if (at < count && !refused[at] && at != i) {
-          hard[at].push_back(i);
-          ++indegree[i];
+          const std::size_t before =
+              load_order == PluginManifest::PaperDependency::LoadOrder::Before ? i : at;
+          const std::size_t after = before == i ? at : i;
+          hard[before].push_back(after);
+          ++indegree[after];
         }
-      }
+      });
     }
     std::vector<std::size_t> ready;
     for (std::size_t i = 0; i < count; ++i)
@@ -457,37 +567,53 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
       if (!refused[i] && !ordered[i])
         stuck.push_back(i);
     if (!stuck.empty()) {
-      // Walk the stuck set's hard edges to a repeated node: a concrete cycle.
+      // Find a concrete directed cycle. Required BEFORE dependencies reverse
+      // the usual edge direction, so walk graph edges rather than manifest
+      // dependency names.
       std::vector<std::size_t> path;
-      std::vector<bool> on_path(count, false);
-      std::size_t current = stuck.front();
-      while (current < count && !on_path[current]) {
-        on_path[current] = true;
+      std::vector<int> visit_state(count, 0);
+      std::vector<std::size_t> cycle_nodes;
+      std::function<bool(std::size_t)> find_cycle = [&](std::size_t current) {
+        visit_state[current] = 1;
         path.push_back(current);
-        std::size_t next = count;
-        for (const std::string& dep : plugins[current].depend) {
-          const std::size_t at = lookup(dep);
-          if (at < count && !refused[at])
-            next = at; // the first hard edge still in the graph
+        for (const std::size_t next : hard[current]) {
+          if (refused[next])
+            continue;
+          if (visit_state[next] == 1) {
+            const auto begin = std::find(path.begin(), path.end(), next);
+            cycle_nodes.assign(begin, path.end());
+            cycle_nodes.push_back(next);
+            return true;
+          }
+          if (visit_state[next] == 0 && find_cycle(next))
+            return true;
         }
-        current = next;
+        path.pop_back();
+        visit_state[current] = 2;
+        return false;
+      };
+      for (const std::size_t candidate : stuck) {
+        if (visit_state[candidate] == 0 && find_cycle(candidate))
+          break;
       }
       std::string cycle;
-      if (current < count) {
-        std::size_t begin = 0;
-        while (begin < path.size() && path[begin] != current)
-          ++begin;
-        for (std::size_t i = begin; i < path.size(); ++i) {
+      if (!cycle_nodes.empty()) {
+        for (const std::size_t node : cycle_nodes) {
           if (!cycle.empty())
             cycle += " -> ";
-          cycle += name_of(path[i]);
+          cycle += name_of(node);
         }
-        if (!cycle.empty())
-          cycle += " -> " + name_of(current);
       }
       if (cycle.empty())
         cycle = name_of(stuck.front());
-      for (std::size_t i : stuck) {
+      std::vector<bool> cycle_member(count, false);
+      for (std::size_t i = 0; i + 1 < cycle_nodes.size(); ++i)
+        cycle_member[cycle_nodes[i]] = true;
+      if (cycle_nodes.empty())
+        cycle_member[stuck.front()] = true;
+      for (std::size_t i = 0; i < count; ++i) {
+        if (!cycle_member[i])
+          continue;
         refused[i] = true;
         reasons[i] = "part of a dependency cycle: " + cycle;
       }
@@ -498,15 +624,19 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
         for (std::size_t i = 0; i < count; ++i) {
           if (refused[i])
             continue;
-          for (const std::string& dep : plugins[i].depend) {
+          bool dependency_failed = false;
+          for_each_dependency(i, [&](const std::string& dep, bool required,
+                                     PluginManifest::PaperDependency::LoadOrder) {
+            if (!required || dependency_failed)
+              return;
             const std::size_t at = lookup(dep);
             if (at < count && refused[at]) {
               refused[i] = true;
               reasons[i] = "requires '" + dep + "', which was refused";
               changed = true;
-              break;
+              dependency_failed = true;
             }
-          }
+          });
         }
       }
     }
@@ -541,6 +671,17 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
       const std::size_t at = lookup(before);
       if (at < count && !refused[at])
         add_edge(i, at);
+    }
+    for (const PluginManifest::PaperDependency& dependency :
+         plugins[i].paper_dependencies) {
+      const std::size_t at = lookup(dependency.name);
+      if (at == count || refused[at] ||
+          dependency.load_order == PluginManifest::PaperDependency::LoadOrder::Omit)
+        continue;
+      if (dependency.load_order == PluginManifest::PaperDependency::LoadOrder::Before)
+        add_edge(i, at);
+      else
+        add_edge(at, i);
     }
   }
 

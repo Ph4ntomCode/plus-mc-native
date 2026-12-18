@@ -20,19 +20,25 @@
 //     loop thread.
 //   * `PMC_EVENT_PLAYER_CHAT`, `PMC_EVENT_PLAYER_JOIN`,
 //     `PMC_EVENT_PLAYER_LEAVE`, `PMC_EVENT_BLOCK_PLACE`,
-//     `PMC_EVENT_BLOCK_BREAK`, `PMC_EVENT_ITEM_USE_ON` and every command
+//     `PMC_EVENT_BLOCK_BREAK`, `PMC_EVENT_ITEM_USE_ON`, `PMC_EVENT_ITEM_USE`,
+//     `PMC_EVENT_PLAYER_DAMAGE` and every command
 //     callback run on the *session* thread that owns the player's connection.
 //     Several players mean several threads: handlers for different players
 //     may run concurrently.
-//   * `on_disable` and `on_unload` run on the main thread after the tick loop
-//     has stopped.
+//   * During startup, `on_load` and `on_enable` run on the thread that started
+//     the server. During runtime reload/unload, `on_disable` and `on_unload`
+//     run on the tick thread after callbacks drain. During process shutdown,
+//     they run on the startup thread after the tick loop stops.
 //
 // A handler must be quick and must not block (a session thread is also the
 // connection's reader). The host serialises its own registries, so the host
 // API may be called from any of those threads; a plugin's own state needs its
-// own locking where two session threads can reach it. An exception escaping a
-// C++ callback is caught by the host, logged, and the plugin stays loaded —
-// but it is a bug, not a mechanism.
+// own locking where two session threads can reach it. Registration functions
+// are accepted during `on_load` only, except event subscription, which is also
+// accepted during `on_enable`. An exception escaping an event, command,
+// suggestion, or scheduled callback is caught by the host, logged, and
+// contained. An exception escaping C++ `on_enable` refuses activation and
+// triggers cleanup and registration rollback.
 #ifndef PLUSMC_PLUGIN_H
 #define PLUSMC_PLUGIN_H
 
@@ -113,6 +119,12 @@ enum pmc_event_type {
   // acknowledges the sequence. Fired on the session thread, before the item's
   // effect is attempted.
   PMC_EVENT_ITEM_USE_ON = 30,
+  // A modeled right-click-in-air item use is about to begin. This is an
+  // observation only: `player` is the user and `item` is the canonical held
+  // item name; block fields are null/zero. It fires after validation and
+  // cooldown/food checks but before the shield, draw, throw or consume starts.
+  // Not cancelable. Offhand use and items with no modeled use do not reach it.
+  PMC_EVENT_ITEM_USE = 31,
   // A mob died. Fires once per death, after the kill credit, loot and
   // experience are resolved, on the thread that resolved it: the world tick for
   // a mob that fell, burned or was killed by another mob, the killer's session
@@ -120,9 +132,20 @@ enum pmc_event_type {
   // `entity_id` is the dead mob's id, `entity_type` its registry name (e.g.
   // `minecraft:cow`), and `entity_x`/`entity_y`/`entity_z` the position the
   // loot was dropped at. `killer_entity_id` and `killer_name` name the credited
-  // killer, or -1/null when nothing was credited. A player death is not this
-  // event; it is the session's own death message path.
-  PMC_EVENT_ENTITY_DEATH = 40
+  // killer, or -1/null when nothing was credited. Player deaths use the
+  // PMC_EVENT_PLAYER_DEATH event with the same payload.
+  PMC_EVENT_ENTITY_DEATH = 40,
+  // A player died. Reuses the entity-death fields below; `player` names the
+  // victim.
+  PMC_EVENT_PLAYER_DEATH = 41,
+  // A living player is about to receive a valid positive damage attempt.
+  // Fires on the victim session before immunity, shield, armor and cooldown
+  // resolution. `player`, `entity_id` and `entity_type` identify the victim;
+  // damage fields below describe the source and proposed raw amount. Setting
+  // cancel prevents damage, armor wear, hurt packets, kill credit and death.
+  // Other payload writes are ignored. Already initiated actions (a projectile,
+  // explosion, teleport or attacker swing) are not rolled back.
+  PMC_EVENT_PLAYER_DAMAGE = 42
 };
 
 typedef struct pmc_host pmc_host;
@@ -130,12 +153,50 @@ typedef struct pmc_host pmc_host;
 // came from. Pass it back to `pmc_host_api::reply`.
 typedef struct pmc_reply pmc_reply;
 
+// A dynamic command-suggestion callback receives a request valid only for the
+// duration of the callback. `argument_index` is zero-based after the command
+// name; `completed_arguments` contains only fully typed argument tokens.
+typedef struct pmc_command_suggestion_request {
+  uint32_t struct_size;
+  const char* player;
+  const char* input; // NUL-terminated command line through `cursor`
+  uint32_t cursor;
+  uint32_t argument_index;
+  const char* partial;
+  uint32_t completed_count;
+  const char* const* completed_arguments;
+} pmc_command_suggestion_request;
+
+#define PMC_COMMAND_SUGGESTION_MAX_COUNT 64u
+#define PMC_COMMAND_SUGGESTION_MAX_BYTES 256u
+
+// The host owns this bounded output buffer. A callback writes at most
+// `capacity` NUL-terminated UTF-8 values, each shorter than MAX_BYTES, into
+// `values + index * MAX_BYTES`, then sets `count`. The host copies and
+// prefix-filters values before returning.
+typedef struct pmc_command_suggestion_list {
+  uint32_t struct_size;
+  uint32_t capacity;
+  uint32_t count;
+  char values[PMC_COMMAND_SUGGESTION_MAX_COUNT * PMC_COMMAND_SUGGESTION_MAX_BYTES];
+} pmc_command_suggestion_list;
+
+enum pmc_command_suggestions_result {
+  PMC_COMMAND_SUGGESTIONS_ERROR = -1,
+  PMC_COMMAND_SUGGESTIONS_FALLBACK = 0,
+  PMC_COMMAND_SUGGESTIONS_HANDLED = 1
+};
+
+typedef int (*pmc_command_suggestions_fn)(
+    void* plugin_data, const pmc_command_suggestion_request* request,
+    pmc_command_suggestion_list* suggestions);
+
 typedef struct pmc_event {
   // sizeof(pmc_event) as the plugin's header saw it.
   uint32_t struct_size;
   uint32_t type;      // enum pmc_event_type
-  int cancelable;     // 1 when `cancel` is honoured for this type
-  int cancel;         // handler sets this to 1 to cancel
+  int cancelable;     // host-owned: 1 when `cancel` is honoured for this event
+  int cancel;         // handler sets this to 1 to cancel; other field writes are ignored
   const char* player; // may be NULL (server events, scheduler)
   const char* message;
   uint64_t tick;    // PMC_EVENT_TICK: the server's tick count
@@ -161,9 +222,10 @@ typedef struct pmc_event {
   const char* item;
   int32_t face;
 
-  // ---- PMC_EVENT_ENTITY_DEATH (appended; zero/null otherwise) -------------
-  // The dead mob's entity id and registry type name, the position its loot was
-  // dropped at, and the credited killer (-1 / null when nothing was credited).
+  // ---- PMC_EVENT_ENTITY_DEATH / PMC_EVENT_PLAYER_DEATH (appended) ----------
+  // The dead entity's id and registry type name, its position, and credited
+  // killer (-1 / null when nothing was credited). For PMC_EVENT_PLAYER_DEATH,
+  // `player` is the victim and `entity_type` is `minecraft:player`.
   // `entity_type` and `killer_name` are host-owned strings valid only during
   // the handler.
   int32_t entity_id;
@@ -171,6 +233,15 @@ typedef struct pmc_event {
   double entity_x, entity_y, entity_z;
   int32_t killer_entity_id;
   const char* killer_name;
+
+  // ---- PMC_EVENT_PLAYER_DAMAGE (appended; zero/null otherwise) -----------
+  // Canonical damage type; host-owned for this callback. No attacker/direct
+  // entity is represented by -1. `damage_amount` is before all reductions.
+  // Guard these appended fields with struct_size on older hosts.
+  const char* damage_type;
+  float damage_amount;
+  int32_t damage_attacker_entity_id;
+  int32_t damage_direct_entity_id;
 } pmc_event;
 
 typedef struct pmc_command {
@@ -185,6 +256,53 @@ typedef struct pmc_command {
 typedef void (*pmc_event_fn)(void* plugin_data, pmc_event* event);
 typedef void (*pmc_command_fn)(void* plugin_data, pmc_command* command);
 typedef void (*pmc_task_fn)(void* plugin_data);
+
+// Formal command grammar. Nodes are in parent-before-child order; UINT32_MAX
+// denotes the command root. The host copies all strings and arrays during
+// on_load. At most 256 nodes, 16 aliases and 32 levels are accepted.
+// Each parent accepts distinct literal branches and at most one typed argument.
+// Each node's struct_size is its array stride (sizeof the emitting node type),
+// from sizeof(pmc_command_node) through 4096; appended unknown bytes are ignored.
+enum pmc_command_node_type {
+  PMC_COMMAND_LITERAL = 0,
+  PMC_COMMAND_BOOL = 1,
+  PMC_COMMAND_INT32 = 2,
+  PMC_COMMAND_INT64 = 3,
+  PMC_COMMAND_FLOAT = 4,
+  PMC_COMMAND_DOUBLE = 5,
+  PMC_COMMAND_WORD = 6,
+  PMC_COMMAND_QUOTED = 7,
+  PMC_COMMAND_GREEDY = 8
+};
+enum pmc_command_node_flags {
+  PMC_COMMAND_EXECUTABLE = 1,
+  PMC_COMMAND_HAS_MIN = 2,
+  PMC_COMMAND_HAS_MAX = 4
+};
+typedef struct pmc_command_node {
+  uint32_t struct_size;
+  uint32_t parent;
+  uint32_t type;
+  const char* name;
+  uint32_t flags;
+  int64_t min_integer;
+  int64_t max_integer;
+  double min_decimal;
+  double max_decimal;
+} pmc_command_node;
+typedef struct pmc_command_tree {
+  uint32_t struct_size;
+  const char* name;
+  const char* const* aliases;
+  uint32_t alias_count;
+  const pmc_command_node* nodes;
+  uint32_t node_count;
+  uint32_t flags; // root: PMC_COMMAND_EXECUTABLE only
+  int32_t op_level; // 0..4; combined with permission when supplied
+  const char* permission; // optional; must be registered by this plugin
+  pmc_command_fn callback;
+  void* plugin_data;
+} pmc_command_tree;
 
 // A player currently in play, as a *snapshot*: the fields are copied under the
 // host's own lock, so a player who leaves mid-read cannot dangle a pointer at
@@ -252,8 +370,8 @@ typedef void (*pmc_entity_fn)(void* plugin_data, const pmc_entity* entity);
 
 // One player-inventory stack, as a snapshot (`pmc_host_api::inventory_get`).
 // `item` is the item registry id; 0 (minecraft:air) and count 0 mean empty.
-// Components are not exposed by ABI 1: `damage` is the durability the stack has
-// used, and enchantments/potion contents/trims are read-only engine state.
+// `damage` is durability already used. Use the appended inventory_stack APIs
+// for revision-checked damage and enchantment updates.
 typedef struct pmc_item {
   uint32_t struct_size;
   int32_t item;
@@ -262,6 +380,39 @@ typedef struct pmc_item {
   int32_t max_stack_size; // 0 when the slot is empty
   char name[64];          // canonical name, "" when empty
 } pmc_item;
+
+// Bounded native stack components. Names must be canonical registry names.
+// Enchantments permit the engine codec's levels 1..255 (including levels above
+// the vanilla survival maximum); duplicate names are rejected.
+typedef struct pmc_item_enchantment {
+  char name[64];
+  int32_t level;
+} pmc_item_enchantment;
+
+typedef struct pmc_item_stack {
+  uint32_t struct_size;
+  int32_t item;
+  int32_t count;
+  int32_t damage;
+  int32_t max_stack_size;
+  char name[64];
+  uint64_t revision; // inventory-wide token, changes across reconnects
+  uint32_t enchantment_count; // required count, including on BUFFER_TOO_SMALL
+} pmc_item_stack;
+
+enum pmc_stack_result {
+  PMC_STACK_APPLIED = 0,
+  PMC_STACK_PENDING = 1,
+  PMC_STACK_NO_PLAYER = -1,
+  PMC_STACK_INVALID = -2,
+  PMC_STACK_UNKNOWN_ITEM = -3,
+  PMC_STACK_FAILED = -4,
+  PMC_STACK_STALE = -5,
+  PMC_STACK_BUFFER_TOO_SMALL = -6,
+  PMC_STACK_LIMIT = -7,
+  PMC_STACK_CANCELLED = -8,
+  PMC_STACK_UNKNOWN_RECEIPT = -9
+};
 
 // The result of an inventory accessor. The values are stable ABI: a plugin may
 // compare against them or against 0 for success.
@@ -360,12 +511,28 @@ enum pmc_player_result {
 enum pmc_config_result {
   PMC_CONFIG_OK = 0,
   // The key is empty, longer than 64 bytes, or carries a character outside
-  // [A-Za-z0-9_.-]; a string is null or contains a quote or newline; or a
-  // boolean is not 0/1.
+  // [A-Za-z0-9_.-]; a string value is null; or a boolean is not 0/1.
   PMC_CONFIG_INVALID = -1,
-  // The new `config.toml` could not be written. The old value and the old file
+  // The selected config file could not be written. The old value and old file
   // are unchanged.
   PMC_CONFIG_IO = -2
+};
+
+// Defaults for a named plugin permission. Explicit per-player provider
+// decisions override the default; OPERATOR falls back to any listed ops.json
+// operator (level > 0).
+enum pmc_permission_default {
+  PMC_PERMISSION_DEFAULT_DENY = 0,
+  PMC_PERMISSION_DEFAULT_ALLOW = 1,
+  PMC_PERMISSION_DEFAULT_OPERATOR = 2
+};
+
+// A permission provider may answer explicitly or defer to the registered
+// default. Invalid provider results and provider exceptions fail closed.
+enum pmc_permission_decision {
+  PMC_PERMISSION_DEFER = -1,
+  PMC_PERMISSION_DENY = 0,
+  PMC_PERMISSION_ALLOW = 1
 };
 
 // The host table a plugin is given in `on_load`. Every function is safe to
@@ -380,9 +547,9 @@ typedef struct pmc_host_api {
   // Write a line to the server log. Prefixed with the plugin's name.
   void (*log)(void* host, int level, const char* message);
 
-  // Subscribe to an event type. Allowed while on_load/on_enable runs; returns
-  // 0 on success, -1 on an unknown type or when the host is not inside a
-  // lifecycle callback. Unsubscribing is by unloading the plugin. Every
+  // Subscribe to an event type during on_load; returns 0 on success, -1 for
+  // an unknown type, null callback, or registration outside on_load.
+  // Unsubscribing is by unloading the plugin. Every
   // listener for an event runs, even when an earlier one cancels: the host
   // honours a cancel from any of them.
   int (*on)(void* host, uint32_t event_type, pmc_event_fn fn, void* plugin_data);
@@ -390,6 +557,19 @@ typedef struct pmc_host_api {
   // Register a command by its bare name (`greet`, not `/greet`). Built-in
   // commands keep precedence: a plugin is only consulted for a line no
   // built-in accepted. Returns 0 on success, -1 if the name is already taken.
+  //
+  // `usage` is help metadata, not an argument parser: the host does not
+  // validate the handler's arguments or enforce required/optional markers.
+  // Its supported argument notation is a literal token, a single placeholder
+  // (`<player>` or `[text]`), a required alternative group (`<first | second>`),
+  // or an optional alternative group (`[first | second]`). The command name
+  // may have a leading slash and an optional `Usage:` label. Whitespace
+  // separates arguments; only alternative groups provide static tab-completion
+  // choices. The host trims surrounding spaces from each choice and matches a
+  // typed prefix without regard to ASCII letter case. A placeholder or a prefix
+  // with no matches yields an empty result. These rules also apply to
+  // `command_level` and `command_permission`. A plugin may append a dynamic
+  // callback with `command_suggestions` during `on_load`.
   int (*command)(void* host, const char* name, const char* usage, pmc_command_fn fn,
                  void* plugin_data);
 
@@ -427,9 +607,10 @@ typedef struct pmc_host_api {
 
   // The canonical state name at a world position, e.g.
   // "minecraft:oak_stairs[facing=east,half=bottom]" (properties in the disk's
-  // sorted form). `out` is NUL-terminated and truncated to `capacity` bytes.
+  // sorted form). On success, `out` holds the whole NUL-terminated name.
   // Returns 0 on success, -1 when the server has no world, -2 when `out` is
-  // null or `capacity` is too small for the whole name. The read goes through
+  // null or `capacity` is too small for the whole name; failure leaves the
+  // output buffer unchanged. The read goes through
   // the world's own load path, like vanilla's `Level.getBlockState`: a column
   // that is not resident may be read from disk or generated, so a position
   // read belongs in a command or an event, not in a per-tick loop over many
@@ -437,7 +618,7 @@ typedef struct pmc_host_api {
   int (*world_block)(void* host, int32_t x, int32_t y, int32_t z, char* out, uint32_t capacity);
 
   // The biome's registry name at a world position (`minecraft:plains`). Same
-  // return values as `world_block`.
+  // return values and output-buffer rules as `world_block`.
   int (*world_biome)(void* host, int32_t x, int32_t y, int32_t z, char* out, uint32_t capacity);
 
   // ---- world mutation (ABI 1, appended) -----------------------------------
@@ -470,8 +651,12 @@ typedef struct pmc_host_api {
   // across all of them — an entity that moves between two registries' reads is
   // reported at its position when that registry was read. The visit runs on the
   // calling thread; the host holds no lock while the callback runs, so the
-  // plugin may call any host function from it (including a write). Returns the
-  // number of entities visited, or -1 when the server has no world registered.
+  // plugin may call any host function from it (including a write). Returns -1
+  // when the host or callback is null, entity lookup is unavailable, or lookup
+  // fails. Otherwise visits snapshots in lookup order. If a visitor throws,
+  // the host logs and contains it, stops that traversal, excludes the throwing
+  // callback from the return count, and returns the number completed before it.
+  // A later call starts normally.
   int (*entities)(void* host, pmc_entity_fn fn, void* plugin_data);
 
   // ---- player inventory (ABI 1, appended) ---------------------------------
@@ -559,12 +744,14 @@ typedef struct pmc_host_api {
   const char* (*data_dir)(void* host);
 
   // ---- plugin config (ABI 1, appended) ------------------------------------
-  // Values from `<data_dir>/config.toml`, a flat `key = value` file the host
-  // reads before `on_load`; the appended writers below change the live values
-  // and rewrite that file. Keys are case-sensitive. `config_string` answers a
-  // quoted string, or NULL when the key is absent or is not a string; the
-  // pointer is owned by the host and stays valid until unload, including
-  // across a later write of the same key.
+  // Values from `<data_dir>/config.toml` or `config.json`, read before on_load.
+  // Having both files is invalid; when neither exists, writes create TOML.
+  // These getters select literal, case-sensitive top-level keys, including
+  // dots in key names. The appended writers share the same nested document
+  // and retain its chosen file format. `config_string` answers a string, or
+  // NULL when absent, another type, or containing a decoded NUL (use
+  // config_json to retrieve its escaped form). The pointer is owned by the
+  // host and stays valid until unload, including across later writes.
   const char* (*config_string)(void* host, const char* key);
   // An integer value, or `fallback` when the key is absent or has another type.
   int64_t (*config_int)(void* host, const char* key, int64_t fallback);
@@ -683,19 +870,90 @@ typedef struct pmc_host_api {
   int (*entity_find)(void* host, const char* name, pmc_entity* out);
 
   // ---- plugin config writes (ABI 1, appended) -----------------------------
-  // Set one key and persist the whole flat config to `<data_dir>/config.toml`.
-  // Keys are 1..64 bytes of [A-Za-z0-9_.-]; a string must not contain a quote
-  // or a newline, and a boolean is 0/1. Writing a key that already exists
-  // changes its type. The live value is visible to the getters immediately;
-  // the file is replaced atomically after a successful write, so a refused
-  // call changes neither memory nor disk. Only a plugin's own callback may
-  // write (the owner is the running plugin), and writes are serialized per
-  // plugin. The rewritten file keeps every value, sorted by key; comments and
-  // the operator's formatting are not preserved. Returns `enum
-  // pmc_config_result`.
+  // Set one literal top-level key and persist the complete shared document
+  // to its chosen config.toml or config.json file.
+  // Keys are 1..64 bytes of [A-Za-z0-9_.-]. String values may contain quotes,
+  // backslashes and line breaks; the writer escapes them in the file. Empty
+  // strings are valid. Source files require valid UTF-8 without raw NUL and
+  // are bounded to 1 MiB, 32 nesting levels and 16,384 values. A
+  // string pointer must not be null and a boolean is 0/1. Writing a key that
+  // already exists changes its type. The live value is visible to the getters
+  // immediately; the file is replaced atomically after a successful write, so
+  // a refused call changes neither memory nor disk. Only a plugin's own
+  // callback may write (the owner is the running plugin), and writes are
+  // serialized per plugin. The rewritten file keeps every value, sorted by
+  // key; comments and the operator's formatting are not preserved. Returns
+  // `enum pmc_config_result`.
   int (*config_set_string)(void* host, const char* key, const char* value);
   int (*config_set_int)(void* host, const char* key, int64_t value);
   int (*config_set_bool)(void* host, const char* key, int value);
+
+  // Register a named permission owned by this plugin. Names are 1..128 bytes
+  // of lower-case ASCII [a-z0-9._-]. Registration is accepted only during
+  // on_load; duplicates, invalid defaults and names already owned by another
+  // plugin are rejected. Permission registrations disappear on unload.
+  int (*permission_register)(void* host, const char* node, int default_value);
+  // Resolve a registered permission for a player. Returns 1 when allowed, 0
+  // when denied, or -1 for an unknown/invalid permission. A provider decision
+  // overrides the default; DEFER uses the registered default.
+  int (*player_has_permission)(void* host, const char* player, const char* node);
+  // Register a command requiring a permission registered by this plugin.
+  // The handler is not called when the permission is denied. Built-in command
+  // precedence and the server's global operator gate are unchanged.
+  int (*command_permission)(void* host, const char* name, const char* usage, const char* node,
+                            pmc_command_fn fn, void* plugin_data);
+
+  // Attach a dynamic suggestion callback to an existing command owned by this
+  // plugin. Register during `on_load`, after registering the command. The
+  // callback runs on the requesting player's session thread, under lifecycle
+  // protection, and must be quick. It receives the player, input through the
+  // cursor, current argument index and completed arguments. Return FALLBACK to
+  // use alternatives from `usage`, HANDLED to use the output (including an
+  // empty list), or ERROR to log a failure and answer with an empty list. The
+  // host validates the fixed-size output and filters values by the typed
+  // prefix. Plugins built against an older host must check `struct_size` before
+  // reading this appended field.
+  int (*command_suggestions)(void* host, const char* name,
+                             pmc_command_suggestions_fn fn, void* plugin_data);
+  // Register a copied formal grammar during on_load. Returns 0 on success,
+  // -1 for invalid/colliding registrations; failure publishes no roots.
+  // Only executable terminal nodes invoke callback. argv contains the invoked
+  // root and parsed values (quoted text unescaped, greedy text one value).
+  int (*command_tree)(void* host, const pmc_command_tree* tree);
+  // Canonical JSON at a strict RFC6901 pointer (empty selects the root).
+  // Returned strings remain valid until unload; null means missing/invalid.
+  const char* (*config_json)(void* host, const char* pointer);
+  // Replace a subtree or create a final object member; parents must exist.
+  // Root must be an object; array indexes must exist. Documents require valid
+  // UTF-8 without raw NUL, at most 1 MiB, 32 nesting levels and 16,384
+  // values. Invalid JSON, exceeded limits or TOML null return INVALID.
+  // Failed persistence returns IO
+  // and preserves both live state and disk. Files retain their chosen format.
+  int (*config_set_json)(void* host, const char* pointer, const char* json);
+
+  // Read one player inventory stack with damage/enchantments and an inventory
+  // revision. out->struct_size >= sizeof(pmc_item_stack); capacity 0..32. On
+  // BUFFER_TOO_SMALL out includes the required count; the array is untouched.
+  // No host pointers escape. Empty stacks have an empty name/count/damage.
+  int (*inventory_stack_get)(void* host, const char* player, int32_t slot,
+                             pmc_item_stack* out, pmc_item_enchantment* enchantments,
+                             uint32_t capacity);
+  // Queue an atomic replacement against stack->revision on the owning session.
+  // Only an enabled plugin callback may write. Item/name fields are read-only
+  // except name/count/damage/revision/enchantment_count; names must be canonical.
+  // The explicit count must equal enchantment_count. Same-item writes retain
+  // other engine components; changing the item resets them. count 0 clears and
+  // requires empty name, zero damage and zero enchantments. PENDING sets receipt;
+  // every other return leaves it untouched. Check status for authoritative
+  // APPLIED/STALE/NO_PLAYER/FAILED. The server sends menu/equipment updates.
+  int (*inventory_stack_replace)(void* host, const char* player, int32_t slot,
+                                 const pmc_item_stack* stack,
+                                 const pmc_item_enchantment* enchantments,
+                                 uint32_t count, uint64_t* receipt);
+  // Receipts belong to the plugin instance, max 128 retained. consume 1 removes
+  // a terminal result; pending results remain. Unload cancels pending work and
+  // discards receipts. Unknown/other-owner tokens return UNKNOWN_RECEIPT.
+  int (*inventory_stack_status)(void* host, uint64_t receipt, int consume);
 } pmc_host_api;
 
 // What a plugin exports. Fill this in and export `pmc_plugin_entry`; the host
@@ -715,7 +973,9 @@ typedef struct pmc_plugin {
   // Called once after every plugin in the directory has loaded. Plugins are
   // enabled in dependency order (a manifest's `depends` entries first), so a
   // plugin may rely on the plugins it depends on already being enabled; it
-  // must not rely on the order of unrelated peers.
+  // must not rely on the order of unrelated peers. If a C++ on_enable throws,
+  // activation is refused and the host rolls back registrations and unloads
+  // the plugin after running cleanup callbacks.
   void (*on_enable)(void* plugin_data);
   // Called once before unload; release file handles, flush, stop threads.
   void (*on_disable)(void* plugin_data);
