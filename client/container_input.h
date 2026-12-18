@@ -10,6 +10,11 @@
 
 namespace mc::client {
 
+// Container click kinds shared by the window input controller and tests.
+inline constexpr int kClickPickup = 0;
+inline constexpr int kClickQuickMove = 1;
+inline constexpr int kClickSwap = 2;
+
 // Shared container input dispatch for the native client: hover tracking,
 // left/right clicks (pickup, quick-move on Shift), number-key swaps and
 // Escape closing. One instance is driven from the window event loop for both

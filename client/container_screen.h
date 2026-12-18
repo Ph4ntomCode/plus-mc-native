@@ -116,4 +116,10 @@ int container_screen_slot_at_frame(const ContainerWindow& window, const GuiTextu
                                    int mouse_x, int mouse_y, int width, int height,
                                    int gui_scale);
 
+// The frame-pixel centre of a menu slot, using the same geometry as
+// container_screen_slot_at_frame. Returns false when the slot does not exist.
+bool container_screen_slot_center_frame(const ContainerWindow& window, const GuiTextures* gui,
+                                        int slot, int width, int height, int gui_scale,
+                                        int* out_x, int* out_y);
+
 } // namespace mc::client

@@ -786,11 +786,10 @@ bool Singleplayer::play_event(const SDL_Event& e, LocalWorld& world, PlayerState
       world.cancel_search();
     return true;
   }
-  if (world.container_open()) {
-    if (key == SDLK_ESCAPE)
-      world.close_container();
-    return true;
-  }
+  // An open container is a modal screen owned by the window's shared
+  // ContainerInputController; let its events reach that path.
+  if (world.container_open())
+    return false;
   if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST && panel == Play) {
     show(Pause);
     return true;

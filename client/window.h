@@ -31,6 +31,10 @@ struct WindowOptions {
   // settings button and step through the language rows with synthetic events,
   // then report the settings it saved. Needs a fresh --launcher-settings dir.
   bool menu_input_smoke = false;
+  // Scripted local-container window-input smoke (`--local-container-input-smoke`):
+  // creates a chest, opens it and drives hover, left/right clicks, Shift quick
+  // move, number-key swap and Escape through the real SDL event queue.
+  bool local_container_input_smoke = false;
   int width = 960;
   int height = 540;
   // Frames rendered before the window closes itself; 0 means "until the window
@@ -134,6 +138,15 @@ struct WindowSummary {
   std::string menu_error;
   int menu_checks = 0;
   int menu_checks_passed = 0;
+  // The scripted local-container input smoke.
+  bool local_container_input_ok = false;
+  std::string local_container_input_error;
+  int local_container_input_checks = 0;
+  int local_container_input_checks_passed = 0;
+  // Regression coverage for the screen_open guard: true when a window frame
+  // rendered with a local/server container open and suppressed the HUD.
+  bool local_container_hud_hidden = false;
+  bool server_container_hud_hidden = false;
   int settings_gui_scale = 0;
   bool settings_hide_splash = false;
   bool settings_reduce_motion = false;

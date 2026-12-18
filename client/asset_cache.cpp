@@ -296,18 +296,43 @@ bool read_asset_cache(const std::string& cache_dir, const std::string& where,
   out.generated_at = text_field("generatedAtUtc");
   // Never use the manifest as authority for where to read. Resolve the live
   // installation independently, even if the previous jar is still present.
+  // A cache prepared for cache-only runs (`PLUSMC_ASSET_CACHE_BYTES`) carries
+  // its own source snapshot inside the cache directory; that snapshot is used
+  // only when it is provably inside this cache and no live install is present.
   fs::path root, jar;
-  if (!resolve_root(where, &root, &jar)) {
-    *error = "no Minecraft install found";
-    return false;
-  }
-  if (jar.empty())
-    jar = find_client_jar(root);
   std::error_code ec;
-  if (jar.empty() || fs::canonical(jar, ec) != out.source_jar || ec ||
-      fs::weakly_canonical(root / "assets", ec) != out.source_store || ec) {
-    *error = "Minecraft installation changed";
-    return false;
+  bool cache_snapshot = false;
+  if (!resolve_root(where, &root, &jar)) {
+    const fs::path cache_root = fs::weakly_canonical(fs::path(cache_dir), ec);
+    if (!ec) {
+      const fs::path snap_jar = fs::weakly_canonical(fs::path(out.source_jar), ec);
+      const fs::path snap_store = fs::weakly_canonical(fs::path(out.source_store), ec);
+      const auto inside_cache = [&](const fs::path& p) {
+        const fs::path rel = p.lexically_relative(cache_root);
+        return !rel.empty() && *rel.begin() != "..";
+      };
+      ec.clear();
+      if (inside_cache(snap_jar) && inside_cache(snap_store) &&
+          fs::is_regular_file(snap_jar, ec) && !ec &&
+          fs::is_directory(snap_store, ec) && !ec && snap_store.filename() == "assets" &&
+          snap_store.parent_path().filename() == "source") {
+        jar = snap_jar;
+        root = snap_store.parent_path();
+        cache_snapshot = true;
+      }
+    }
+    if (!cache_snapshot) {
+      *error = "no Minecraft install found";
+      return false;
+    }
+  } else {
+    if (jar.empty())
+      jar = find_client_jar(root);
+    if (jar.empty() || fs::canonical(jar, ec) != out.source_jar || ec ||
+        fs::weakly_canonical(root / "assets", ec) != out.source_store || ec) {
+      *error = "Minecraft installation changed";
+      return false;
+    }
   }
   out.source = std::make_shared<AssetSource>();
   if (!out.source->jar.open(jar, error))
@@ -581,6 +606,80 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     out.error = "missing or invalid installed panorama index " + zip.index_id;
     *summary = std::move(out);
     return false;
+  }
+
+  // Optional cache-only snapshot: copy the jar and the panorama index/objects
+  // into the cache so the client can render after the install is deleted.
+  // Normal caches stay metadata-only; asset_cache_test checks that.
+  const char* cache_bytes_env = std::getenv("PLUSMC_ASSET_CACHE_BYTES");
+  const bool cache_bytes = cache_bytes_env != nullptr && cache_bytes_env[0] != '\0' &&
+                           std::string(cache_bytes_env) != "0";
+  if (cache_bytes) {
+    const fs::path snap_root = fs::path(cache_dir) / "source";
+    const fs::path snap_assets = snap_root / "assets";
+    fs::create_directories(snap_assets, ec);
+    if (ec) {
+      out.error = "cannot create cache source snapshot in " + cache_dir;
+      *summary = std::move(out);
+      return false;
+    }
+    // Keep the installed layout under versions/<profile>/: ZipFile::open binds
+    // the jar to its profile JSON and its digest.
+    const fs::path snap_version = snap_root / "versions" / jar.parent_path().filename();
+    fs::create_directories(snap_version, ec);
+    if (ec) {
+      out.error = "cannot create cache version snapshot: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    for (const auto& entry : fs::directory_iterator(jar.parent_path(), ec)) {
+      if (ec)
+        break;
+      if (!entry.is_regular_file(ec))
+        continue;
+      fs::copy_file(entry.path(), snap_version / entry.path().filename(),
+                    fs::copy_options::overwrite_existing, ec);
+      if (ec)
+        break;
+    }
+    if (ec) {
+      out.error = "cannot copy client version into cache: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    const fs::path snap_jar = snap_version / jar.filename();
+    const fs::path src_index = root / "assets" / "indexes" / (out.asset_index + ".json");
+    const fs::path dst_index = snap_assets / "indexes" / (out.asset_index + ".json");
+    fs::create_directories(dst_index.parent_path(), ec);
+    fs::copy_file(src_index, dst_index, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      out.error = "cannot copy asset index into cache: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    for (const fs::path& face : faces) {
+      const fs::path dst = snap_assets / "objects" / face.parent_path().filename() /
+                           face.filename();
+      fs::create_directories(dst.parent_path(), ec);
+      fs::copy_file(face, dst, fs::copy_options::overwrite_existing, ec);
+      if (ec) {
+        out.error = "cannot copy panorama object into cache: " + ec.message();
+        *summary = std::move(out);
+        return false;
+      }
+    }
+    out.source_jar = fs::canonical(snap_jar, ec).string();
+    if (ec) {
+      out.error = "cannot resolve cache source jar: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    out.source_store = fs::canonical(snap_assets, ec).string();
+    if (ec) {
+      out.error = "cannot resolve cache source store: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
   }
 
   std::string manifest = "{\n";

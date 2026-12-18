@@ -322,6 +322,10 @@ int main(int argc, char** argv) {
       window_mode = true;
       window_options.open_window = true;
       window_options.menu_input_smoke = true;
+    } else if (arg == "--local-container-input-smoke") {
+      window_mode = true;
+      window_options.open_window = true;
+      window_options.local_container_input_smoke = true;
     } else if (arg == "--window") {
       window_mode = true;
       window_options.open_window = true;
@@ -604,6 +608,8 @@ int main(int argc, char** argv) {
 
   if (window_options.menu_input_smoke && window_options.frames <= 0)
     window_options.frames = 240;
+  if (window_options.local_container_input_smoke && window_options.frames <= 0)
+    window_options.frames = 600;
   if (window_options.mod_smoke && window_options.mods_dir.empty()) {
     std::cerr << "plusmc-client: --mod-smoke needs --mods <dir>\n";
     return 2;
@@ -654,7 +660,8 @@ int main(int argc, char** argv) {
   }
 
   if (window_mode) {
-    if (json && window_options.open_window && !window_options.menu_input_smoke) {
+    if (json && window_options.open_window && !window_options.menu_input_smoke &&
+        !window_options.local_container_input_smoke) {
       std::cerr << "plusmc-client: --json is for the headless report; --window is interactive\n";
       return 2;
     }
@@ -867,6 +874,18 @@ int main(int argc, char** argv) {
                 << ",\"menu_error\":\"" << json_escape(window_summary.menu_error) << "\""
                 << ",\"menu_checks\":" << window_summary.menu_checks
                 << ",\"menu_checks_passed\":" << window_summary.menu_checks_passed
+                << ",\"local_container_input_ok\":"
+                << (window_summary.local_container_input_ok ? "true" : "false")
+                << ",\"local_container_input_error\":\""
+                << json_escape(window_summary.local_container_input_error) << "\""
+                << ",\"local_container_input_checks\":"
+                << window_summary.local_container_input_checks
+                << ",\"local_container_input_checks_passed\":"
+                << window_summary.local_container_input_checks_passed
+                << ",\"local_container_hud_hidden\":"
+                << (window_summary.local_container_hud_hidden ? "true" : "false")
+                << ",\"server_container_hud_hidden\":"
+                << (window_summary.server_container_hud_hidden ? "true" : "false")
                 << ",\"settings_gui_scale\":" << window_summary.settings_gui_scale
                 << ",\"settings_hide_splash\":"
                 << (window_summary.settings_hide_splash ? "true" : "false")
@@ -1011,6 +1030,9 @@ int main(int argc, char** argv) {
     if (window_options.multiplayer_smoke && !window_summary.multiplayer_returned)
       return 1;
     if (window_options.menu_input_smoke && !window_summary.menu_input_ok)
+      return 1;
+    if (window_options.local_container_input_smoke &&
+        !window_summary.local_container_input_ok)
       return 1;
     return status;
   }

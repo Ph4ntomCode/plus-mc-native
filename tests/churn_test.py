@@ -377,13 +377,15 @@ def main() -> None:
         print(f"churn: {CYCLES} cycles x {CHURN} churners + {STEADY} steady bots OK")
     except BaseException:
         rc = proc.poll()
-        killed_by_test = rc is None
-        if killed_by_test:
+        if rc is None:
             proc.kill()
-            rc = proc.wait()
+            cleanup_rc = proc.wait()
+            how = (f"test cleanup killed a live server "
+                   f"(cleanup wait rc={cleanup_rc}; not the server's own exit code)")
+        else:
+            how = f"server had already exited on its own (rc={rc})"
         out = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
-        how = "server already dead" if not killed_by_test else "test cleanup killed a live server"
-        sys.stderr.write(f"--- plusmc rc={rc} ({how}) ---\n{out}\n----------------------\n")
+        sys.stderr.write(f"--- plusmc {how} ---\n{out}\n----------------------\n")
         raise
 
 

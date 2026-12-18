@@ -932,3 +932,48 @@ void draw_player_inventory_screen(std::uint32_t* pixels, int width, int height,
 }
 
 } // namespace mc::client
+
+namespace mc::client {
+
+bool container_screen_slot_center_frame(const ContainerWindow& window, const GuiTextures* gui,
+                                        int slot, int width, int height, int gui_scale,
+                                        int* out_x, int* out_y) {
+  if (!window.open() || width <= 0 || height <= 0 || gui_scale < 1)
+    return false;
+  const int total = static_cast<int>(window.slots.size());
+  const int own = total >= kPlayerSlots ? total - kPlayerSlots : total;
+  const int player = total - own;
+  if (slot < 0 || slot >= total || player > kPlayerSlots || player < 0)
+    return false;
+  if (gui != nullptr) {
+    RealPanel panel;
+    if (resolve_real_panel(window, own, *gui, &panel)) {
+      int sx = 0, sy = 0;
+      if (!real_panel_slot_position(panel, own, total, slot, &sx, &sy))
+        return false;
+      const int scale = gui_scale;
+      const int logical_w = width / scale;
+      const int logical_h = height / scale;
+      const int ox = (width - logical_w * scale) / 2;
+      const int oy = (height - logical_h * scale) / 2;
+      const int left = ox + ((logical_w - panel.image_width) / 2) * scale;
+      const int top = oy + ((logical_h - panel.image_height) / 2) * scale;
+      if (out_x != nullptr)
+        *out_x = left + (sx + 8) * scale;
+      if (out_y != nullptr)
+        *out_y = top + (sy + 8) * scale;
+      return true;
+    }
+  }
+  const FlatLayout layout = flat_layout(window, width, height);
+  int sx = 0, sy = 0;
+  if (!flat_slot_rect(layout, slot, &sx, &sy))
+    return false;
+  if (out_x != nullptr)
+    *out_x = sx + kSlotCell / 2;
+  if (out_y != nullptr)
+    *out_y = sy + kSlotCell / 2;
+  return true;
+}
+
+}  // namespace mc::client

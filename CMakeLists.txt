@@ -3141,6 +3141,14 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_window_test.py
                   $<TARGET_FILE:plusmc-client>)
         set_tests_properties(client-window PROPERTIES LABELS "static" TIMEOUT 180)
+        # End-to-end SDL window-input smoke for local containers: real SDL
+        # hover/click/Shift-click/number-key/Escape events through the window
+        # event loop against a local chest.
+        add_test(NAME local-container-input
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/local_container_input_test.py
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(local-container-input PROPERTIES LABELS "static" TIMEOUT 240)
         add_test(NAME client-mods
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_mods_test.py

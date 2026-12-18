@@ -536,6 +536,12 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
        std::filesystem::exists(std::filesystem::path(options.launcher_settings).parent_path() /
                                "client-options.txt")))
     return fail("The menu input smoke test requires a fresh settings directory and --window.");
+  if (options.local_container_input_smoke &&
+      (options.launcher_settings.empty() || !options.open_window || options.world ||
+       options.scene || options.atlas_smoke ||
+       std::filesystem::exists(std::filesystem::path(options.launcher_settings).parent_path() /
+                               "saves")))
+    return fail("The local container input smoke test requires a fresh settings directory and --window.");
   if (!SDL_Init(SDL_INIT_VIDEO))
     return fail(std::string("SDL_Init failed: ") + SDL_GetError());
   const char* driver = SDL_GetCurrentVideoDriver();
@@ -907,6 +913,19 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   };
   if (window && menu.screen == MenuScreen::SelectWorld)
     open_worlds();
+  if (options.local_container_input_smoke && window) {
+    open_worlds();
+    LocalSave save;
+    save.name = "Container Input Smoke";
+    save.seed = 42;
+    save.dimension = 0;
+    save.path = (std::filesystem::path(options.launcher_settings).parent_path() / "saves" /
+                 "container-input.pmcw").string();
+    std::filesystem::create_directories(std::filesystem::path(save.path).parent_path());
+    worlds->launch = save;
+    // The smoke supplies its own deterministic stacks through the container.
+    worlds->inventory.clear();
+  }
   if (!window && menu.screen == MenuScreen::SelectWorld)
     menu.field = 2; // SelectWorldScreen focuses its search EditBox on open.
   std::unique_ptr<Multiplayer> multiplayer;
@@ -1930,6 +1949,45 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int container_hover = -1;
   int container_cursor_x = render_width / 2;
   int container_cursor_y = render_height / 2;
+  // One open-container query for the renderer, transition and input path.
+  const auto container_open_now = [&]() {
+    return local ? local->container_open() : session.container().open();
+  };
+  const auto container_window_now = [&]() -> const ContainerWindow& {
+    return local ? local->container() : session.container();
+  };
+  int container_clicks[3] = {0, 0, 0};
+  int container_closes = 0;
+  ContainerInputController::Deps container_input_deps{
+      container_hover,
+      container_cursor_x,
+      container_cursor_y,
+      [&]() {
+        ++container_closes;
+        if (local)
+          local->close_container();
+        else
+          session.close_container();
+      },
+      [&]() {
+        if (window != nullptr)
+          SDL_SetWindowRelativeMouseMode(window, false);
+        mouse_captured = false;
+        ignore_motion_this_frame = false;
+      },
+      [&](int slot, int button, int click_type) {
+        if (click_type >= 0 && click_type < 3)
+          ++container_clicks[click_type];
+        if (local)
+          local->click_container_slot(slot, button, click_type);
+        else
+          session.click_container_slot(slot, button, click_type);
+      }};
+  ContainerInputController container_input(container_input_deps);
+  // Scripted local-container input smoke state, advanced once per frame.
+  int lc_step = 0;
+  int lc_x = 0, lc_y = 0, lc_z = 0;
+  int lc_stone = -1, lc_dirt = -1;
   int hud_air = 300;
   double air_accumulator = 0.0;
   PlayerVitals local_vitals;
@@ -2652,9 +2710,13 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       // Vanilla hides the crosshair, bars and hotbar while an inventory or
       // container screen is open. Offscreen container smoke frames keep the
       // old HUD drawing because they test the container panel over it.
-      const bool screen_open =
-          window != nullptr &&
-          (inventory_open || (local ? local->container_open() : session.container().open()));
+      const bool screen_open = window != nullptr && (inventory_open || container_open_now());
+      if (screen_open) {
+        if (local && local->container_open())
+          out.local_container_hud_hidden = true;
+        else if (!local && session.container().open())
+          out.server_container_hud_hidden = true;
+      }
       if (window != nullptr && !screen_open &&
           !draw_crosshair_image(frame, render_width, render_height, &gui_textures, hud_scale))
         draw_crosshair(frame, render_width, render_height);
@@ -2704,11 +2766,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       }
       // A block menu (local or server) draws over the world and the hotbar: its
       // title, the container's own slots and the player's inventory below them.
-      const bool container_is_open = local ? local->container_open()
-                                           : session.container().open();
-      if (container_is_open) {
-        const ContainerWindow& open_container = local ? local->container()
-                                                     : session.container();
+      if (container_open_now()) {
+        const ContainerWindow& open_container = container_window_now();
         ContainerScreenStats screen;
         const bool interactive = window != nullptr;
         draw_container_screen(frame, render_width, render_height, open_container, atlas,
@@ -3160,13 +3219,181 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             break;
         }
       }
+      if (options.local_container_input_smoke && !quit) {
+        const auto lc_check = [&](bool ok, const char* what) {
+          ++out.local_container_input_checks;
+          if (ok) {
+            ++out.local_container_input_checks_passed;
+          } else if (out.local_container_input_error.empty()) {
+            out.local_container_input_error = what;
+          }
+        };
+        const auto lc_win_coords = [&](int fx, int fy, float* wx, float* wy) {
+          int ww = render_width, wh = render_height;
+          SDL_GetWindowSize(window, &ww, &wh);
+          *wx = static_cast<float>(fx) * static_cast<float>(ww) / static_cast<float>(render_width);
+          *wy = static_cast<float>(fy) * static_cast<float>(wh) / static_cast<float>(render_height);
+        };
+        const auto lc_slot_center = [&](int slot, int* fx, int* fy) {
+          if (!local)
+            return false;
+          const int gui_scale = menu_scale(render_width, render_height);
+          return container_screen_slot_center_frame(local->container(), &gui_textures, slot,
+                                                    render_width, render_height, gui_scale, fx, fy);
+        };
+        const auto lc_push_motion = [&](int slot) {
+          int fx = 0, fy = 0;
+          if (!lc_slot_center(slot, &fx, &fy)) {
+            lc_check(false, "hover slot centre missing");
+            return;
+          }
+          float wx = 0, wy = 0;
+          lc_win_coords(fx, fy, &wx, &wy);
+          SDL_Event e{};
+          e.type = SDL_EVENT_MOUSE_MOTION;
+          e.motion.x = wx;
+          e.motion.y = wy;
+          SDL_PushEvent(&e);
+        };
+        const auto lc_push_button = [&](int button, int slot) {
+          int fx = 0, fy = 0;
+          if (!lc_slot_center(slot, &fx, &fy)) {
+            lc_check(false, "click slot centre missing");
+            return;
+          }
+          float wx = 0, wy = 0;
+          lc_win_coords(fx, fy, &wx, &wy);
+          SDL_Event e{};
+          e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+          e.button.button = button;
+          e.button.clicks = 1;
+          e.button.x = wx;
+          e.button.y = wy;
+          SDL_PushEvent(&e);
+        };
+        const auto lc_push_key = [&](SDL_Keycode key) {
+          SDL_Event e{};
+          e.type = SDL_EVENT_KEY_DOWN;
+          e.key.key = key;
+          SDL_PushEvent(&e);
+        };
+        if (lc_step == 0) {
+          if (local && local->ready && have_world && worlds) {
+            const auto stone = mc::world::ItemRegistry::instance().id_of("minecraft:stone");
+            const auto dirt = mc::world::ItemRegistry::instance().id_of("minecraft:dirt");
+            const auto chest = mc::world::default_block_state("minecraft:chest");
+            if (!stone || !dirt || !chest) {
+              lc_check(false, "missing stone, dirt or chest registry entry");
+              quit = true;
+            } else {
+              lc_stone = *stone;
+              lc_dirt = *dirt;
+              worlds->inventory.clear();
+              worlds->inventory.hotbar(0) = ItemStack{lc_stone, 10};
+              worlds->inventory.hotbar(1) = ItemStack{};
+              local->set_player_inventory(&worlds->inventory);
+              lc_x = static_cast<int>(std::floor(player.x));
+              lc_y = static_cast<int>(std::floor(player.y)) + 2;
+              lc_z = static_cast<int>(std::floor(player.z));
+              if (!local->change(lc_x, lc_y, lc_z, chest->id)) {
+                lc_check(false, "could not place the chest block");
+                quit = true;
+              } else if (!local->open_container_at(lc_x, lc_y, lc_z)) {
+                lc_check(false, "could not open the chest container");
+                quit = true;
+              } else {
+                local->container().slots[0] = ItemStack{lc_dirt, 8};
+                lc_check(local->container().menu_type == 2, "chest menu type is not 2");
+                lc_check(local->container().slots.size() == 27 + 36,
+                         "chest window does not hold 27 own slots plus 36 player slots");
+                lc_step = 1;
+              }
+            }
+          }
+        } else if (lc_step == 1) {
+          lc_push_motion(0);
+          lc_step = 2;
+        } else if (lc_step == 2 && local) {
+          lc_check(container_hover == 0, "mouse motion did not hover slot 0");
+          lc_push_button(SDL_BUTTON_LEFT, 0);
+          lc_step = 3;
+        } else if (lc_step == 3 && local) {
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[0].empty(), "left click did not pick up slot 0");
+          lc_check(w.carried.item == lc_dirt && w.carried.count == 8,
+                   "left click did not put the dirt stack on the cursor");
+          lc_check(container_clicks[kClickPickup] >= 1, "left click did not use kClickPickup");
+          lc_push_button(SDL_BUTTON_LEFT, 1);
+          lc_step = 4;
+        } else if (lc_step == 4 && local) {
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[1].item == lc_dirt && w.slots[1].count == 8,
+                   "left click did not place the dirt stack in slot 1");
+          lc_check(w.carried.empty(), "left click did not empty the cursor");
+          lc_push_button(SDL_BUTTON_RIGHT, 1);
+          lc_step = 5;
+        } else if (lc_step == 5 && local) {
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[1].item == lc_dirt && w.slots[1].count == 4,
+                   "right click did not pick up half of slot 1");
+          lc_check(w.carried.item == lc_dirt && w.carried.count == 4,
+                   "right click did not put four dirt on the cursor");
+          lc_push_button(SDL_BUTTON_RIGHT, 2);
+          lc_step = 6;
+        } else if (lc_step == 6 && local) {
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[2].item == lc_dirt && w.slots[2].count == 1,
+                   "right click did not place one dirt in slot 2");
+          lc_check(w.carried.item == lc_dirt && w.carried.count == 3,
+                   "right click did not leave three dirt on the cursor");
+          SDL_SetModState(SDL_KMOD_LSHIFT);
+          lc_push_button(SDL_BUTTON_LEFT, 54);
+          lc_step = 7;
+        } else if (lc_step == 7 && local) {
+          SDL_SetModState(SDL_KMOD_NONE);
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[0].item == lc_stone && w.slots[0].count == 10,
+                   "Shift-click did not quick-move stone into the first empty chest slot");
+          lc_check(w.slots[54].empty(), "Shift-click did not clear the source hotbar slot");
+          lc_check(container_clicks[kClickQuickMove] >= 1,
+                   "Shift-click did not use kClickQuickMove");
+          lc_push_motion(1);
+          lc_step = 8;
+        } else if (lc_step == 8 && local) {
+          lc_check(container_hover == 1, "mouse motion did not hover slot 1");
+          lc_push_key(SDLK_2);
+          lc_step = 9;
+        } else if (lc_step == 9 && local) {
+          const ContainerWindow& w = local->container();
+          lc_check(w.slots[1].empty(), "number-key swap did not clear slot 1");
+          lc_check(w.slots[55].item == lc_dirt && w.slots[55].count == 4,
+                   "number-key swap did not move dirt to hotbar slot 2");
+          lc_check(container_clicks[kClickSwap] >= 1, "number-key did not use kClickSwap");
+          lc_push_key(SDLK_ESCAPE);
+          lc_step = 10;
+        } else if (lc_step == 10 && local) {
+          lc_check(!local->container_open(), "Escape did not close the container");
+          lc_check(container_hover == -1, "Escape did not clear the hovered slot");
+          lc_check(container_closes >= 1, "Escape did not call the close path");
+          lc_check(out.local_container_hud_hidden,
+                   "an open local container did not suppress the HUD");
+          lc_check(worlds && worlds->inventory.hotbar(1).item == lc_dirt &&
+                       worlds->inventory.hotbar(1).count == 4,
+                   "number-key swapped stack did not persist to the player hotbar");
+          out.local_container_input_ok =
+              out.local_container_input_error.empty() &&
+              out.local_container_input_checks > 0 &&
+              out.local_container_input_checks == out.local_container_input_checks_passed;
+          quit = true;
+          lc_step = 11;
+        }
+      }
       // Opening a container (local or server) releases the captured mouse so
       // the screen can be clicked; closing it leaves the mouse released until
       // the next click captures it again, matching the Escape path below.
       {
-        const bool container_open_now = local ? local->container_open()
-                                            : session.container().open();
-        if (container_open_now && !container_screen_was_open) {
+        const bool any_container_open = container_open_now();
+        if (any_container_open && !container_screen_was_open) {
           inventory_open = false;
           inventory_hover = -1;
           container_hover = -1;
@@ -3176,9 +3403,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           mouse_captured = false;
           ignore_motion_this_frame = false;
         }
-        if (!container_open_now)
+        if (!any_container_open)
           container_hover = -1;
-        container_screen_was_open = container_open_now;
+        container_screen_was_open = any_container_open;
       }
       while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
@@ -3249,31 +3476,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         } else if (have_world) {
           // Click to capture the mouse; motion is relative while captured.
           // Movement itself is read from SDL's key state once per frame.
-          if ((local && local->container_open()) || (!local && session.container().open())) {
+          if (container_open_now()) {
             int ww = render_width, wh = render_height;
             SDL_GetWindowSize(window, &ww, &wh);
             const float sx = float(render_width) / std::max(1, ww);
             const float sy = float(render_height) / std::max(1, wh);
             const int gui_scale = menu_scale(render_width, render_height);
-            const ContainerWindow& open_container = local ? local->container() : session.container();
-            ContainerInputController::Deps deps{
-                container_hover, container_cursor_x, container_cursor_y,
-                [&]() {
-                  if (local) local->close_container();
-                  else session.close_container();
-                },
-                [&]() {
-                  SDL_SetWindowRelativeMouseMode(window, false);
-                  mouse_captured = false;
-                  ignore_motion_this_frame = false;
-                },
-                [&](int slot, int button, int click_type) {
-                  if (local) local->click_container_slot(slot, button, click_type);
-                  else session.click_container_slot(slot, button, click_type);
-                }};
-            ContainerInputController controller(deps);
-            controller.handle(event, open_container, &gui_textures, render_width, render_height,
-                            gui_scale, sx, sy);
+            container_input.handle(event, container_window_now(), &gui_textures, render_width,
+                                   render_height, gui_scale, sx, sy);
           } else if (inventory_open) {
             int ww = render_width, wh = render_height;
             SDL_GetWindowSize(window, &ww, &wh);
