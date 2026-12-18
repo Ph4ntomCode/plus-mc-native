@@ -1,0 +1,2 @@
+# Generated ABI header is compared byte-for-byte by the sync tests; keep LF in every checkout.
+sdk/include/plusmc/generated/client_abi.h text eol=lf
