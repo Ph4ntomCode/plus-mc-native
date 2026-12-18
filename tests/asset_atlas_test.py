@@ -229,6 +229,8 @@ def run(binary: Path, args: list[str], env_extra: dict[str, str] | None = None):
     env.pop("PLUSMC_ASSET_CACHE", None)
     if env_extra:
         env.update(env_extra)
+    env.setdefault("SDL_VIDEODRIVER", "dummy")
+    env.setdefault("SDL_AUDIODRIVER", "dummy")
     return subprocess.run([str(binary), *args], capture_output=True, text=True, env=env)
 
 
