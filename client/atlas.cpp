@@ -64,8 +64,7 @@ BiomeTint biome_tint_for_tile(const std::string& name) {
       return BiomeTint::None; // fixed foliage constants, not biome-coloured
     return BiomeTint::Foliage;
   }
-  if (name == "block/water_still" || name == "block/water_flow" ||
-      name == "block/water_overlay")
+  if (name == "block/water_still" || name == "block/water_flow" || name == "block/water_overlay")
     return BiomeTint::Water;
   return BiomeTint::None;
 }
@@ -99,8 +98,8 @@ bool first_frame(const Image& source, Image* out) {
   out->width = BlockAtlas::kTileSize;
   out->height = BlockAtlas::kTileSize;
   out->rgba.assign(source.rgba.begin(),
-                   source.rgba.begin() + static_cast<std::ptrdiff_t>(
-                       BlockAtlas::kTileSize * BlockAtlas::kTileSize * 4));
+                   source.rgba.begin() + static_cast<std::ptrdiff_t>(BlockAtlas::kTileSize *
+                                                                     BlockAtlas::kTileSize * 4));
   return true;
 }
 
@@ -138,9 +137,9 @@ bool parse_hex_colour(const std::string& text, std::uint32_t* out) {
   for (char c : value) {
     if (!std::isxdigit(static_cast<unsigned char>(c)))
       return false;
-    const int digit = c >= '0' && c <= '9'    ? c - '0'
-                      : c >= 'a' && c <= 'f'  ? c - 'a' + 10
-                                              : c - 'A' + 10;
+    const int digit = c >= '0' && c <= '9'   ? c - '0'
+                      : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                                             : c - 'A' + 10;
     colour = (colour << 4) | static_cast<std::uint32_t>(digit);
   }
   *out = colour;
@@ -150,8 +149,7 @@ bool parse_hex_colour(const std::string& text, std::uint32_t* out) {
 // ColorMapColorUtil.get: temperature * clamped downfall picks the cell of the
 // 256x256 colormap texture. The plains cell of 26.3's textures reproduces the
 // historical defaults 0x91BD59 (grass) and 0x77AB2F (foliage).
-bool colormap_colour(const Image& map, double temperature, double downfall,
-                     std::uint32_t* out) {
+bool colormap_colour(const Image& map, double temperature, double downfall, std::uint32_t* out) {
   if (!map.valid() || map.width != 256 || map.height != 256)
     return false;
   double t = std::clamp(temperature, 0.0, 1.0);
@@ -218,11 +216,9 @@ void load_biome_colors(const AssetCacheManifest& manifest, BlockAtlas* atlas) {
     if (foliage_map.valid())
       colormap_colour(foliage_map, temperature, downfall, &colours.foliage);
     if (const pj::J* effects = doc.find("effects"); effects != nullptr && effects->is_object()) {
-      if (const pj::J* water = effects->find("water_color");
-          water != nullptr && water->is_string())
+      if (const pj::J* water = effects->find("water_color"); water != nullptr && water->is_string())
         parse_hex_colour(water->as_string(), &colours.water);
-      if (const pj::J* grass = effects->find("grass_color");
-          grass != nullptr && grass->is_string())
+      if (const pj::J* grass = effects->find("grass_color"); grass != nullptr && grass->is_string())
         parse_hex_colour(grass->as_string(), &colours.grass);
       if (const pj::J* foliage = effects->find("foliage_color");
           foliage != nullptr && foliage->is_string())
@@ -235,8 +231,8 @@ void load_biome_colors(const AssetCacheManifest& manifest, BlockAtlas* atlas) {
           colours.grass_modifier = 2;
       }
     }
-    const std::string stem = path.substr(
-        kBiomePrefix.size(), path.size() - kBiomePrefix.size() - 5);
+    const std::string stem =
+        path.substr(kBiomePrefix.size(), path.size() - kBiomePrefix.size() - 5);
     atlas->biome_colors.emplace("minecraft:" + stem, colours);
   }
   atlas->real_biome_colors = !atlas->biome_colors.empty();
@@ -247,7 +243,9 @@ bool is_cutout_tile(const Image& tile) {
     for (int x = 0; x < tile.width; ++x) {
       const std::uint8_t alpha =
           tile.rgba[(static_cast<std::size_t>(y) * static_cast<std::size_t>(tile.width) +
-                     static_cast<std::size_t>(x)) * 4 + 3];
+                     static_cast<std::size_t>(x)) *
+                        4 +
+                    3];
       if (alpha != 0 && alpha != 255)
         return false;
     }
@@ -298,9 +296,9 @@ Image halve(const Image& source, int columns, const std::vector<bool>& cutout) {
               weight += alpha;
             }
           }
-          std::uint8_t* texel =
-              &out.rgba[(static_cast<std::size_t>(ty * tile_out + y) * out.width +
-                         tx * tile_out + x) * 4];
+          std::uint8_t* texel = &out.rgba[(static_cast<std::size_t>(ty * tile_out + y) * out.width +
+                                           tx * tile_out + x) *
+                                          4];
           if (weight == 0) {
             texel[0] = texel[1] = texel[2] = texel[3] = 0;
           } else {
@@ -341,17 +339,18 @@ bool build_block_atlas(const AssetCacheManifest& manifest, BlockAtlas* out, std:
   // The grid: 16 columns for a cache that fits the 16x16 square, 32 once it
   // needs more (a real 26.3 cache is ~1500 textures). Rows follow the count, so
   // every block texture the cache holds gets a slot.
-  atlas.columns = textures.size() <= static_cast<std::size_t>(BlockAtlas::kColumns * BlockAtlas::kRows)
-                      ? BlockAtlas::kColumns
-                      : 32;
-  atlas.rows = textures.size() <= static_cast<std::size_t>(BlockAtlas::kColumns * BlockAtlas::kRows)
-                   ? BlockAtlas::kRows
-                   : static_cast<int>((textures.size() + static_cast<std::size_t>(atlas.columns) - 1) /
-                                      static_cast<std::size_t>(atlas.columns));
+  atlas.columns =
+      textures.size() <= static_cast<std::size_t>(BlockAtlas::kColumns * BlockAtlas::kRows)
+          ? BlockAtlas::kColumns
+          : 32;
+  atlas.rows =
+      textures.size() <= static_cast<std::size_t>(BlockAtlas::kColumns * BlockAtlas::kRows)
+          ? BlockAtlas::kRows
+          : static_cast<int>((textures.size() + static_cast<std::size_t>(atlas.columns) - 1) /
+                             static_cast<std::size_t>(atlas.columns));
   atlas.image.width = atlas.columns * BlockAtlas::kTileSize;
   atlas.image.height = atlas.rows * BlockAtlas::kTileSize;
-  atlas.image.rgba.assign(
-      static_cast<std::size_t>(atlas.image.width) * atlas.image.height * 4, 0);
+  atlas.image.rgba.assign(static_cast<std::size_t>(atlas.image.width) * atlas.image.height * 4, 0);
   atlas.tile_index.reserve(textures.size() * 2);
   std::vector<bool> cutout;
   cutout.reserve(textures.size());
@@ -359,8 +358,7 @@ bool build_block_atlas(const AssetCacheManifest& manifest, BlockAtlas* out, std:
   std::string skipped;
   int count_skipped = 0;
   for (const AssetCacheFile* entry : textures) {
-    if (atlas.tiles.size() >=
-        static_cast<std::size_t>(atlas.columns * atlas.rows))
+    if (atlas.tiles.size() >= static_cast<std::size_t>(atlas.columns * atlas.rows))
       break; // full grid: the rest of the cache's textures have no slot
     std::string bytes;
     if (!read_installed_asset(manifest, *entry, &bytes, error))
@@ -390,11 +388,10 @@ bool build_block_atlas(const AssetCacheManifest& manifest, BlockAtlas* out, std:
     // (Before 14B step 3 this stored `stone`, so every `index_of("block/...")`
     // in the scene's ground and in the mesher missed and fell back to the grid's
     // arbitrary first tiles — a latent bug the mesher's texture check found.)
-    slot.name = "block/" + entry->path.substr(
-                               std::char_traits<char>::length(kBlockPrefix),
-                               entry->path.size() -
-                                   std::char_traits<char>::length(kBlockPrefix) -
-                                   std::char_traits<char>::length(".png"));
+    slot.name = "block/" + entry->path.substr(std::char_traits<char>::length(kBlockPrefix),
+                                              entry->path.size() -
+                                                  std::char_traits<char>::length(kBlockPrefix) -
+                                                  std::char_traits<char>::length(".png"));
     slot.tint = tint_for_tile(slot.name, tile);
     // Only the greyscale mask textures take a runtime colour multiplier; an
     // already-coloured texture (cherry leaves, etc.) stays as its artist made

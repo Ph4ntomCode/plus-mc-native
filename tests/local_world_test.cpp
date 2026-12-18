@@ -53,9 +53,8 @@ int main() {
     auto legacy_until = std::chrono::steady_clock::now() + 30s;
     bool legacy_ready = false;
     do {
-      if (legacy_world.update() &&
-          legacy_store.find(int(std::floor(legacy_player.x)) >> 4,
-                            int(std::floor(legacy_player.z)) >> 4)) {
+      if (legacy_world.update() && legacy_store.find(int(std::floor(legacy_player.x)) >> 4,
+                                                     int(std::floor(legacy_player.z)) >> 4)) {
         legacy_ready = true;
         break;
       }
@@ -82,8 +81,7 @@ int main() {
                 << std::endl;
       CHECK(!block_solid_at(store, int(p.x), int(p.y), int(p.z)));
       if (dim == 0) {
-        const int sx = int(std::floor(p.x)), sy = int(std::floor(p.y)),
-                  sz = int(std::floor(p.z));
+        const int sx = int(std::floor(p.x)), sy = int(std::floor(p.y)), sz = int(std::floor(p.z));
         CHECK(!world.flying); // fresh overworld spawn is on dry land, not flying
         CHECK(store.id_at(sx, sy - 1, sz) != water);
         CHECK(block_solid_at(store, sx, sy - 1, sz));

@@ -34,8 +34,8 @@ const content::InstalledJar* source() {
     for (const auto& root : content::game_roots()) {
       for (const Candidate& candidate : kCandidates) {
         auto reader = std::make_unique<content::InstalledJar>();
-        const auto path = root / "versions" / candidate.version /
-                          (std::string(candidate.version) + ".jar");
+        const auto path =
+            root / "versions" / candidate.version / (std::string(candidate.version) + ".jar");
         if (reader->open(path, &error, candidate.sha1))
           return reader;
       }

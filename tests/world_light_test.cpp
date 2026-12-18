@@ -533,8 +533,7 @@ struct PayloadReader {
     const int64_t count = varint();
     const std::vector<uint8_t> data = bytes(static_cast<int>(count));
     for (int i = 0; i < count; ++i)
-      bits |= static_cast<int64_t>(static_cast<uint64_t>(data[static_cast<size_t>(i)])
-                                   << (8 * i));
+      bits |= static_cast<int64_t>(static_cast<uint64_t>(data[static_cast<size_t>(i)]) << (8 * i));
     return bits;
   }
 

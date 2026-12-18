@@ -52,8 +52,8 @@ def start_server(binary: Path, config: Path, mods: Path | None, public_key: Path
     if public_key is not None:
         command += ["--mod-key", str(public_key)]
     command += list(extra)
-    proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
-                            cwd=config)
+    proc = wire.start_process(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
+                              cwd=config)
     return proc, log
 
 

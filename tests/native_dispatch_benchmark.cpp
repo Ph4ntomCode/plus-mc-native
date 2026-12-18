@@ -63,11 +63,10 @@ unsigned long long command_count(mc::plugins::Host& host) {
   return count;
 }
 
-Result run_case(const std::filesystem::path& module, unsigned listeners,
-                const std::string& events, unsigned iterations, unsigned repeats,
-                unsigned warmup) {
-  const std::string suffix = std::to_string(
-      static_cast<unsigned long long>(Clock::now().time_since_epoch().count()));
+Result run_case(const std::filesystem::path& module, unsigned listeners, const std::string& events,
+                unsigned iterations, unsigned repeats, unsigned warmup) {
+  const std::string suffix =
+      std::to_string(static_cast<unsigned long long>(Clock::now().time_since_epoch().count()));
   const std::filesystem::path root =
       std::filesystem::temp_directory_path() / ("plusmc-native-dispatch-" + suffix);
   std::filesystem::create_directories(root);
@@ -150,8 +149,8 @@ Result run_case(const std::filesystem::path& module, unsigned listeners,
   result.callbacks = after - before;
   result.cancelled = cancelled;
   result.ordering_and_cancellation_verified = true;
-  const unsigned long long expected = static_cast<unsigned long long>(result.target_callbacks) *
-                                      iterations * repeats;
+  const unsigned long long expected =
+      static_cast<unsigned long long>(result.target_callbacks) * iterations * repeats;
   if (result.callbacks != expected)
     throw std::runtime_error("benchmark callback count mismatch: expected " +
                              std::to_string(expected) + ", got " +
@@ -160,10 +159,13 @@ Result run_case(const std::filesystem::path& module, unsigned listeners,
     throw std::runtime_error("uncancelled benchmark listener unexpectedly cancelled an event");
   host.unload_all();
   std::vector<std::string> replies_after_unload;
-  if (host.fire(PMC_EVENT_PLAYER_DEATH, nullptr, nullptr,
-                [&replies_after_unload](const std::string& line) {
-                  replies_after_unload.push_back(line);
-                }, true) || !replies_after_unload.empty() ||
+  if (host.fire(
+          PMC_EVENT_PLAYER_DEATH, nullptr, nullptr,
+          [&replies_after_unload](const std::string& line) {
+            replies_after_unload.push_back(line);
+          },
+          true) ||
+      !replies_after_unload.empty() ||
       host.dispatch_command("benchmark", {"bench-count"}, [](const std::string&) {}))
     throw std::runtime_error("unloaded benchmark plugin retained a callback or command");
   result.unload_verified = true;
@@ -179,15 +181,15 @@ void write_result(std::ostream& out, const Result& result) {
                             ? (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]) / 2
                             : sorted[sorted.size() / 2];
   const double p95 = sorted[static_cast<std::size_t>(std::ceil(0.95 * sorted.size())) - 1];
-  out << "{\"listeners\":" << result.listeners << ",\"events\":\""
-      << json_escape(result.events) << "\",\"target_callbacks\":"
-      << result.target_callbacks << ",\"callbacks\":" << result.callbacks
+  out << "{\"listeners\":" << result.listeners << ",\"events\":\"" << json_escape(result.events)
+      << "\",\"target_callbacks\":" << result.target_callbacks
+      << ",\"callbacks\":" << result.callbacks
       << ",\"cancelled\":" << (result.cancelled ? "true" : "false")
       << ",\"ordering_and_cancellation_verified\":"
       << (result.ordering_and_cancellation_verified ? "true" : "false")
       << ",\"unload_verified\":" << (result.unload_verified ? "true" : "false")
-      << ",\"median_ns_per_event\":" << median
-      << ",\"p95_ns_per_event\":" << p95 << ",\"samples_ns_per_event\":[";
+      << ",\"median_ns_per_event\":" << median << ",\"p95_ns_per_event\":" << p95
+      << ",\"samples_ns_per_event\":[";
   for (std::size_t i = 0; i < result.ns_per_event.size(); ++i) {
     if (i != 0)
       out << ',';
@@ -213,7 +215,10 @@ int main(int argc, char** argv) {
     if (iterations == 0 || repeats == 0)
       throw std::runtime_error("iterations and repeats must be positive");
     const std::vector<std::pair<unsigned, std::string>> cases = {
-        {1, "10"}, {8, "10"}, {64, "10"}, {256, "10"},
+        {1, "10"},
+        {8, "10"},
+        {64, "10"},
+        {256, "10"},
         {1, "1,2,3,10,11,12,20,21,30,40"},
         {8, "1,2,3,10,11,12,20,21,30,40"},
         {64, "1,2,3,10,11,12,20,21,30,40"},
@@ -228,8 +233,8 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < cases.size(); ++i) {
       if (i != 0)
         file << ",\n";
-      write_result(file, run_case(module, cases[i].first, cases[i].second, iterations, repeats,
-                                  warmup));
+      write_result(file,
+                   run_case(module, cases[i].first, cases[i].second, iterations, repeats, warmup));
     }
     file << "\n]}\n";
     std::cout << "PASS: native dispatch benchmark written to " << output << "\n";

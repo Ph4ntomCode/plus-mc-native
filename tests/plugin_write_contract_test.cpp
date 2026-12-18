@@ -27,16 +27,14 @@ void expect_inventory(mc::server::InventoryResult got, mc::server::InventoryResu
   if (got == want)
     return;
   ++failures;
-  std::printf("FAIL: %s (got %d, want %d)\n", what, static_cast<int>(got),
-              static_cast<int>(want));
+  std::printf("FAIL: %s (got %d, want %d)\n", what, static_cast<int>(got), static_cast<int>(want));
 }
 
 void expect_entity(mc::server::EntityResult got, mc::server::EntityResult want, const char* what) {
   if (got == want)
     return;
   ++failures;
-  std::printf("FAIL: %s (got %d, want %d)\n", what, static_cast<int>(got),
-              static_cast<int>(want));
+  std::printf("FAIL: %s (got %d, want %d)\n", what, static_cast<int>(got), static_cast<int>(want));
 }
 } // namespace
 

@@ -116,7 +116,9 @@ ClientConfigData load_client_config(const std::string& data_root, const std::str
   }
 
   // Version id from the directory name via version.json "id".
-  std::string vtext = read_file(best_dir / (fs::exists(best_dir / "compatibility.json") ? "compatibility.json" : "version.json"));
+  std::string vtext =
+      read_file(best_dir / (fs::exists(best_dir / "compatibility.json") ? "compatibility.json"
+                                                                        : "version.json"));
   size_t ki = vtext.find("\"id\"");
   if (ki != std::string::npos) {
     size_t qi = vtext.find('"', ki + 5);

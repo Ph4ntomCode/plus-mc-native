@@ -71,8 +71,12 @@ public:
   bool remove(int id);
   // True when the id was held; the type the spawn carried is kept.
   bool sync_position(const EntitySync& sync);
-  std::size_t size() const { return entities_.size(); }
-  bool empty() const { return entities_.empty(); }
+  std::size_t size() const {
+    return entities_.size();
+  }
+  bool empty() const {
+    return entities_.empty();
+  }
   std::vector<Entity> ordered() const;
   // The closest entity within `limit` blocks of (x, y, z); nullptr when none.
   const Entity* nearest(double x, double y, double z, double limit, double* distance) const;
@@ -108,11 +112,9 @@ private:
 // Each returns false with `error` on a truncated body. An id the store does not
 // hold is not an error: the relay can remove an entity the client never paired
 // with, which vanilla clients ignore the same way.
-bool decode_add_entity(const std::vector<std::uint8_t>& body, Entity* out,
-                       std::string* error);
-bool decode_entity_sync(const std::vector<std::uint8_t>& body, EntitySync* out,
-                        std::string* error);
-bool decode_remove_entities(const std::vector<std::uint8_t>& body,
-                            std::vector<int>* ids, std::string* error);
+bool decode_add_entity(const std::vector<std::uint8_t>& body, Entity* out, std::string* error);
+bool decode_entity_sync(const std::vector<std::uint8_t>& body, EntitySync* out, std::string* error);
+bool decode_remove_entities(const std::vector<std::uint8_t>& body, std::vector<int>* ids,
+                            std::string* error);
 
 } // namespace mc::client

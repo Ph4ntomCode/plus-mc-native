@@ -741,16 +741,13 @@ bool host_id(const std::string& name, HostId* out) {
       {"command_sender_is_console", HostId::PumpkinCommandSenderIsConsole},
       {"command_sender_as_player", HostId::PumpkinCommandSenderAsPlayer},
       {"command_sender_permission_level", HostId::PumpkinCommandSenderPermissionLevel},
-      {"command_sender_has_permission_level",
-       HostId::PumpkinCommandSenderHasPermissionLevel},
+      {"command_sender_has_permission_level", HostId::PumpkinCommandSenderHasPermissionLevel},
       {"command_sender_position", HostId::PumpkinCommandSenderPosition},
       {"command_sender_get_locale", HostId::PumpkinCommandSenderGetLocale},
-      {"command_sender_should_receive_feedback",
-       HostId::PumpkinCommandSenderShouldReceiveFeedback},
+      {"command_sender_should_receive_feedback", HostId::PumpkinCommandSenderShouldReceiveFeedback},
       {"command_sender_should_broadcast_console_to_ops",
        HostId::PumpkinCommandSenderShouldBroadcastConsoleToOps},
-      {"command_sender_should_track_output",
-       HostId::PumpkinCommandSenderShouldTrackOutput},
+      {"command_sender_should_track_output", HostId::PumpkinCommandSenderShouldTrackOutput},
       {"consumed_args_get_value", HostId::PumpkinConsumedArgsGetValue},
       {"pumpkin_context_register_event", HostId::PumpkinContextRegisterEvent},
       {"pumpkin_log", HostId::PumpkinLog},
@@ -2789,7 +2786,7 @@ private:
   CommandSenderValue& command_sender_at(std::uint32_t handle, const char* member) {
     if (!valid_resource(handle, ResourceKind::CommandSender))
       trap(std::string(member) + " used an invalid command-sender handle " +
-          std::to_string(handle));
+           std::to_string(handle));
     const auto sender = command_sender_values_.find(handle);
     if (sender == command_sender_values_.end())
       trap(std::string(member) + " used a stale command-sender handle");
@@ -2798,8 +2795,7 @@ private:
 
   ConsumedArgsValue& consumed_args_at(std::uint32_t handle, const char* member) {
     if (!valid_resource(handle, ResourceKind::ConsumedArgs))
-      trap(std::string(member) + " used an invalid consumed-args handle " +
-          std::to_string(handle));
+      trap(std::string(member) + " used an invalid consumed-args handle " + std::to_string(handle));
     const auto args = consumed_args_values_.find(handle);
     if (args == consumed_args_values_.end())
       trap(std::string(member) + " used a stale consumed-args handle");
@@ -3043,8 +3039,8 @@ public:
   // synchronous export writes a `result<s32, command-error>` area and returns
   // its pointer, while an async (stackful) export returns no core value and
   // reports the same result through `task.return`.
-  bool call_command(std::uint32_t handler_id, const CommandSender& sender,
-                    const CommandArgs& args, CommandResult* result, std::string* error) {
+  bool call_command(std::uint32_t handler_id, const CommandSender& sender, const CommandArgs& args,
+                    CommandResult* result, std::string* error) {
     if (!command_callback_enabled_) {
       *error = "the component has no handle-command export";
       return false;
@@ -3121,8 +3117,7 @@ public:
       }
       cleanup();
       result->ok = true;
-      result->success =
-          task_.payload.empty() ? 0 : static_cast<std::int32_t>(task_.payload[0]);
+      result->success = task_.payload.empty() ? 0 : static_cast<std::int32_t>(task_.payload[0]);
       record_host_call("handle_command_async", handler_id);
       return true;
     }
@@ -3179,8 +3174,8 @@ public:
   // The exported post-return, when present, releases the returned strings and
   // list in the guest's own allocator.
   bool call_command_suggestion(std::uint32_t handler_id, const CommandSender& sender,
-                               const CommandSuggestionRequest& request,
-                               CommandSuggestions* result, std::string* error) {
+                               const CommandSuggestionRequest& request, CommandSuggestions* result,
+                               std::string* error) {
     if (!command_suggestion_callback_enabled_) {
       *error = "the component has no synchronous handle-command-suggestion export";
       return false;
@@ -4349,12 +4344,10 @@ private:
     }
     case HostId::PumpkinPlayerGetAbsorption: {
       if (!valid_resource(arguments[0], ResourceKind::Player))
-        trap("player.get-absorption used an invalid player handle " +
-             std::to_string(arguments[0]));
+        trap("player.get-absorption used an invalid player handle " + std::to_string(arguments[0]));
       const auto player = player_names_.find(arguments[0]);
       if (player == player_names_.end())
-        trap("player.get-absorption used a stale player handle " +
-             std::to_string(arguments[0]));
+        trap("player.get-absorption used a stale player handle " + std::to_string(arguments[0]));
       float absorption = 0.0f;
       if (!host_.player_absorption(player->second, &absorption))
         trap("player.get-absorption has no live absorption for " + player->second);
@@ -4874,19 +4867,58 @@ private:
       if (name.size() > 1024)
         trap("command-node.argument received an overlong name");
       static constexpr const char* kArgumentTypes[] = {
-          "bool",          "float",          "double",         "integer",
-          "long",          "string",         "entities",       "entity",
-          "players",       "game-profile",   "block-pos",      "column-pos",
-          "position3d",    "position2d",     "block-state",    "block-predicate",
-          "item",          "item-predicate", "color",          "component",
-          "style",         "message",        "nbt-compound-tag", "nbt-tag",
-          "nbt-path",      "objective",      "objective-criteria", "operation",
-          "particle",      "angle",          "rotation",       "scoreboard-slot",
-          "score-holder",  "swizzle",        "team",           "item-slot",
-          "resource-location", "mob-effect", "function",       "entity-anchor",
-          "int-range",     "float-range",    "dimension",      "gamemode",
-          "difficulty",    "time",           "resource",       "resource-or-tag",
-          "resource-or-tag-key", "resource-key", "template-mirror", "template-rotation",
+          "bool",
+          "float",
+          "double",
+          "integer",
+          "long",
+          "string",
+          "entities",
+          "entity",
+          "players",
+          "game-profile",
+          "block-pos",
+          "column-pos",
+          "position3d",
+          "position2d",
+          "block-state",
+          "block-predicate",
+          "item",
+          "item-predicate",
+          "color",
+          "component",
+          "style",
+          "message",
+          "nbt-compound-tag",
+          "nbt-tag",
+          "nbt-path",
+          "objective",
+          "objective-criteria",
+          "operation",
+          "particle",
+          "angle",
+          "rotation",
+          "scoreboard-slot",
+          "score-holder",
+          "swizzle",
+          "team",
+          "item-slot",
+          "resource-location",
+          "mob-effect",
+          "function",
+          "entity-anchor",
+          "int-range",
+          "float-range",
+          "dimension",
+          "gamemode",
+          "difficulty",
+          "time",
+          "resource",
+          "resource-or-tag",
+          "resource-or-tag-key",
+          "resource-key",
+          "template-mirror",
+          "template-rotation",
           "uuid",
       };
       const std::uint32_t argument_case = arguments[2];
@@ -5059,15 +5091,12 @@ private:
     case HostId::PumpkinCommandSenderSendMessage:
     case HostId::PumpkinCommandSenderSendSystemMessage:
     case HostId::PumpkinCommandSenderSendError: {
-      CommandSenderValue& sender =
-          command_sender_at(arguments[0], "command-sender.send");
+      CommandSenderValue& sender = command_sender_at(arguments[0], "command-sender.send");
       const TextComponent& text = text_at(arguments[1], "command-sender.send");
-      const std::int32_t channel = import.id == HostId::PumpkinCommandSenderSendMessage
-                                       ? 0
-                                       : (import.id ==
-                                                  HostId::PumpkinCommandSenderSendSystemMessage
-                                              ? 1
-                                              : 2);
+      const std::int32_t channel =
+          import.id == HostId::PumpkinCommandSenderSendMessage
+              ? 0
+              : (import.id == HostId::PumpkinCommandSenderSendSystemMessage ? 1 : 2);
       host_.command_message(sender.name, text.plain(), channel);
       record_host_call("command_sender_send", channel);
       return;
@@ -5084,8 +5113,7 @@ private:
     case HostId::PumpkinCommandSenderShouldReceiveFeedback:
     case HostId::PumpkinCommandSenderShouldBroadcastConsoleToOps:
     case HostId::PumpkinCommandSenderShouldTrackOutput: {
-      const CommandSenderValue& sender =
-          command_sender_at(arguments[0], "command-sender flag");
+      const CommandSenderValue& sender = command_sender_at(arguments[0], "command-sender flag");
       bool value = false;
       if (import.id == HostId::PumpkinCommandSenderIsPlayer)
         value = sender.is_player;
@@ -5129,8 +5157,7 @@ private:
       return;
     }
     case HostId::PumpkinCommandSenderPosition: {
-      const CommandSenderValue& sender =
-          command_sender_at(arguments[0], "command-sender.position");
+      const CommandSenderValue& sender = command_sender_at(arguments[0], "command-sender.position");
       std::memset(memory_at(arguments[1], 32), 0, 32);
       if (sender.has_position) {
         memory_at(arguments[1], 1)[0] = 1;
@@ -5150,8 +5177,7 @@ private:
     }
     case HostId::PumpkinConsumedArgsGetValue: {
       const std::string key = host_string(arguments[1], arguments[2]);
-      const ConsumedArgsValue& args =
-          consumed_args_at(arguments[0], "consumed-args.get-value");
+      const ConsumedArgsValue& args = consumed_args_at(arguments[0], "consumed-args.get-value");
       const auto value = args.find(key);
       std::memset(memory_at(arguments[3], 32), 0, 32);
       if (value == args.end()) {
@@ -5188,8 +5214,7 @@ private:
       std::uint32_t node_count = 0;
       registration.nodes.reserve(command.nodes.size());
       for (const std::uint32_t handle : command.nodes)
-        registration.nodes.push_back(
-            command_node_registration(handle, &ancestry, &node_count, 0));
+        registration.nodes.push_back(command_node_registration(handle, &ancestry, &node_count, 0));
       host_.register_command(registration);
       record_host_call("register_command", static_cast<std::int64_t>(registration.name.size()));
       return;

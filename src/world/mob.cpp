@@ -1625,8 +1625,8 @@ MobShot wither_side_shot(const Mob& mob, int index, double target_x, double targ
   const double dx = target_x - shot.x;
   const double dz = target_z - shot.z;
   shot.yaw = facing_yaw(dx, dz);
-  shot.pitch = static_cast<float>(
-      -std::atan2(target_y - shot.y, std::sqrt(dx * dx + dz * dz)) * kRadToDeg);
+  shot.pitch =
+      static_cast<float>(-std::atan2(target_y - shot.y, std::sqrt(dx * dx + dz * dz)) * kRadToDeg);
   return shot;
 }
 
@@ -1674,7 +1674,10 @@ struct SideTarget {
 
 SideTarget side_target(const MobPlayer& player) {
   const double eye_y = player_eye_y(player);
-  return SideTarget{player.x, player.y, player.z, eye_y,
+  return SideTarget{player.x,
+                    player.y,
+                    player.z,
+                    eye_y,
                     player.y + static_cast<double>(player.eye_height) * 0.5,
                     player.can_be_targeted};
 }
@@ -1684,12 +1687,7 @@ SideTarget side_target(const Mob& mob) {
   // body without a type has no eye height to read and is not a target.
   const bool targetable = mob.type != nullptr && mob.is_alive() && !mob.removed;
   const double eye_y = mob.type != nullptr ? mob_eye_y(mob) : mob.y;
-  return SideTarget{mob.x,
-                    mob.y,
-                    mob.z,
-                    eye_y,
-                    mob.y + (eye_y - mob.y) * 0.5,
-                    targetable};
+  return SideTarget{mob.x, mob.y, mob.z, eye_y, mob.y + (eye_y - mob.y) * 0.5, targetable};
 }
 
 // `WitherBoss.mobTick`'s side-head loop. Each head owns one target and two
@@ -1710,15 +1708,12 @@ void wither_side_heads(Mob& mob, const MobEnvironment& env, std::vector<Mob>& mo
         mob.age + ranged_int(env, kWitherSideHeadRecheckMin, kWitherSideHeadRecheckMax);
     const int index = head + 2;
     if (mob.wither_side_idle[head]++ > kWitherSideHeadIdleChecks) {
-      report->shots.push_back(
-          wither_side_shot(mob, index,
-                           ranged(env, mob.x - kWitherSideHeadIdleSpread,
-                                  mob.x + kWitherSideHeadIdleSpread),
-                           ranged(env, mob.y - kWitherSideHeadIdleRise,
-                                  mob.y + kWitherSideHeadIdleRise),
-                           ranged(env, mob.z - kWitherSideHeadIdleSpread,
-                                  mob.z + kWitherSideHeadIdleSpread),
-                           /*charged=*/true));
+      report->shots.push_back(wither_side_shot(
+          mob, index,
+          ranged(env, mob.x - kWitherSideHeadIdleSpread, mob.x + kWitherSideHeadIdleSpread),
+          ranged(env, mob.y - kWitherSideHeadIdleRise, mob.y + kWitherSideHeadIdleRise),
+          ranged(env, mob.z - kWitherSideHeadIdleSpread, mob.z + kWitherSideHeadIdleSpread),
+          /*charged=*/true));
       mob.wither_side_idle[head] = 0;
     }
     const MobPlayer* player = find_player(env, mob.wither_side_target[head]);
@@ -1771,9 +1766,8 @@ void wither_side_heads(Mob& mob, const MobEnvironment& env, std::vector<Mob>& mo
 // `isInWaterOrRain`. The draw is vanilla's `nextFloat() * 30 < (f - 0.4) * 2`,
 // which is 0.04 at the full f = 1.
 bool sun_burn_tick(const Mob& mob, const MobEnvironment& env) {
-  if (mob.type == nullptr || !env.can_see_sky || !env.unit_random ||
-      !env.burns_in_daylight || mob.type->fire_immune ||
-      !env.burns_in_daylight(mob.type->name))
+  if (mob.type == nullptr || !env.can_see_sky || !env.unit_random || !env.burns_in_daylight ||
+      mob.type->fire_immune || !env.burns_in_daylight(mob.type->name))
     return false;
   const double f = env.sun_light;
   if (f <= 0.5)
@@ -1785,8 +1779,7 @@ bool sun_burn_tick(const Mob& mob, const MobEnvironment& env) {
   if (!env.can_see_sky(fx, ey, fz))
     return false;
   const int top = static_cast<int>(std::floor(mob.y + mob.body_height()));
-  if (env.is_raining_at &&
-      (env.is_raining_at(fx, fy, fz) || env.is_raining_at(fx, top, fz)))
+  if (env.is_raining_at && (env.is_raining_at(fx, fy, fz) || env.is_raining_at(fx, top, fz)))
     return false;
   if (env.get_block) {
     const auto is_water = [](const BlockStateKey& state) {

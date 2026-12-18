@@ -216,6 +216,8 @@ def main() -> int:
         print(f"  prepared {prepared['files']} files into {cache}")
         installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        if not wire_client.require_vanilla_data(data):
+            return 77
 
         # --- A. the pig's whole life -------------------------------------
         log: list[str] = []

@@ -44,7 +44,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MAJOR_VERSION   3
+#define SDL_MAJOR_VERSION 3
 
 /**
  * The current minor version of the SDL headers.
@@ -53,7 +53,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MINOR_VERSION   4
+#define SDL_MINOR_VERSION 4
 
 /**
  * The current micro (or patchlevel) version of the SDL headers.
@@ -62,7 +62,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MICRO_VERSION   20
+#define SDL_MICRO_VERSION 20
 
 /**
  * This macro turns the version numbers into a numeric value.
@@ -186,8 +186,7 @@ extern SDL_DECLSPEC int SDLCALL SDL_GetVersion(void);
  *
  * \sa SDL_GetVersion
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetRevision(void);
-
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetRevision(void);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

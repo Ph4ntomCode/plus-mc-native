@@ -1346,8 +1346,8 @@ void test_sun_burns_a_zombie() {
   const MobTickReport lit = tick_mobs(mobs, env);
   CHECK(mobs[0].burning.on_fire());
   CHECK_EQ(mobs[0].burning.remaining_ticks, 160); // `igniteForSeconds(8.0F)`
-  CHECK_EQ(lit.flags_changed.size(), 1);           // the shared on-fire bit
-  CHECK_NEAR(mobs[0].health, 20.0f, 1e-3);         // baseTick hurts next tick
+  CHECK_EQ(lit.flags_changed.size(), 1);          // the shared on-fire bit
+  CHECK_NEAR(mobs[0].health, 20.0f, 1e-3);        // baseTick hurts next tick
 
   // A failing gate must not pin the countdown: 160 ticks are eight 1.0
   // `minecraft:on_fire` hits, and the fire ends at 0.
@@ -2732,8 +2732,7 @@ void test_wither_side_heads() {
     CHECK_NEAR(static_cast<double>(shot.yaw),
                std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
     CHECK_NEAR(static_cast<double>(shot.pitch),
-               -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 /
-                   3.14159265358979323846,
+               -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 / 3.14159265358979323846,
                1e-4);
   }
 
@@ -2762,8 +2761,7 @@ void test_wither_side_heads() {
       CHECK_NEAR(static_cast<double>(shot.yaw),
                  std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
       CHECK_NEAR(static_cast<double>(shot.pitch),
-                 -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 /
-                     3.14159265358979323846,
+                 -std::atan2(aim_y - shot.y, std::hypot(dx, dz)) * 180.0 / 3.14159265358979323846,
                  1e-4);
     }
   }
@@ -2816,8 +2814,8 @@ void test_wither_side_heads() {
     CHECK_NEAR(static_cast<double>(shot.yaw),
                std::atan2(dz, dx) * 180.0 / 3.14159265358979323846 - 90.0, 1e-4);
     CHECK_NEAR(static_cast<double>(shot.pitch),
-               -std::atan2((py - kWitherSideHeadIdleRise) - shot.y, std::hypot(dx, dz)) *
-                       180.0 / 3.14159265358979323846,
+               -std::atan2((py - kWitherSideHeadIdleRise) - shot.y, std::hypot(dx, dz)) * 180.0 /
+                   3.14159265358979323846,
                1e-4);
   }
 }

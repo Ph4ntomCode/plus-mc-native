@@ -22,9 +22,7 @@ int clamped_style(int style) {
 }
 
 std::uint32_t next_codepoint(std::string_view text, std::size_t* index) {
-  const auto byte = [&](std::size_t at) {
-    return static_cast<std::uint8_t>(text[at]);
-  };
+  const auto byte = [&](std::size_t at) { return static_cast<std::uint8_t>(text[at]); };
   const std::uint8_t first = byte(*index);
   if (first < 0x80) {
     ++*index;
@@ -75,8 +73,7 @@ std::vector<FontChoice> font_candidates() {
           {"/System/Library/Fonts/SFNS.ttf", 0, -1},
           {"/System/Library/Fonts/Supplemental/Arial.ttf", 0, -1}};
 #elif defined(_WIN32)
-  return {{"C:\\Windows\\Fonts\\segoeui.ttf", 0, -1},
-          {"C:\\Windows\\Fonts\\arial.ttf", 0, -1}};
+  return {{"C:\\Windows\\Fonts\\segoeui.ttf", 0, -1}, {"C:\\Windows\\Fonts\\arial.ttf", 0, -1}};
 #else
   return {{"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0, -1},
           {"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", 0, -1},
@@ -223,8 +220,7 @@ const TextRenderer::Glyph* TextRenderer::glyph(std::uint32_t codepoint, int styl
   glyph.bearing_x = slot->bitmap_left;
   glyph.bearing_y = slot->bitmap_top;
   glyph.advance = static_cast<int>(slot->advance.x >> 6);
-  if (glyph.width > 0 && glyph.height > 0 && bitmap.buffer != nullptr &&
-      renderer_ != nullptr) {
+  if (glyph.width > 0 && glyph.height > 0 && bitmap.buffer != nullptr && renderer_ != nullptr) {
     std::vector<std::uint32_t> pixels(static_cast<std::size_t>(glyph.width) * glyph.height);
     for (int y = 0; y < glyph.height; ++y) {
       const auto* source = bitmap.buffer + static_cast<std::ptrdiff_t>(y) * bitmap.pitch;
@@ -233,8 +229,8 @@ const TextRenderer::Glyph* TextRenderer::glyph(std::uint32_t codepoint, int styl
             (static_cast<std::uint32_t>(source[x]) << 24) | 0x00FFFFFFu;
       }
     }
-    glyph.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ARGB8888,
-                                      SDL_TEXTUREACCESS_STATIC, glyph.width, glyph.height);
+    glyph.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
+                                      glyph.width, glyph.height);
     if (glyph.texture != nullptr) {
       SDL_UpdateTexture(glyph.texture, nullptr, pixels.data(), glyph.width * 4);
       SDL_SetTextureBlendMode(glyph.texture, SDL_BLENDMODE_BLEND);

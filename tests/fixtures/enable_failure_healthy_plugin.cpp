@@ -40,12 +40,22 @@ void on_enable(void* opaque) {
   std::ofstream(state.data / "healthy-enabled", std::ios::binary | std::ios::trunc) << "ok";
 }
 
-void on_unload(void* opaque) { delete static_cast<State*>(opaque); }
+void on_unload(void* opaque) {
+  delete static_cast<State*>(opaque);
+}
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "healthy-control", "1.0.0", "tests",
-    "Unrelated plugin that must continue after a failed enable", &on_load, &on_enable, nullptr,
-    &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "healthy-control",
+                               "1.0.0",
+                               "tests",
+                               "Unrelated plugin that must continue after a failed enable",
+                               &on_load,
+                               &on_enable,
+                               nullptr,
+                               &on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

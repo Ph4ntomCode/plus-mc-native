@@ -60,8 +60,9 @@ public:
 
   // Non-throwing form: returns nullptr for invalid alignment, overflow, or an
   // allocation failure (including a failed block allocation).
-  [[nodiscard]] void* try_allocate_bytes(
-      std::size_t bytes, std::size_t alignment = alignof(std::max_align_t)) noexcept {
+  [[nodiscard]] void*
+  try_allocate_bytes(std::size_t bytes,
+                     std::size_t alignment = alignof(std::max_align_t)) noexcept {
     if (alignment == 0 || !std::has_single_bit(alignment))
       return nullptr;
     if (bytes > std::numeric_limits<std::size_t>::max() - alignment)
@@ -98,8 +99,7 @@ public:
       }
     }
 
-    const std::size_t capacity =
-        bytes > block_size_ ? round_up(bytes, 64u) : block_size_;
+    const std::size_t capacity = bytes > block_size_ ? round_up(bytes, 64u) : block_size_;
     const std::size_t block_alignment =
         alignment > alignof(std::max_align_t) ? alignment : alignof(std::max_align_t);
     Block* grown = allocate_block(capacity, block_alignment);

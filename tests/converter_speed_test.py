@@ -25,7 +25,7 @@ Run: converter_speed_test.py /path/to/plusmc-convert
 from __future__ import annotations
 
 import json
-import resource
+import os
 import statistics
 import struct
 import subprocess
@@ -34,6 +34,9 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+if os.name != "nt":
+    import resource
 
 TIMEOUT = 120
 RUNS = 5
@@ -51,8 +54,44 @@ BUDGETS = {
 
 
 def child_cpu_seconds():
+    if os.name == "nt":
+        return _windows_child_cpu_seconds
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     return usage.ru_utime + usage.ru_stime
+
+
+_windows_child_cpu_seconds = 0.0
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _FileTime(ctypes.Structure):
+        _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+    ]
+    _kernel32.GetProcessTimes.restype = wintypes.BOOL
+
+    def _windows_process_cpu_seconds(handle):
+        creation = _FileTime()
+        exit_time = _FileTime()
+        kernel = _FileTime()
+        user = _FileTime()
+        if not _kernel32.GetProcessTimes(
+            ctypes.c_void_p(handle), ctypes.byref(creation), ctypes.byref(exit_time),
+            ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        ticks = ((kernel.high << 32) | kernel.low) + ((user.high << 32) | user.low)
+        return ticks / 10_000_000.0  # FILETIME is 100 ns units
 
 
 class Pool:
@@ -152,12 +191,21 @@ def synthetic_jar(path):
 
 
 def invoke(cli, args):
-    proc = subprocess.run(
-        [str(cli), *[str(arg) for arg in args]],
-        text=True,
-        capture_output=True,
-        timeout=TIMEOUT,
-    )
+    command = [str(cli), *[str(arg) for arg in args]]
+    if os.name == "nt":
+        global _windows_child_cpu_seconds
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        try:
+            stdout, stderr = process.communicate(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        _windows_child_cpu_seconds += _windows_process_cpu_seconds(process._handle)
+        proc = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    else:
+        proc = subprocess.run(command, text=True, capture_output=True, timeout=TIMEOUT)
     if proc.returncode != 0:
         raise AssertionError(
             f"plusmc-convert exited {proc.returncode}: {proc.args}\n"

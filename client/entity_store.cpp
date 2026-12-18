@@ -65,8 +65,7 @@ const Entity* EntityStore::nearest(double x, double y, double z, double limit,
   return best;
 }
 
-bool decode_add_entity(const std::vector<std::uint8_t>& body, Entity* out,
-                       std::string* error) {
+bool decode_add_entity(const std::vector<std::uint8_t>& body, Entity* out, std::string* error) {
   Reader reader(body);
   std::vector<std::uint8_t> uuid;
   std::uint32_t id = 0;
@@ -74,10 +73,9 @@ bool decode_add_entity(const std::vector<std::uint8_t>& body, Entity* out,
   double x = 0, y = 0, z = 0;
   std::uint8_t pitch = 0, yaw = 0, head_yaw = 0;
   double vx = 0, vy = 0, vz = 0;
-  if (!reader.varint(&id) || !reader.bytes(16, &uuid) || !reader.varint(&type) ||
-      !reader.f64(&x) || !reader.f64(&y) || !reader.f64(&z) ||
-      !mc::protocol::read_lp_vec3(reader, &vx, &vy, &vz) || !reader.u8(&pitch) ||
-      !reader.u8(&yaw) || !reader.u8(&head_yaw)) {
+  if (!reader.varint(&id) || !reader.bytes(16, &uuid) || !reader.varint(&type) || !reader.f64(&x) ||
+      !reader.f64(&y) || !reader.f64(&z) || !mc::protocol::read_lp_vec3(reader, &vx, &vy, &vz) ||
+      !reader.u8(&pitch) || !reader.u8(&yaw) || !reader.u8(&head_yaw)) {
     if (error != nullptr)
       *error = "Add Entity is truncated";
     return false;
@@ -141,8 +139,8 @@ bool decode_entity_sync(const std::vector<std::uint8_t>& body, EntitySync* out,
   return true;
 }
 
-bool decode_remove_entities(const std::vector<std::uint8_t>& body,
-                            std::vector<int>* ids, std::string* error) {
+bool decode_remove_entities(const std::vector<std::uint8_t>& body, std::vector<int>* ids,
+                            std::string* error) {
   Reader reader(body);
   std::uint32_t count = 0;
   if (!reader.varint(&count)) {

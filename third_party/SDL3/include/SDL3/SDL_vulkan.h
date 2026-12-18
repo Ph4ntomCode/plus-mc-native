@@ -41,8 +41,8 @@
 #ifndef SDL_vulkan_h_
 #define SDL_vulkan_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
 
 #include <SDL3/SDL_begin_code.h>
@@ -56,9 +56,9 @@ extern "C" {
 #define NO_SDL_VULKAN_TYPEDEFS
 #endif
 #ifndef NO_SDL_VULKAN_TYPEDEFS
-#define VK_DEFINE_HANDLE(object) typedef struct object##_T* object;
+#define VK_DEFINE_HANDLE(object) typedef struct object##_T *object;
 
-#if defined(__LP64__) || defined(_WIN64) || (defined(__x86_64__) && !defined(__ILP32__)) || defined(_M_X64) || defined(__ia64) || defined (_M_IA64) || defined(__aarch64__) || defined(__powerpc64__) || (defined(__riscv) && __riscv_xlen == 64)
+#if defined(__LP64__) || defined(_WIN64) || (defined(__x86_64__) && !defined(__ILP32__)) || defined(_M_X64) || defined(__ia64) || defined(_M_IA64) || defined(__aarch64__) || defined(__powerpc64__) || (defined(__riscv) && __riscv_xlen == 64)
 #define VK_DEFINE_NON_DISPATCHABLE_HANDLE(object) typedef struct object##_T *object;
 #else
 #define VK_DEFINE_NON_DISPATCHABLE_HANDLE(object) typedef uint64_t object;
@@ -197,7 +197,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_Vulkan_UnloadLibrary(void);
  *
  * \sa SDL_Vulkan_CreateSurface
  */
-extern SDL_DECLSPEC char const * const * SDLCALL SDL_Vulkan_GetInstanceExtensions(Uint32 *count);
+extern SDL_DECLSPEC char const *const *SDLCALL SDL_Vulkan_GetInstanceExtensions(Uint32 *count);
 
 /**
  * Create a Vulkan rendering surface for a window.
@@ -224,9 +224,9 @@ extern SDL_DECLSPEC char const * const * SDLCALL SDL_Vulkan_GetInstanceExtension
  * \sa SDL_Vulkan_DestroySurface
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_Vulkan_CreateSurface(SDL_Window *window,
-                                                              VkInstance instance,
-                                                              const struct VkAllocationCallbacks *allocator,
-                                                              VkSurfaceKHR *surface);
+                                                          VkInstance instance,
+                                                          const struct VkAllocationCallbacks *allocator,
+                                                          VkSurfaceKHR *surface);
 
 /**
  * Destroy the Vulkan rendering surface of a window.
@@ -252,8 +252,8 @@ extern SDL_DECLSPEC bool SDLCALL SDL_Vulkan_CreateSurface(SDL_Window *window,
  * \sa SDL_Vulkan_CreateSurface
  */
 extern SDL_DECLSPEC void SDLCALL SDL_Vulkan_DestroySurface(VkInstance instance,
-                                                       VkSurfaceKHR surface,
-                                                       const struct VkAllocationCallbacks *allocator);
+                                                           VkSurfaceKHR surface,
+                                                           const struct VkAllocationCallbacks *allocator);
 
 /**
  * Query support for presentation via a given physical device and queue
@@ -273,10 +273,10 @@ extern SDL_DECLSPEC void SDLCALL SDL_Vulkan_DestroySurface(VkInstance instance,
  * \sa SDL_Vulkan_GetInstanceExtensions
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_Vulkan_GetPresentationSupport(VkInstance instance,
-                                                                       VkPhysicalDevice physicalDevice,
-                                                                       Uint32 queueFamilyIndex);
+                                                                   VkPhysicalDevice physicalDevice,
+                                                                   Uint32 queueFamilyIndex);
 
-/* @} *//* Vulkan support functions */
+/* @} */ /* Vulkan support functions */
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

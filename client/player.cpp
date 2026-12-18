@@ -130,8 +130,7 @@ bool player_box_collides(double x, double y, double z, const ShapeQuery& shapes)
           const CollisionBox& box = shape.boxes[i];
           if (x + kPlayerHalfWidth > bx + box.lo[0] + kEpsilon &&
               x - kPlayerHalfWidth < bx + box.hi[0] - kEpsilon &&
-              y + kPlayerHeight > by + box.lo[1] + kEpsilon &&
-              y < by + box.hi[1] - kEpsilon &&
+              y + kPlayerHeight > by + box.lo[1] + kEpsilon && y < by + box.hi[1] - kEpsilon &&
               z + kPlayerHalfWidth > bz + box.lo[2] + kEpsilon &&
               z - kPlayerHalfWidth < bz + box.hi[2] - kEpsilon)
             return true;
@@ -260,8 +259,7 @@ void apply_server_position(PlayerState* player, const ServerPosition& server,
   if (player == nullptr)
     return;
 
-  const PositionHistory::Frame* start =
-      history != nullptr ? history->find(server.tick) : nullptr;
+  const PositionHistory::Frame* start = history != nullptr ? history->find(server.tick) : nullptr;
   if (start == nullptr) {
     // Nothing to rewind to. When the client has not stepped past the server's
     // tick yet (the packet answers the report just sent), its own state *is*
@@ -269,8 +267,7 @@ void apply_server_position(PlayerState* player, const ServerPosition& server,
     // input is lost. A tick the history no longer holds is a desync: the
     // client gives up its own state.
     const bool caught_up = history != nullptr && history->newest < server.tick;
-    const double error = distance(player->x, player->y, player->z, server.x, server.y,
-                                  server.z);
+    const double error = distance(player->x, player->y, player->z, server.x, server.y, server.z);
     if (stats != nullptr)
       stats->worst_error = std::max(stats->worst_error, error);
     if (caught_up && error <= kPositionTolerance) {
@@ -344,13 +341,13 @@ struct Side {
   bool positive;
 };
 
-constexpr Side kSides[] = {{"north", 2, false}, {"east", 0, true},
-                           {"south", 2, true}, {"west", 0, false}};
+constexpr Side kSides[] = {
+    {"north", 2, false}, {"east", 0, true}, {"south", 2, true}, {"west", 0, false}};
 
 // One `height`-tall arm on `side`, `across_lo`..`across_hi` wide in the other
 // horizontal axis and stopping `inset` in from the cell's edge on its own.
-void add_arm(BlockShape& shape, const Side& side, double across_lo, double across_hi,
-             double inset, double height) {
+void add_arm(BlockShape& shape, const Side& side, double across_lo, double across_hi, double inset,
+             double height) {
   CollisionBox& arm = shape.boxes[shape.count++];
   arm.lo[1] = 0.0;
   arm.hi[1] = height;

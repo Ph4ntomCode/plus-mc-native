@@ -224,8 +224,7 @@ using OpLevelLookup = std::function<int(const std::string& player)>;
 // PMC_PERMISSION_ALLOW / PMC_PERMISSION_DENY for a grant or explicit deny,
 // or PMC_PERMISSION_DEFER to use the node's registered default. Unknown
 // results and exceptions are denied.
-using PermissionProvider =
-    std::function<int(const std::string& player, const std::string& node)>;
+using PermissionProvider = std::function<int(const std::string& player, const std::string& node)>;
 
 // The engine's world clock and weather behind `world_time` / `world_set_time` /
 // `world_weather` / `world_set_weather`. The readers answer -1 when no world is
@@ -458,9 +457,9 @@ void set_player_leave_observer(PlayerLeaveObserver observer);
 // report an unknown command. One observer at a time; nullptr clears it. The
 // host logs and contains an exception from the observer and then reports the
 // line as unhandled. Session threads may call this concurrently.
-using PlayerCommandObserver = std::function<bool(
-    const std::string& player, const std::string& line,
-    const std::function<void(const std::string&)>& reply)>;
+using PlayerCommandObserver =
+    std::function<bool(const std::string& player, const std::string& line,
+                       const std::function<void(const std::string&)>& reply)>;
 void set_player_command_observer(PlayerCommandObserver observer);
 bool fire_player_command(const std::string& player, const std::string& line,
                          const std::function<void(const std::string&)>& reply);

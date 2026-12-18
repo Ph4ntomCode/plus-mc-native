@@ -57,7 +57,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_CACHELINE_SIZE  128
+#define SDL_CACHELINE_SIZE 128
 
 /**
  * Get the number of logical CPU cores available.

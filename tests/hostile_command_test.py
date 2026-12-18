@@ -186,7 +186,11 @@ def main() -> int:
         print("usage: hostile_command_test.py /path/to/plusmc /path/to/data/vanilla",
               file=sys.stderr)
         return 2
-    case_oversized_commands(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    binary = Path(sys.argv[1]).resolve()
+    data = Path(sys.argv[2]).resolve()
+    if not wire.require_vanilla_data(data):
+        return 77
+    case_oversized_commands(binary, data)
     print("hostile command hardening: all checks passed")
     return 0
 

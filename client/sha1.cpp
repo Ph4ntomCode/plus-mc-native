@@ -58,8 +58,7 @@ void process_block(std::uint32_t state[5], const std::uint8_t block[64]) {
 } // namespace
 
 std::string sha1_hex(const void* data, std::size_t size) {
-  std::uint32_t state[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u,
-                            0xC3D2E1F0u};
+  std::uint32_t state[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
   const auto* bytes = static_cast<const std::uint8_t*>(data);
   std::size_t offset = 0;
   for (; offset + 64 <= size; offset += 64)

@@ -753,7 +753,12 @@ def main():
         print("PASS extraction preserves unrelated staging-like path and normalizes destination")
 
         # The real server path: --mods verifies/extracts, then the existing
-        # plugin host loads the packaged module.
+        # plugin host loads the packaged module. Joining a real client needs
+        # the extracted Mojang client-config tree; CI has no data/vanilla, so
+        # skip after the static package checks have run.
+        data_root = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        if not wire_client.require_vanilla_data(data_root):
+            return 77
         mods_dir = root / "mods"
         mods_dir.mkdir()
         shutil.copyfile(packed, mods_dir / packed.name)
@@ -980,4 +985,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

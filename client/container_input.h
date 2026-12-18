@@ -21,7 +21,7 @@ inline constexpr int kClickSwap = 2;
 // the singleplayer (LocalWorld) and multiplayer (LiveSession) paths, with
 // the close/click behaviour supplied by the caller.
 class ContainerInputController {
- public:
+public:
   struct Deps {
     int& hover;
     int& cursor_x;
@@ -38,8 +38,8 @@ class ContainerInputController {
   bool handle(const SDL_Event& event, const ContainerWindow& window, const GuiTextures* gui,
               int render_width, int render_height, int gui_scale, float sx, float sy);
 
- private:
+private:
   Deps deps_;
 };
 
-}  // namespace mc::client
+} // namespace mc::client

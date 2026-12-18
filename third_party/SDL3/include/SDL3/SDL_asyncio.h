@@ -130,9 +130,9 @@ typedef struct SDL_AsyncIO SDL_AsyncIO;
  */
 typedef enum SDL_AsyncIOTaskType
 {
-    SDL_ASYNCIO_TASK_READ,   /**< A read operation. */
-    SDL_ASYNCIO_TASK_WRITE,  /**< A write operation. */
-    SDL_ASYNCIO_TASK_CLOSE   /**< A close operation. */
+    SDL_ASYNCIO_TASK_READ,  /**< A read operation. */
+    SDL_ASYNCIO_TASK_WRITE, /**< A write operation. */
+    SDL_ASYNCIO_TASK_CLOSE  /**< A close operation. */
 } SDL_AsyncIOTaskType;
 
 /**
@@ -142,9 +142,9 @@ typedef enum SDL_AsyncIOTaskType
  */
 typedef enum SDL_AsyncIOResult
 {
-    SDL_ASYNCIO_COMPLETE,  /**< request was completed without error */
-    SDL_ASYNCIO_FAILURE,   /**< request failed for some reason; check SDL_GetError()! */
-    SDL_ASYNCIO_CANCELED   /**< request was canceled before completing. */
+    SDL_ASYNCIO_COMPLETE, /**< request was completed without error */
+    SDL_ASYNCIO_FAILURE,  /**< request failed for some reason; check SDL_GetError()! */
+    SDL_ASYNCIO_CANCELED  /**< request was canceled before completing. */
 } SDL_AsyncIOResult;
 
 /**
@@ -154,14 +154,14 @@ typedef enum SDL_AsyncIOResult
  */
 typedef struct SDL_AsyncIOOutcome
 {
-    SDL_AsyncIO *asyncio;   /**< what generated this task. This pointer will be invalid if it was closed! */
-    SDL_AsyncIOTaskType type;  /**< What sort of task was this? Read, write, etc? */
-    SDL_AsyncIOResult result;  /**< the result of the work (success, failure, cancellation). */
-    void *buffer;  /**< buffer where data was read/written. */
-    Uint64 offset;  /**< offset in the SDL_AsyncIO where data was read/written. */
-    Uint64 bytes_requested;  /**< number of bytes the task was to read/write. */
-    Uint64 bytes_transferred;  /**< actual number of bytes that were read/written. */
-    void *userdata;    /**< pointer provided by the app when starting the task */
+    SDL_AsyncIO *asyncio;     /**< what generated this task. This pointer will be invalid if it was closed! */
+    SDL_AsyncIOTaskType type; /**< What sort of task was this? Read, write, etc? */
+    SDL_AsyncIOResult result; /**< the result of the work (success, failure, cancellation). */
+    void *buffer;             /**< buffer where data was read/written. */
+    Uint64 offset;            /**< offset in the SDL_AsyncIO where data was read/written. */
+    Uint64 bytes_requested;   /**< number of bytes the task was to read/write. */
+    Uint64 bytes_transferred; /**< actual number of bytes that were read/written. */
+    void *userdata;           /**< pointer provided by the app when starting the task */
 } SDL_AsyncIOOutcome;
 
 /**
@@ -221,7 +221,7 @@ typedef struct SDL_AsyncIOQueue SDL_AsyncIOQueue;
  * \sa SDL_ReadAsyncIO
  * \sa SDL_WriteAsyncIO
  */
-extern SDL_DECLSPEC SDL_AsyncIO * SDLCALL SDL_AsyncIOFromFile(const char *file, const char *mode);
+extern SDL_DECLSPEC SDL_AsyncIO *SDLCALL SDL_AsyncIOFromFile(const char *file, const char *mode);
 
 /**
  * Use this function to get the size of the data stream in an SDL_AsyncIO.
@@ -381,7 +381,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_CloseAsyncIO(SDL_AsyncIO *asyncio, bool flu
  * \sa SDL_GetAsyncIOResult
  * \sa SDL_WaitAsyncIOResult
  */
-extern SDL_DECLSPEC SDL_AsyncIOQueue * SDLCALL SDL_CreateAsyncIOQueue(void);
+extern SDL_DECLSPEC SDL_AsyncIOQueue *SDLCALL SDL_CreateAsyncIOQueue(void);
 
 /**
  * Destroy a previously-created async I/O task queue.

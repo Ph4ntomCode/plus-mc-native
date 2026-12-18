@@ -76,7 +76,7 @@ inline constexpr std::size_t kMaxOutstandingPaperPings = 8;
 // keep the JVM alive, so the host process exits instead of calling
 // DestroyJavaVM. A second Paper boot is refused.
 class JvmHost {
- public:
+public:
   JvmHost();
   ~JvmHost();
   JvmHost(const JvmHost&) = delete;
@@ -90,8 +90,7 @@ class JvmHost {
   // bridge's machine-readable line, e.g. "paper:READY plugins=0 levels=3
   // listener=false ...". Fails when the bridge bootstrap has no Paper support
   // or when Paper does not reach readiness.
-  bool boot_paper(const PaperBootOptions& options, std::string* status,
-                  std::string* error);
+  bool boot_paper(const PaperBootOptions& options, std::string* status, std::string* error);
   // Stop Paper without destroying the JVM. `stop()` also does this before its
   // teardown, so a caller only needs this to verify the Paper path separately.
   bool stop_paper(std::string* status, std::string* error);
@@ -110,8 +109,7 @@ class JvmHost {
   // sends nothing to the worker.
   bool paper_ping(const std::string& motd, int online, int max, int protocol,
                   const std::string& version, std::chrono::milliseconds timeout,
-                  std::size_t max_outstanding,
-                  std::string* motd_out, std::string* error);
+                  std::size_t max_outstanding, std::string* motd_out, std::string* error);
   // Fire Paper's real PlayerJoinEvent for a player +MC accepted. The bridge
   // places a real Paper ServerPlayer (CraftPlayer) with this name and UUID in
   // Paper's player list at the first world's spawn, so Paper's own online count
@@ -121,8 +119,7 @@ class JvmHost {
   // already left can follow. Fails unless `boot_paper` succeeded and the bridge
   // JAR carries the Paper join entry point.
   bool paper_join(const std::string& name, const std::string& uuid,
-                  std::chrono::milliseconds timeout, std::string* status,
-                  std::string* error);
+                  std::chrono::milliseconds timeout, std::string* status, std::string* error);
   // Remove a left +MC session's real Paper player. Paper's PlayerList.remove
   // fires its own PlayerQuitEvent and removes the player from the online list;
   // `status` is the bridge's "paper:LEAVE removed=true|false" line. It runs on
@@ -131,8 +128,7 @@ class JvmHost {
   // `boot_paper` succeeded and the bridge JAR carries the Paper quit entry
   // point.
   bool paper_leave(const std::string& name, const std::string& uuid,
-                   std::chrono::milliseconds timeout, std::string* status,
-                   std::string* error);
+                   std::chrono::milliseconds timeout, std::string* status, std::string* error);
   // Run an unmodified Paper plugin command for a +MC player on Paper's server
   // thread. The sender is the session's real Paper CraftPlayer/ServerPlayer,
   // and `reply` receives the chat lines the plugin sent back. Fails unless
@@ -140,23 +136,23 @@ class JvmHost {
   // point. `timeout` bounds the queue wait and the execution; on timeout the
   // queued call may still run and its answer is lost. The line is capped at
   // 4096 bytes before it crosses the JNI boundary.
-  bool paper_command(const std::string& name, const std::string& uuid,
-                     const std::string& line, std::chrono::milliseconds timeout,
-                     PaperCommandReply* reply, std::string* error);
+  bool paper_command(const std::string& name, const std::string& uuid, const std::string& line,
+                     std::chrono::milliseconds timeout, PaperCommandReply* reply,
+                     std::string* error);
   // List the plugin command root names registered in Paper's command map. Each
   // name is lower-case and free of namespace aliases; vanilla wrapper commands
   // are skipped. Fails unless `boot_paper` succeeded and the bridge JAR carries
   // the Paper command-list entry point. `timeout` bounds the wait.
-  bool paper_commands(std::chrono::milliseconds timeout,
-                      std::vector<std::string>* names, std::string* error);
+  bool paper_commands(std::chrono::milliseconds timeout, std::vector<std::string>* names,
+                      std::string* error);
   // Ask Paper's real command map for tab completions for a +MC player's line.
   // The line has no leading slash and is capped at 4096 bytes. Paper runs the
   // plugin's suggestion handler on its server thread as the session's real
   // player. Fails unless `boot_paper` succeeded and the bridge JAR carries the
   // Paper suggestion entry point. `timeout` bounds the wait.
-  bool paper_suggest(const std::string& name, const std::string& uuid,
-                     const std::string& line, std::chrono::milliseconds timeout,
-                     std::vector<std::string>* suggestions, std::string* error);
+  bool paper_suggest(const std::string& name, const std::string& uuid, const std::string& line,
+                     std::chrono::milliseconds timeout, std::vector<std::string>* suggestions,
+                     std::string* error);
   void stop();
   // Reports Java shutdown exceptions or a failed DestroyJavaVM. After a Paper
   // boot the JVM is left alive (Paper's pools do not stop), so this reports the
@@ -166,9 +162,9 @@ class JvmHost {
   bool running() const;
   static bool supported();
 
- private:
+private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace mc::bridge
+} // namespace mc::bridge

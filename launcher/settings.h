@@ -49,9 +49,7 @@ std::string effective_accent(const Settings& settings);
 // Missing files load the defaults and succeed. Malformed files fail with a
 // message; the caller should keep the defaults rather than overwrite the file
 // until the user makes a change.
-bool load_settings(const std::filesystem::path& path, Settings* settings,
-                   std::string* error);
-bool save_settings(const std::filesystem::path& path, const Settings& settings,
-                   std::string* error);
+bool load_settings(const std::filesystem::path& path, Settings* settings, std::string* error);
+bool save_settings(const std::filesystem::path& path, const Settings& settings, std::string* error);
 
 } // namespace mc::launcher

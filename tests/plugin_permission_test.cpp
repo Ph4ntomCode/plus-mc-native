@@ -8,8 +8,8 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
-#include <iostream>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <mutex>
 #include <string>
@@ -43,12 +43,12 @@ int main(int argc, char** argv) {
   const auto permissions_file = plugin_dir / "plugin-permissions.json";
   {
     std::ofstream permissions(permissions_file);
-    permissions << R"({"players":{"Builder":{"test.deny":"allow"},"Blocked":{"test.allow":"deny"},"ABCDEF01-2345-6789-ABCD-EF0123456789":{"test.deny":"allow"}}})";
+    permissions
+        << R"({"players":{"Builder":{"test.deny":"allow"},"Blocked":{"test.allow":"deny"},"ABCDEF01-2345-6789-ABCD-EF0123456789":{"test.deny":"allow"}}})";
   }
   mc::server::PluginPermissionOverrides permission_overrides;
   std::string permission_error;
-  require(mc::server::load_plugin_permission_overrides(permissions_file,
-                                                       &permission_overrides,
+  require(mc::server::load_plugin_permission_overrides(permissions_file, &permission_overrides,
                                                        &permission_error),
           permission_error.c_str());
   require(permission_overrides.at("builder").at("test.deny") == PMC_PERMISSION_ALLOW,
@@ -63,40 +63,40 @@ int main(int argc, char** argv) {
     invalid << R"({"players":{"Builder":{"test.deny":"sometimes"}}})";
   }
   const auto prior_overrides = permission_overrides;
-  require(!mc::server::load_plugin_permission_overrides(
-              plugin_dir / "invalid-permissions.json", &permission_overrides,
-              &permission_error),
+  require(!mc::server::load_plugin_permission_overrides(plugin_dir / "invalid-permissions.json",
+                                                        &permission_overrides, &permission_error),
           "invalid permission decisions were accepted");
   require(permission_overrides == prior_overrides,
           "invalid permission file partially changed loaded overrides");
 
   const auto rejected_file = plugin_dir / "rejected-permissions.json";
-  for (const std::string& rejected : {
-           std::string(R"({"players":{"Builder":{},"builder":{}}})"),
-           std::string(R"({"players":{"ABCDEF01-2345-6789-ABCD-EF0123456789":{},"abcdef01-2345-6789-abcd-ef0123456789":{}}})"),
-           std::string(R"({"players":{"gbcdef01-2345-6789-abcd-ef0123456789":{}}})"),
-           std::string(R"({"players":{"abcdef012345-6789-abcd-ef0123456789":{}}})"),
-           std::string(R"({"players":{"abcdef0123456789abcdef0123456789":{}}})"),
-           std::string(R"({"players":{"invalid name":{}}})"),
-           std::string(R"({"players":{"Builder":{"Upper.Case":"allow"}}})"),
-           std::string(R"({"players":{"Builder":{"test.allow":true}}})"),
-           std::string(R"({"players":{},"extra":true})"),
-           std::string("{broken json"),
-           std::string(1024 * 1024 + 1, ' ')}) {
+  for (
+      const std::string& rejected :
+      {std::string(R"({"players":{"Builder":{},"builder":{}}})"),
+       std::string(
+           R"({"players":{"ABCDEF01-2345-6789-ABCD-EF0123456789":{},"abcdef01-2345-6789-abcd-ef0123456789":{}}})"),
+       std::string(R"({"players":{"gbcdef01-2345-6789-abcd-ef0123456789":{}}})"),
+       std::string(R"({"players":{"abcdef012345-6789-abcd-ef0123456789":{}}})"),
+       std::string(R"({"players":{"abcdef0123456789abcdef0123456789":{}}})"),
+       std::string(R"({"players":{"invalid name":{}}})"),
+       std::string(R"({"players":{"Builder":{"Upper.Case":"allow"}}})"),
+       std::string(R"({"players":{"Builder":{"test.allow":true}}})"),
+       std::string(R"({"players":{},"extra":true})"), std::string("{broken json"),
+       std::string(1024 * 1024 + 1, ' ')}) {
     {
       std::ofstream invalid(rejected_file, std::ios::binary);
       invalid << rejected;
     }
-    require(!mc::server::load_plugin_permission_overrides(
-                rejected_file, &permission_overrides, &permission_error),
+    require(!mc::server::load_plugin_permission_overrides(rejected_file, &permission_overrides,
+                                                          &permission_error),
             "invalid or oversized permission file was accepted");
     require(permission_overrides == prior_overrides,
             "rejected permission file changed existing overrides");
   }
   mc::server::PluginPermissionOverrides missing_overrides = permission_overrides;
-  require(mc::server::load_plugin_permission_overrides(
-              plugin_dir / "missing-permissions.json", &missing_overrides,
-              &permission_error) && missing_overrides.empty(),
+  require(mc::server::load_plugin_permission_overrides(plugin_dir / "missing-permissions.json",
+                                                       &missing_overrides, &permission_error) &&
+              missing_overrides.empty(),
           "missing permission file did not clear overrides");
 
   mc::plugins::Host host;
@@ -108,10 +108,8 @@ int main(int argc, char** argv) {
   std::vector<std::string> replies;
   auto invoke = [&](const std::string& player, const std::string& command) {
     replies.clear();
-    const bool handled = host.dispatch_command(player, {command},
-                                               [&](const std::string& line) {
-                                                 replies.push_back(line);
-                                               });
+    const bool handled = host.dispatch_command(
+        player, {command}, [&](const std::string& line) { replies.push_back(line); });
     require(handled, "permission command was not handled");
     return replies;
   };
@@ -151,15 +149,15 @@ int main(int argc, char** argv) {
   require(lines.size() == 1 && lines[0].find("test.allow") != std::string::npos,
           "provider deny did not refuse");
   lines = invoke("Guest", "permallow");
-  require(lines.size() == 1 && lines[0] == "permission-allow ran", "defer did not use allow default");
+  require(lines.size() == 1 && lines[0] == "permission-allow ran",
+          "defer did not use allow default");
   require(host.suggest_command("Builder", "permsecret ", 11, &suggestion) &&
               suggestion.values == std::vector<std::string>{"vault"},
           "named-permission command did not suggest for an allowed player");
   require(host.command_names_for_player("Builder") ==
               std::vector<std::string>{"permallow", "permdeny", "permquery", "permsecret"},
           "builder command roots did not apply the permission provider grant");
-  require(host.command_names_for_player("Blocked") ==
-              std::vector<std::string>{"permquery"},
+  require(host.command_names_for_player("Blocked") == std::vector<std::string>{"permquery"},
           "blocked command roots ignored the permission provider denial");
   host.set_op_levels([](const std::string& player) { return player == "Op" ? 2 : 0; });
   lines = invoke("Op", "permop");
@@ -167,8 +165,7 @@ int main(int argc, char** argv) {
   lines = invoke("Guest", "permop");
   require(lines.size() == 1 && lines[0].find("test.operator") != std::string::npos,
           "operator default did not refuse non-operator");
-  require(host.suggest_command("Guest", "opsecret ", 9, &suggestion) &&
-              suggestion.values.empty(),
+  require(host.suggest_command("Guest", "opsecret ", 9, &suggestion) && suggestion.values.empty(),
           "operator-level command leaked suggestions to a non-operator");
   require(host.suggest_command("Op", "opsecret ", 9, &suggestion) &&
               suggestion.values == std::vector<std::string>{"vault"},
@@ -200,8 +197,7 @@ int main(int argc, char** argv) {
     return PMC_PERMISSION_ALLOW;
   });
   std::string lifecycle_error;
-  require(host.request_unload("permission-fixture", &lifecycle_error),
-          lifecycle_error.c_str());
+  require(host.request_unload("permission-fixture", &lifecycle_error), lifecycle_error.c_str());
   std::thread dispatch_thread([&] {
     race_command_handled = host.dispatch_command(
         "Race", {"permdeny"}, [&](const std::string& line) { race_replies.push_back(line); });
@@ -257,6 +253,7 @@ int main(int argc, char** argv) {
   require(!host.dispatch_command("Builder", {"permdeny"}, [](const std::string&) {}),
           "unloaded permission command remained registered");
   std::filesystem::remove_all(plugin_dir);
-  std::cout << "PASS: null-host native ABI calls, permission defaults, provider overrides, denial, and unload cleanup\n";
+  std::cout << "PASS: null-host native ABI calls, permission defaults, provider overrides, denial, "
+               "and unload cleanup\n";
   return 0;
 }

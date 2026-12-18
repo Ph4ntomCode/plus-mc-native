@@ -41,9 +41,18 @@ void on_unload(void* data) {
     throw std::runtime_error("borrowed config value expired before on_unload");
 }
 
-const pmc_plugin kPlugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "config-retirement", "1.0.0",
-    "PlusMC tests", "Retired config payload lifetime fixture", on_load, nullptr, nullptr, on_unload};
+const pmc_plugin kPlugin = {sizeof(pmc_plugin),
+                            PMC_PLUGIN_ABI_VERSION,
+                            "config-retirement",
+                            "1.0.0",
+                            "PlusMC tests",
+                            "Retired config payload lifetime fixture",
+                            on_load,
+                            nullptr,
+                            nullptr,
+                            on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &kPlugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &kPlugin;
+}

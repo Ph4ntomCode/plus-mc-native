@@ -116,42 +116,42 @@ bool skip_compound(Cursor& c, int depth) {
 bool skip_payload(Cursor& c, std::uint8_t tag, int depth) {
   std::uint32_t count = 0;
   switch (tag) {
-    case 1: // byte
-      return c.skip(1);
-    case 2: // short
-      return c.skip(2);
-    case 3: // int
-      return c.skip(4);
-    case 4: // long
-      return c.skip(8);
-    case 5: // float
-      return c.skip(4);
-    case 6: // double
-      return c.skip(8);
-    case 7: // byte array
-      return c.varint(&count) && c.skip(count);
-    case 8: { // string
-      std::uint16_t length = 0;
-      return c.u16be(&length) && c.skip(length);
-    }
-    case 9: { // list: element type, then a big-endian i32 count and payloads
-      std::uint8_t element = 0;
-      std::uint32_t item_count = 0;
-      if (!c.u8(&element) || !c.u32be(&item_count))
-        return false;
-      for (std::uint32_t i = 0; i < item_count; ++i)
-        if (!skip_payload(c, element, depth + 1))
-          return false;
-      return true;
-    }
-    case 10: // compound
-      return skip_compound(c, depth);
-    case 11: // int array
-      return c.varint(&count) && c.skip(static_cast<std::size_t>(count) * 4);
-    case 12: // long array
-      return c.varint(&count) && c.skip(static_cast<std::size_t>(count) * 8);
-    default:
+  case 1: // byte
+    return c.skip(1);
+  case 2: // short
+    return c.skip(2);
+  case 3: // int
+    return c.skip(4);
+  case 4: // long
+    return c.skip(8);
+  case 5: // float
+    return c.skip(4);
+  case 6: // double
+    return c.skip(8);
+  case 7: // byte array
+    return c.varint(&count) && c.skip(count);
+  case 8: { // string
+    std::uint16_t length = 0;
+    return c.u16be(&length) && c.skip(length);
+  }
+  case 9: { // list: element type, then a big-endian i32 count and payloads
+    std::uint8_t element = 0;
+    std::uint32_t item_count = 0;
+    if (!c.u8(&element) || !c.u32be(&item_count))
       return false;
+    for (std::uint32_t i = 0; i < item_count; ++i)
+      if (!skip_payload(c, element, depth + 1))
+        return false;
+    return true;
+  }
+  case 10: // compound
+    return skip_compound(c, depth);
+  case 11: // int array
+    return c.varint(&count) && c.skip(static_cast<std::size_t>(count) * 4);
+  case 12: // long array
+    return c.varint(&count) && c.skip(static_cast<std::size_t>(count) * 8);
+  default:
+    return false;
   }
 }
 
@@ -161,9 +161,8 @@ bool skip_payload(Cursor& c, std::uint8_t tag, int depth) {
 // and stores registry ids instead (vanilla's "global" container): 15 for blocks
 // (more than 256 distinct states) and 4 for biomes (more than 8), the same two
 // thresholds `encode_chunk_body` uses.
-bool read_container(Cursor& c, int cells, int direct_min_bits,
-                    std::vector<std::int32_t>* palette, std::vector<std::uint16_t>* out,
-                    std::string* error) {
+bool read_container(Cursor& c, int cells, int direct_min_bits, std::vector<std::int32_t>* palette,
+                    std::vector<std::uint16_t>* out, std::string* error) {
   std::uint8_t bits = 0;
   if (!c.u8(&bits)) {
     *error = "container header is truncated";
@@ -224,7 +223,8 @@ bool read_container(Cursor& c, int cells, int direct_min_bits,
       const std::uint32_t value = static_cast<std::uint32_t>(
           (static_cast<std::uint64_t>(packed[static_cast<std::size_t>(word)]) >> (slot * bits)) &
           mask);
-      const auto [entry, inserted] = index_of.emplace(value, static_cast<std::uint16_t>(palette->size()));
+      const auto [entry, inserted] =
+          index_of.emplace(value, static_cast<std::uint16_t>(palette->size()));
       if (inserted)
         palette->push_back(static_cast<std::int32_t>(value));
       if (palette->size() > 4096) {
@@ -239,7 +239,8 @@ bool read_container(Cursor& c, int cells, int direct_min_bits,
     const int word = i / per_long;
     const int slot = i % per_long;
     const std::uint64_t value =
-        (static_cast<std::uint64_t>(packed[static_cast<std::size_t>(word)]) >> (slot * bits)) & mask;
+        (static_cast<std::uint64_t>(packed[static_cast<std::size_t>(word)]) >> (slot * bits)) &
+        mask;
     if (value >= palette->size()) {
       *error = "container cell names a palette entry that does not exist";
       return false;

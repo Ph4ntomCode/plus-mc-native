@@ -26,8 +26,8 @@
 #include "modapi/abi_sync.h"
 #include "modapi/mod_build.h"
 #include "modapi/mod_pack.h"
-#include "modapi/package_install.h"
 #include "modapi/mod_package.h"
+#include "modapi/package_install.h"
 
 namespace {
 
@@ -186,7 +186,6 @@ int verify(const std::string& package, const mc::modapi::VerifyOptions& options)
   return report.ready ? 0 : 1;
 }
 
-
 int sync_headers_command(int argc, char** argv) {
   fs::path abi;
   fs::path header;
@@ -233,7 +232,8 @@ int build_command(int argc, char** argv) {
     usage();
     return 2;
   }
-  if (argv[2][0] == '-') return fail("build needs <project-dir> before options");
+  if (argv[2][0] == '-')
+    return fail("build needs <project-dir> before options");
   mc::modapi::BuildOptions options;
   options.project_dir = argv[2];
   bool json = false;
@@ -285,7 +285,6 @@ int build_command(int argc, char** argv) {
   return ok ? 0 : 1;
 }
 } // namespace
-
 
 int main(int argc, char** argv) {
   if (argc < 2) {
@@ -461,7 +460,7 @@ int main(int argc, char** argv) {
       return fail(error);
     const auto staged = scratch / "pack";
     const bool installed = write_file(staged, bytes.data(), bytes.size(), &error) &&
-        mc::modapi::detail::install_package_path(staged, output, false, &error);
+                           mc::modapi::detail::install_package_path(staged, output, false, &error);
     std::error_code ec;
     fs::remove_all(scratch, ec);
     if (!installed)

@@ -326,6 +326,8 @@ def main() -> int:
         return 2
     binary = Path(sys.argv[1]).resolve()
     data = Path(sys.argv[2]).resolve()
+    if not wire.require_vanilla_data(data):
+        return 77
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         print("-> pack load, manifest, assets, tamper")

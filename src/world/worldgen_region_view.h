@@ -20,7 +20,9 @@ class WgRegionView {
 public:
   void install(const Chunk* const* region);
   void reset();
-  const Chunk* const* region() const { return region_; }
+  const Chunk* const* region() const {
+    return region_;
+  }
 
   int slot_for_world(int wx, int wz) const;
   const Chunk* chunk_at(int wx, int wz) const;

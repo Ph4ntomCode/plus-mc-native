@@ -28,15 +28,7 @@ namespace mc::client {
 
 struct MenuAssets;
 
-enum class MenuScreen {
-  Title,
-  SelectWorld,
-  Multiplayer,
-  Language,
-  Options,
-  Accessibility,
-  Video
-};
+enum class MenuScreen { Title, SelectWorld, Multiplayer, Language, Options, Accessibility, Video };
 
 // The small pictograms used by the title screen's icon row and the Realms
 // button. None means an ordinary text button.
@@ -45,7 +37,7 @@ enum class MenuIcon { None, Friends, Language, Accessibility, Realms };
 // The player's persisted client settings (client-options.txt beside the
 // launcher settings file).
 struct MenuSettings {
-  int gui_scale = 0;  // 0 = Auto, otherwise 1..menu_auto_scale()
+  int gui_scale = 0; // 0 = Auto, otherwise 1..menu_auto_scale()
   bool hide_splash = false;
   bool reduce_motion = false;
   int panorama_speed = 100; // percent: 0, 25, 50, 75, 100

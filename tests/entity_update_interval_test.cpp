@@ -41,9 +41,9 @@ void check(bool ok, const char* what, int line) {
 
 using mc::world::entity_sync_due;
 using mc::world::entity_update_interval;
-using mc::world::schedule_movement_syncs;
 using mc::world::kDefaultEntityUpdateInterval;
 using mc::world::kEntityUpdateIntervalNever;
+using mc::world::schedule_movement_syncs;
 
 // The living table's id for a name. The allay is the one simulated mob with an
 // override, and the pig is the default; taking both from the generated table

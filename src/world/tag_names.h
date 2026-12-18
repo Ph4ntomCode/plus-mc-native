@@ -549,8 +549,7 @@ inline constexpr const char* kItemTagNames[] = {
     "minecraft:wool_stairs",
     "minecraft:zombie_horse_food",
 };
-inline constexpr std::size_t kItemTagNameCount =
-    sizeof(kItemTagNames) / sizeof(kItemTagNames[0]);
+inline constexpr std::size_t kItemTagNameCount = sizeof(kItemTagNames) / sizeof(kItemTagNames[0]);
 
 inline constexpr const char* kEntityTypeTagNames[] = {
     "minecraft:accepts_iron_golem_gift",

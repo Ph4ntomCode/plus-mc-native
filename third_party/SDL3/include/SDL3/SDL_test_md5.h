@@ -38,7 +38,7 @@
  **   -- distinct additive constant for each step                     **
  **   -- round 4 added, working mod 7                                 **
  ***********************************************************************
-*/
+ */
 
 /*
  ***********************************************************************
@@ -49,7 +49,7 @@
  **    (3) Call MD5Final on mdContext                                 **
  **  The message digest is now in mdContext->digest[0...15]           **
  ***********************************************************************
-*/
+ */
 
 #ifndef SDL_test_md5_h_
 #define SDL_test_md5_h_
@@ -68,11 +68,12 @@ extern "C" {
 typedef Uint32 MD5UINT4;
 
 /* Data structure for MD5 (Message-Digest) computation */
-typedef struct SDLTest_Md5Context {
-    MD5UINT4 i[2];              /* number of _bits_ handled mod 2^64 */
-    MD5UINT4 buf[4];            /* scratch buffer */
-    unsigned char in[64];       /* input buffer */
-    unsigned char digest[16];   /* actual digest after Md5Final call */
+typedef struct SDLTest_Md5Context
+{
+    MD5UINT4 i[2];            /* number of _bits_ handled mod 2^64 */
+    MD5UINT4 buf[4];          /* scratch buffer */
+    unsigned char in[64];     /* input buffer */
+    unsigned char digest[16]; /* actual digest after Md5Final call */
 } SDLTest_Md5Context;
 
 /* ---------- Function Prototypes ------------- */
@@ -100,7 +101,7 @@ void SDLCALL SDLTest_Md5Init(SDLTest_Md5Context *mdContext);
  *       in the message whose digest is being computed.
  */
 void SDLCALL SDLTest_Md5Update(SDLTest_Md5Context *mdContext, unsigned char *inBuf,
-                 unsigned int inLen);
+                               unsigned int inLen);
 
 /**
  * complete digest computation

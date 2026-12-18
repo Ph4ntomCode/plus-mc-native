@@ -24,9 +24,9 @@ void on_chat(void*, pmc_event* event) {
 #else
   const std::string player = event->player != nullptr ? event->player : "<null>";
   const std::string message = event->message != nullptr ? event->message : "<null>";
-  write("chat-payload.txt", std::to_string(event->type) + "|" +
-                                std::to_string(event->cancelable) + "|" + player + "|" +
-                                message + "|" + std::to_string(event->reply != nullptr));
+  write("chat-payload.txt", std::to_string(event->type) + "|" + std::to_string(event->cancelable) +
+                                "|" + player + "|" + message + "|" +
+                                std::to_string(event->reply != nullptr));
   event->cancel = 1;
 #endif
 }
@@ -37,9 +37,8 @@ void on_join(void*, pmc_event* event) {
   event->cancel = 1;
   event->player = "mutated-player";
 #else
-  write("join-payload.txt", std::to_string(event->type) + "|" +
-                                std::to_string(event->cancelable) + "|" +
-                                std::to_string(event->cancel) + "|" +
+  write("join-payload.txt", std::to_string(event->type) + "|" + std::to_string(event->cancelable) +
+                                "|" + std::to_string(event->cancel) + "|" +
                                 (event->player != nullptr ? event->player : "<null>"));
 #endif
 }
@@ -57,9 +56,18 @@ constexpr const char* plugin_name = "event-envelope-a-mutator";
 #else
 constexpr const char* plugin_name = "event-envelope-b-observer";
 #endif
-const pmc_plugin plugin{sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, plugin_name, "1.0.0",
-                        "tests", "Event envelope mutation regression", &on_load, nullptr,
-                        nullptr, nullptr};
-}
+const pmc_plugin plugin{sizeof(pmc_plugin),
+                        PMC_PLUGIN_ABI_VERSION,
+                        plugin_name,
+                        "1.0.0",
+                        "tests",
+                        "Event envelope mutation regression",
+                        &on_load,
+                        nullptr,
+                        nullptr,
+                        nullptr};
+} // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() { return &plugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() {
+  return &plugin;
+}

@@ -58,7 +58,8 @@ extern "C" {
  *
  * \since This struct is available since SDL 3.2.0.
  */
-typedef struct SDL_GUID {
+typedef struct SDL_GUID
+{
     Uint8 data[16];
 } SDL_GUID;
 

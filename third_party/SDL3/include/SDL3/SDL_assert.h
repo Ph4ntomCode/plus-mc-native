@@ -97,7 +97,7 @@ extern "C" {
 #ifdef SDL_DEFAULT_ASSERT_LEVEL
 #define SDL_ASSERT_LEVEL SDL_DEFAULT_ASSERT_LEVEL
 #elif defined(_DEBUG) || defined(DEBUG) || \
-      (defined(__GNUC__) && !defined(__OPTIMIZE__))
+    (defined(__GNUC__) && !defined(__OPTIMIZE__))
 #define SDL_ASSERT_LEVEL 2
 #else
 #define SDL_ASSERT_LEVEL 1
@@ -127,42 +127,42 @@ extern "C" {
 #define SDL_TriggerBreakpoint() TriggerABreakpointInAPlatformSpecificManner
 
 #elif defined(_MSC_VER) && _MSC_VER >= 1310
-    /* Don't include intrin.h here because it contains C++ code */
-    extern void __cdecl __debugbreak(void);
-    #define SDL_TriggerBreakpoint() __debugbreak()
+/* Don't include intrin.h here because it contains C++ code */
+extern void __cdecl __debugbreak(void);
+#define SDL_TriggerBreakpoint() __debugbreak()
 #elif defined(__MINGW32__)
-    #include <_mingw.h>
-    #ifdef __MINGW64_VERSION_MAJOR
-    #include <intrin.h>
-    #else
-    extern void __cdecl __debugbreak(void);
-    #endif
-    #define SDL_TriggerBreakpoint() __debugbreak()
-#elif defined(_MSC_VER) && defined(_M_IX86)
-    #define SDL_TriggerBreakpoint() { _asm { int 0x03 }  }
-#elif SDL_HAS_BUILTIN(__builtin_debugtrap)
-    #define SDL_TriggerBreakpoint() __builtin_debugtrap()
-#elif SDL_HAS_BUILTIN(__builtin_trap)
-    #define SDL_TriggerBreakpoint() __builtin_trap()
-#elif (defined(__GNUC__) || defined(__clang__) || defined(__TINYC__) || defined(__slimcc__)) && (defined(__i386__) || defined(__x86_64__))
-    #define SDL_TriggerBreakpoint() __asm__ __volatile__ ( "int $3\n\t" )
-#elif (defined(__GNUC__) || defined(__clang__)) && defined(__riscv)
-    #define SDL_TriggerBreakpoint() __asm__ __volatile__ ( "ebreak\n\t" )
-#elif ( defined(SDL_PLATFORM_APPLE) && (defined(__arm64__) || defined(__aarch64__)) )  /* this might work on other ARM targets, but this is a known quantity... */
-    #define SDL_TriggerBreakpoint() __asm__ __volatile__ ( "brk #22\n\t" )
-#elif defined(SDL_PLATFORM_APPLE) && defined(__arm__)
-    #define SDL_TriggerBreakpoint() __asm__ __volatile__ ( "bkpt #22\n\t" )
-#elif defined(_WIN32) && ((defined(__GNUC__) || defined(__clang__)) && (defined(__arm64__) || defined(__aarch64__)) )
-    #define SDL_TriggerBreakpoint() __asm__ __volatile__ ( "brk #0xF000\n\t" )
-#elif defined(__GNUC__) || defined(__clang__)
-    #define SDL_TriggerBreakpoint() __builtin_trap()  /* older gcc may not support SDL_HAS_BUILTIN(__builtin_trap) above */
-#elif defined(__386__) && defined(__WATCOMC__)
-    #define SDL_TriggerBreakpoint() { _asm { int 0x03 } }
-#elif defined(HAVE_SIGNAL_H) && !defined(__WATCOMC__)
-    #include <signal.h>
-    #define SDL_TriggerBreakpoint() raise(SIGTRAP)
+#include <_mingw.h>
+#ifdef __MINGW64_VERSION_MAJOR
+#include <intrin.h>
 #else
-    /* SDL_TriggerBreakpoint is intentionally left undefined on unknown platforms. */
+extern void __cdecl __debugbreak(void);
+#endif
+#define SDL_TriggerBreakpoint() __debugbreak()
+#elif defined(_MSC_VER) && defined(_M_IX86)
+#define SDL_TriggerBreakpoint() { _asm { int 0x03 } }
+#elif SDL_HAS_BUILTIN(__builtin_debugtrap)
+#define SDL_TriggerBreakpoint() __builtin_debugtrap()
+#elif SDL_HAS_BUILTIN(__builtin_trap)
+#define SDL_TriggerBreakpoint() __builtin_trap()
+#elif (defined(__GNUC__) || defined(__clang__) || defined(__TINYC__) || defined(__slimcc__)) && (defined(__i386__) || defined(__x86_64__))
+#define SDL_TriggerBreakpoint() __asm__ __volatile__("int $3\n\t")
+#elif (defined(__GNUC__) || defined(__clang__)) && defined(__riscv)
+#define SDL_TriggerBreakpoint() __asm__ __volatile__("ebreak\n\t")
+#elif (defined(SDL_PLATFORM_APPLE) && (defined(__arm64__) || defined(__aarch64__))) /* this might work on other ARM targets, but this is a known quantity... */
+#define SDL_TriggerBreakpoint() __asm__ __volatile__("brk #22\n\t")
+#elif defined(SDL_PLATFORM_APPLE) && defined(__arm__)
+#define SDL_TriggerBreakpoint() __asm__ __volatile__("bkpt #22\n\t")
+#elif defined(_WIN32) && ((defined(__GNUC__) || defined(__clang__)) && (defined(__arm64__) || defined(__aarch64__)))
+#define SDL_TriggerBreakpoint() __asm__ __volatile__("brk #0xF000\n\t")
+#elif defined(__GNUC__) || defined(__clang__)
+#define SDL_TriggerBreakpoint() __builtin_trap() /* older gcc may not support SDL_HAS_BUILTIN(__builtin_trap) above */
+#elif defined(__386__) && defined(__WATCOMC__)
+#define SDL_TriggerBreakpoint() { _asm { int 0x03 } }
+#elif defined(HAVE_SIGNAL_H) && !defined(__WATCOMC__)
+#include <signal.h>
+#define SDL_TriggerBreakpoint() raise(SIGTRAP)
+#else
+/* SDL_TriggerBreakpoint is intentionally left undefined on unknown platforms. */
 #endif
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
@@ -178,11 +178,11 @@ extern "C" {
 
 #elif !defined(SDL_FUNCTION)
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L) /* C99 supports __func__ as a standard. */
-#   define SDL_FUNCTION __func__
-#elif ((defined(__GNUC__) && (__GNUC__ >= 2)) || defined(_MSC_VER) || defined (__WATCOMC__))
-#   define SDL_FUNCTION __FUNCTION__
+#define SDL_FUNCTION __func__
+#elif ((defined(__GNUC__) && (__GNUC__ >= 2)) || defined(_MSC_VER) || defined(__WATCOMC__))
+#define SDL_FUNCTION __FUNCTION__
 #else
-#   define SDL_FUNCTION "???"
+#define SDL_FUNCTION "???"
 #endif
 #endif
 
@@ -198,13 +198,13 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_FILE    __FILE_NAME__
+#define SDL_FILE __FILE_NAME__
 
 #elif !defined(SDL_FILE)
 #ifdef __FILE_NAME__
-#define SDL_FILE    __FILE_NAME__
+#define SDL_FILE __FILE_NAME__
 #else
-#define SDL_FILE    __FILE__
+#define SDL_FILE __FILE__
 #endif
 #endif
 
@@ -228,13 +228,12 @@ extern "C" {
 #define SDL_ASSERT_FILE SDL_FILE
 #endif
 
-
 /**
  * A macro that reports the current line number of the file being compiled.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_LINE    __LINE__
+#define SDL_LINE __LINE__
 
 /*
 sizeof ((x) ? 1 : 0) makes the compiler still parse the expression even
@@ -278,10 +277,10 @@ disable assertions.
  */
 #define SDL_NULL_WHILE_LOOP_CONDITION (0)
 
-#elif defined(_MSC_VER) && !defined(__clang__)  /* Avoid /W4 warnings. */
+#elif defined(_MSC_VER) && !defined(__clang__) /* Avoid /W4 warnings. */
 /* "while (0,0)" fools Microsoft's compiler's /W4 warning level into thinking
     this condition isn't constant. And looks like an owl's face! */
-#define SDL_NULL_WHILE_LOOP_CONDITION (0,0)
+#define SDL_NULL_WHILE_LOOP_CONDITION (0, 0)
 #else
 #define SDL_NULL_WHILE_LOOP_CONDITION (0)
 #endif
@@ -300,8 +299,10 @@ disable assertions.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_disabled_assert(condition) \
-    do { (void) sizeof ((condition) ? 1 : 0); } while (SDL_NULL_WHILE_LOOP_CONDITION)
+#define SDL_disabled_assert(condition)     \
+    do {                                   \
+        (void)sizeof((condition) ? 1 : 0); \
+    } while (SDL_NULL_WHILE_LOOP_CONDITION)
 
 /**
  * Possible outcomes from a triggered assertion.
@@ -318,11 +319,11 @@ disable assertions.
  */
 typedef enum SDL_AssertState
 {
-    SDL_ASSERTION_RETRY,  /**< Retry the assert immediately. */
-    SDL_ASSERTION_BREAK,  /**< Make the debugger trigger a breakpoint. */
-    SDL_ASSERTION_ABORT,  /**< Terminate the program. */
-    SDL_ASSERTION_IGNORE,  /**< Ignore the assert. */
-    SDL_ASSERTION_ALWAYS_IGNORE  /**< Ignore the assert from now on. */
+    SDL_ASSERTION_RETRY,        /**< Retry the assert immediately. */
+    SDL_ASSERTION_BREAK,        /**< Make the debugger trigger a breakpoint. */
+    SDL_ASSERTION_ABORT,        /**< Terminate the program. */
+    SDL_ASSERTION_IGNORE,       /**< Ignore the assert. */
+    SDL_ASSERTION_ALWAYS_IGNORE /**< Ignore the assert from now on. */
 } SDL_AssertState;
 
 /**
@@ -336,13 +337,13 @@ typedef enum SDL_AssertState
  */
 typedef struct SDL_AssertData
 {
-    bool always_ignore;  /**< true if app should always continue when assertion is triggered. */
-    unsigned int trigger_count; /**< Number of times this assertion has been triggered. */
-    const char *condition;  /**< A string of this assert's test code. */
-    const char *filename;  /**< The source file where this assert lives. */
-    int linenum;  /**< The line in `filename` where this assert lives. */
-    const char *function;  /**< The name of the function where this assert lives. */
-    const struct SDL_AssertData *next;  /**< next item in the linked list. */
+    bool always_ignore;                /**< true if app should always continue when assertion is triggered. */
+    unsigned int trigger_count;        /**< Number of times this assertion has been triggered. */
+    const char *condition;             /**< A string of this assert's test code. */
+    const char *filename;              /**< The source file where this assert lives. */
+    int linenum;                       /**< The line in `filename` where this assert lives. */
+    const char *function;              /**< The name of the function where this assert lives. */
+    const struct SDL_AssertData *next; /**< next item in the linked list. */
 } SDL_AssertData;
 
 /**
@@ -361,9 +362,8 @@ typedef struct SDL_AssertData
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *data,
-                                                            const char *func,
-                                                            const char *file, int line) SDL_ANALYZER_NORETURN;
-
+                                                                const char *func,
+                                                                const char *file, int line) SDL_ANALYZER_NORETURN;
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -378,12 +378,12 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
 #define SDL_AssertBreakpoint() SDL_TriggerBreakpoint()
 
 #elif !defined(SDL_AssertBreakpoint)
-#  if defined(ANDROID) && defined(assert)
-     /* Define this as empty in case assert() is defined as SDL_assert */
-#    define SDL_AssertBreakpoint()
-#  else
-#    define SDL_AssertBreakpoint() SDL_TriggerBreakpoint()
-#  endif
+#if defined(ANDROID) && defined(assert)
+/* Define this as empty in case assert() is defined as SDL_assert */
+#define SDL_AssertBreakpoint()
+#else
+#define SDL_AssertBreakpoint() SDL_TriggerBreakpoint()
+#endif
 #endif /* !SDL_AssertBreakpoint */
 
 /**
@@ -407,18 +407,18 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_enabled_assert(condition) \
-    do { \
-        while ( !(condition) ) { \
-            static struct SDL_AssertData sdl_assert_data = { false, 0, #condition, NULL, 0, NULL, NULL }; \
+#define SDL_enabled_assert(condition)                                                                                                \
+    do {                                                                                                                             \
+        while (!(condition)) {                                                                                                       \
+            static struct SDL_AssertData sdl_assert_data = { false, 0, #condition, NULL, 0, NULL, NULL };                            \
             const SDL_AssertState sdl_assert_state = SDL_ReportAssertion(&sdl_assert_data, SDL_FUNCTION, SDL_ASSERT_FILE, SDL_LINE); \
-            if (sdl_assert_state == SDL_ASSERTION_RETRY) { \
-                continue; /* go again. */ \
-            } else if (sdl_assert_state == SDL_ASSERTION_BREAK) { \
-                SDL_AssertBreakpoint(); \
-            } \
-            break; /* not retrying. */ \
-        } \
+            if (sdl_assert_state == SDL_ASSERTION_RETRY) {                                                                           \
+                continue; /* go again. */                                                                                            \
+            } else if (sdl_assert_state == SDL_ASSERTION_BREAK) {                                                                    \
+                SDL_AssertBreakpoint();                                                                                              \
+            }                                                                                                                        \
+            break; /* not retrying. */                                                                                               \
+        }                                                                                                                            \
     } while (SDL_NULL_WHILE_LOOP_CONDITION)
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
@@ -453,7 +453,10 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_assert(condition) if (assertion_enabled && (condition)) { trigger_assertion; }
+#define SDL_assert(condition)               \
+    if (assertion_enabled && (condition)) { \
+        trigger_assertion;                  \
+    }
 
 /**
  * An assertion test that is performed even in release builds.
@@ -518,24 +521,24 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
 #define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
 
 /* Enable various levels of assertions. */
-#elif SDL_ASSERT_LEVEL == 0   /* assertions disabled */
-#   define SDL_assert(condition) SDL_disabled_assert(condition)
-#   define SDL_assert_release(condition) SDL_disabled_assert(condition)
-#   define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
-#elif SDL_ASSERT_LEVEL == 1  /* release settings. */
-#   define SDL_assert(condition) SDL_disabled_assert(condition)
-#   define SDL_assert_release(condition) SDL_enabled_assert(condition)
-#   define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
-#elif SDL_ASSERT_LEVEL == 2  /* debug settings. */
-#   define SDL_assert(condition) SDL_enabled_assert(condition)
-#   define SDL_assert_release(condition) SDL_enabled_assert(condition)
-#   define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
-#elif SDL_ASSERT_LEVEL == 3  /* paranoid settings. */
-#   define SDL_assert(condition) SDL_enabled_assert(condition)
-#   define SDL_assert_release(condition) SDL_enabled_assert(condition)
-#   define SDL_assert_paranoid(condition) SDL_enabled_assert(condition)
+#elif SDL_ASSERT_LEVEL == 0 /* assertions disabled */
+#define SDL_assert(condition)          SDL_disabled_assert(condition)
+#define SDL_assert_release(condition)  SDL_disabled_assert(condition)
+#define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
+#elif SDL_ASSERT_LEVEL == 1 /* release settings. */
+#define SDL_assert(condition)          SDL_disabled_assert(condition)
+#define SDL_assert_release(condition)  SDL_enabled_assert(condition)
+#define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
+#elif SDL_ASSERT_LEVEL == 2 /* debug settings. */
+#define SDL_assert(condition)          SDL_enabled_assert(condition)
+#define SDL_assert_release(condition)  SDL_enabled_assert(condition)
+#define SDL_assert_paranoid(condition) SDL_disabled_assert(condition)
+#elif SDL_ASSERT_LEVEL == 3 /* paranoid settings. */
+#define SDL_assert(condition)          SDL_enabled_assert(condition)
+#define SDL_assert_release(condition)  SDL_enabled_assert(condition)
+#define SDL_assert_paranoid(condition) SDL_enabled_assert(condition)
 #else
-#   error Unknown assertion level.
+#error Unknown assertion level.
 #endif
 
 /**
@@ -561,7 +564,6 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
  */
 #define SDL_assert_always(condition) SDL_enabled_assert(condition)
 
-
 /**
  * A callback that fires when an SDL assertion fails.
  *
@@ -575,8 +577,8 @@ extern SDL_DECLSPEC SDL_AssertState SDLCALL SDL_ReportAssertion(SDL_AssertData *
  *
  * \since This datatype is available since SDL 3.2.0.
  */
-typedef SDL_AssertState (SDLCALL *SDL_AssertionHandler)(
-                                 const SDL_AssertData *data, void *userdata);
+typedef SDL_AssertState(SDLCALL *SDL_AssertionHandler)(
+    const SDL_AssertData *data, void *userdata);
 
 /**
  * Set an application-defined assertion handler.
@@ -602,8 +604,8 @@ typedef SDL_AssertState (SDLCALL *SDL_AssertionHandler)(
  * \sa SDL_GetAssertionHandler
  */
 extern SDL_DECLSPEC void SDLCALL SDL_SetAssertionHandler(
-                                            SDL_AssertionHandler handler,
-                                            void *userdata);
+    SDL_AssertionHandler handler,
+    void *userdata);
 
 /**
  * Get the default assertion handler.
@@ -681,7 +683,7 @@ extern SDL_DECLSPEC SDL_AssertionHandler SDLCALL SDL_GetAssertionHandler(void **
  *
  * \sa SDL_ResetAssertionReport
  */
-extern SDL_DECLSPEC const SDL_AssertData * SDLCALL SDL_GetAssertionReport(void);
+extern SDL_DECLSPEC const SDL_AssertData *SDLCALL SDL_GetAssertionReport(void);
 
 /**
  * Clear the list of all assertion failures.

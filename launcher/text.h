@@ -27,7 +27,7 @@ struct SDL_Texture;
 namespace mc::launcher {
 
 class TextRenderer {
- public:
+public:
   TextRenderer() = default;
   ~TextRenderer();
 
@@ -36,13 +36,15 @@ class TextRenderer {
 
   bool init(SDL_Renderer* renderer);
   void shutdown();
-  [[nodiscard]] bool ready() const { return ready_; }
+  [[nodiscard]] bool ready() const {
+    return ready_;
+  }
   [[nodiscard]] int width(std::string_view text, int style);
   [[nodiscard]] int height(int style);
   void draw(SDL_Renderer* renderer, std::string_view text, int x, int y, int style,
             mc::client::Rgb8 colour);
 
- private:
+private:
 #if defined(PLUSMC_LAUNCHER_FREETYPE)
   struct Glyph {
     int width = 0;

@@ -28,8 +28,8 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
       api->command_level == nullptr)
     return 1;
   auto* state = new State{api};
-  if (api->command_level(api->host, "oplookup", "/oplookup <player>", 0,
-                         &lookup_player_level, state) != 0) {
+  if (api->command_level(api->host, "oplookup", "/oplookup <player>", 0, &lookup_player_level,
+                         state) != 0) {
     delete state;
     return 1;
   }
@@ -37,13 +37,23 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void on_unload(void* data) { delete static_cast<State*>(data); }
+void on_unload(void* data) {
+  delete static_cast<State*>(data);
+}
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "player-op-level-fixture", "1.0.0",
-    "tests", "Live acceptance fixture for the native operator-level query API",
-    &on_load, nullptr, nullptr, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "player-op-level-fixture",
+                               "1.0.0",
+                               "tests",
+                               "Live acceptance fixture for the native operator-level query API",
+                               &on_load,
+                               nullptr,
+                               nullptr,
+                               &on_unload};
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

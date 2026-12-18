@@ -61,13 +61,13 @@
 #ifndef SDL_joystick_h_
 #define SDL_joystick_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_guid.h>
 #include <SDL3/SDL_mutex.h>
 #include <SDL3/SDL_power.h>
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_sensor.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -159,7 +159,7 @@ typedef enum SDL_JoystickConnectionState
  *
  * \sa SDL_JOYSTICK_AXIS_MIN
  */
-#define SDL_JOYSTICK_AXIS_MAX   32767
+#define SDL_JOYSTICK_AXIS_MAX 32767
 
 /**
  * The smallest value an SDL_Joystick's axis can report.
@@ -170,8 +170,7 @@ typedef enum SDL_JoystickConnectionState
  *
  * \sa SDL_JOYSTICK_AXIS_MAX
  */
-#define SDL_JOYSTICK_AXIS_MIN   -32768
-
+#define SDL_JOYSTICK_AXIS_MIN -32768
 
 /* Function prototypes */
 
@@ -227,7 +226,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_HasJoystick(void);
  * \sa SDL_HasJoystick
  * \sa SDL_OpenJoystick
  */
-extern SDL_DECLSPEC SDL_JoystickID * SDLCALL SDL_GetJoysticks(int *count);
+extern SDL_DECLSPEC SDL_JoystickID *SDLCALL SDL_GetJoysticks(int *count);
 
 /**
  * Get the implementation dependent name of a joystick.
@@ -245,7 +244,7 @@ extern SDL_DECLSPEC SDL_JoystickID * SDLCALL SDL_GetJoysticks(int *count);
  * \sa SDL_GetJoystickName
  * \sa SDL_GetJoysticks
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickNameForID(SDL_JoystickID instance_id);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetJoystickNameForID(SDL_JoystickID instance_id);
 
 /**
  * Get the implementation dependent path of a joystick.
@@ -263,7 +262,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickNameForID(SDL_JoystickID
  * \sa SDL_GetJoystickPath
  * \sa SDL_GetJoysticks
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickPathForID(SDL_JoystickID instance_id);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetJoystickPathForID(SDL_JoystickID instance_id);
 
 /**
  * Get the player index of a joystick.
@@ -392,7 +391,7 @@ extern SDL_DECLSPEC SDL_JoystickType SDLCALL SDL_GetJoystickTypeForID(SDL_Joysti
  *
  * \sa SDL_CloseJoystick
  */
-extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_OpenJoystick(SDL_JoystickID instance_id);
+extern SDL_DECLSPEC SDL_Joystick *SDLCALL SDL_OpenJoystick(SDL_JoystickID instance_id);
 
 /**
  * Get the SDL_Joystick associated with an instance ID, if it has been opened.
@@ -405,7 +404,7 @@ extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_OpenJoystick(SDL_JoystickID insta
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_GetJoystickFromID(SDL_JoystickID instance_id);
+extern SDL_DECLSPEC SDL_Joystick *SDLCALL SDL_GetJoystickFromID(SDL_JoystickID instance_id);
 
 /**
  * Get the SDL_Joystick associated with a player index.
@@ -421,7 +420,7 @@ extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_GetJoystickFromID(SDL_JoystickID 
  * \sa SDL_GetJoystickPlayerIndex
  * \sa SDL_SetJoystickPlayerIndex
  */
-extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_GetJoystickFromPlayerIndex(int player_index);
+extern SDL_DECLSPEC SDL_Joystick *SDLCALL SDL_GetJoystickFromPlayerIndex(int player_index);
 
 /**
  * The structure that describes a virtual joystick touchpad.
@@ -432,7 +431,7 @@ extern SDL_DECLSPEC SDL_Joystick * SDLCALL SDL_GetJoystickFromPlayerIndex(int pl
  */
 typedef struct SDL_VirtualJoystickTouchpadDesc
 {
-    Uint16 nfingers;    /**< the number of simultaneous fingers on this touchpad */
+    Uint16 nfingers; /**< the number of simultaneous fingers on this touchpad */
     Uint16 padding[3];
 } SDL_VirtualJoystickTouchpadDesc;
 
@@ -445,8 +444,8 @@ typedef struct SDL_VirtualJoystickTouchpadDesc
  */
 typedef struct SDL_VirtualJoystickSensorDesc
 {
-    SDL_SensorType type;    /**< the type of this sensor */
-    float rate;             /**< the update frequency of this sensor, may be 0.0f */
+    SDL_SensorType type; /**< the type of this sensor */
+    float rate;          /**< the update frequency of this sensor, may be 0.0f */
 } SDL_VirtualJoystickSensorDesc;
 
 /**
@@ -464,35 +463,35 @@ typedef struct SDL_VirtualJoystickSensorDesc
  */
 typedef struct SDL_VirtualJoystickDesc
 {
-    Uint32 version;     /**< the version of this interface */
-    Uint16 type;        /**< `SDL_JoystickType` */
-    Uint16 padding;     /**< unused */
-    Uint16 vendor_id;   /**< the USB vendor ID of this joystick */
-    Uint16 product_id;  /**< the USB product ID of this joystick */
-    Uint16 naxes;       /**< the number of axes on this joystick */
-    Uint16 nbuttons;    /**< the number of buttons on this joystick */
-    Uint16 nballs;      /**< the number of balls on this joystick */
-    Uint16 nhats;       /**< the number of hats on this joystick */
-    Uint16 ntouchpads;  /**< the number of touchpads on this joystick, requires `touchpads` to point at valid descriptions */
-    Uint16 nsensors;    /**< the number of sensors on this joystick, requires `sensors` to point at valid descriptions */
-    Uint16 padding2[2]; /**< unused */
-    Uint32 button_mask; /**< A mask of which buttons are valid for this controller
-                             e.g. (1 << SDL_GAMEPAD_BUTTON_SOUTH) */
-    Uint32 axis_mask;   /**< A mask of which axes are valid for this controller
-                             e.g. (1 << SDL_GAMEPAD_AXIS_LEFTX) */
-    const char *name;   /**< the name of the joystick */
-    const SDL_VirtualJoystickTouchpadDesc *touchpads;   /**< A pointer to an array of touchpad descriptions, required if `ntouchpads` is > 0 */
-    const SDL_VirtualJoystickSensorDesc *sensors;       /**< A pointer to an array of sensor descriptions, required if `nsensors` is > 0 */
+    Uint32 version;                                   /**< the version of this interface */
+    Uint16 type;                                      /**< `SDL_JoystickType` */
+    Uint16 padding;                                   /**< unused */
+    Uint16 vendor_id;                                 /**< the USB vendor ID of this joystick */
+    Uint16 product_id;                                /**< the USB product ID of this joystick */
+    Uint16 naxes;                                     /**< the number of axes on this joystick */
+    Uint16 nbuttons;                                  /**< the number of buttons on this joystick */
+    Uint16 nballs;                                    /**< the number of balls on this joystick */
+    Uint16 nhats;                                     /**< the number of hats on this joystick */
+    Uint16 ntouchpads;                                /**< the number of touchpads on this joystick, requires `touchpads` to point at valid descriptions */
+    Uint16 nsensors;                                  /**< the number of sensors on this joystick, requires `sensors` to point at valid descriptions */
+    Uint16 padding2[2];                               /**< unused */
+    Uint32 button_mask;                               /**< A mask of which buttons are valid for this controller
+                                                           e.g. (1 << SDL_GAMEPAD_BUTTON_SOUTH) */
+    Uint32 axis_mask;                                 /**< A mask of which axes are valid for this controller
+                                                           e.g. (1 << SDL_GAMEPAD_AXIS_LEFTX) */
+    const char *name;                                 /**< the name of the joystick */
+    const SDL_VirtualJoystickTouchpadDesc *touchpads; /**< A pointer to an array of touchpad descriptions, required if `ntouchpads` is > 0 */
+    const SDL_VirtualJoystickSensorDesc *sensors;     /**< A pointer to an array of sensor descriptions, required if `nsensors` is > 0 */
 
-    void *userdata;     /**< User data pointer passed to callbacks */
-    void (SDLCALL *Update)(void *userdata); /**< Called when the joystick state should be updated */
-    void (SDLCALL *SetPlayerIndex)(void *userdata, int player_index); /**< Called when the player index is set */
-    bool (SDLCALL *Rumble)(void *userdata, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble); /**< Implements SDL_RumbleJoystick() */
-    bool (SDLCALL *RumbleTriggers)(void *userdata, Uint16 left_rumble, Uint16 right_rumble); /**< Implements SDL_RumbleJoystickTriggers() */
-    bool (SDLCALL *SetLED)(void *userdata, Uint8 red, Uint8 green, Uint8 blue); /**< Implements SDL_SetJoystickLED() */
-    bool (SDLCALL *SendEffect)(void *userdata, const void *data, int size); /**< Implements SDL_SendJoystickEffect() */
-    bool (SDLCALL *SetSensorsEnabled)(void *userdata, bool enabled); /**< Implements SDL_SetGamepadSensorEnabled() */
-    void (SDLCALL *Cleanup)(void *userdata); /**< Cleans up the userdata when the joystick is detached */
+    void *userdata;                                                                                   /**< User data pointer passed to callbacks */
+    void(SDLCALL *Update)(void *userdata);                                                            /**< Called when the joystick state should be updated */
+    void(SDLCALL *SetPlayerIndex)(void *userdata, int player_index);                                  /**< Called when the player index is set */
+    bool(SDLCALL *Rumble)(void *userdata, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble); /**< Implements SDL_RumbleJoystick() */
+    bool(SDLCALL *RumbleTriggers)(void *userdata, Uint16 left_rumble, Uint16 right_rumble);           /**< Implements SDL_RumbleJoystickTriggers() */
+    bool(SDLCALL *SetLED)(void *userdata, Uint8 red, Uint8 green, Uint8 blue);                        /**< Implements SDL_SetJoystickLED() */
+    bool(SDLCALL *SendEffect)(void *userdata, const void *data, int size);                            /**< Implements SDL_SendJoystickEffect() */
+    bool(SDLCALL *SetSensorsEnabled)(void *userdata, bool enabled);                                   /**< Implements SDL_SetGamepadSensorEnabled() */
+    void(SDLCALL *Cleanup)(void *userdata);                                                           /**< Cleans up the userdata when the joystick is detached */
 } SDL_VirtualJoystickDesc;
 
 /* Check the size of SDL_VirtualJoystickDesc
@@ -502,8 +501,8 @@ typedef struct SDL_VirtualJoystickDesc
  * the code using this interface should be updated to handle the old version.
  */
 SDL_COMPILE_TIME_ASSERT(SDL_VirtualJoystickDesc_SIZE,
-    (sizeof(void *) == 4 && sizeof(SDL_VirtualJoystickDesc) == 84) ||
-    (sizeof(void *) == 8 && sizeof(SDL_VirtualJoystickDesc) == 136));
+                        (sizeof(void *) == 4 && sizeof(SDL_VirtualJoystickDesc) == 84) ||
+                            (sizeof(void *) == 8 && sizeof(SDL_VirtualJoystickDesc) == 136));
 
 /**
  * Attach a new virtual joystick.
@@ -769,11 +768,11 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SendJoystickVirtualSensorData(SDL_Joystick 
  */
 extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetJoystickProperties(SDL_Joystick *joystick);
 
-#define SDL_PROP_JOYSTICK_CAP_MONO_LED_BOOLEAN          "SDL.joystick.cap.mono_led"
-#define SDL_PROP_JOYSTICK_CAP_RGB_LED_BOOLEAN           "SDL.joystick.cap.rgb_led"
-#define SDL_PROP_JOYSTICK_CAP_PLAYER_LED_BOOLEAN        "SDL.joystick.cap.player_led"
-#define SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN            "SDL.joystick.cap.rumble"
-#define SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN    "SDL.joystick.cap.trigger_rumble"
+#define SDL_PROP_JOYSTICK_CAP_MONO_LED_BOOLEAN       "SDL.joystick.cap.mono_led"
+#define SDL_PROP_JOYSTICK_CAP_RGB_LED_BOOLEAN        "SDL.joystick.cap.rgb_led"
+#define SDL_PROP_JOYSTICK_CAP_PLAYER_LED_BOOLEAN     "SDL.joystick.cap.player_led"
+#define SDL_PROP_JOYSTICK_CAP_RUMBLE_BOOLEAN         "SDL.joystick.cap.rumble"
+#define SDL_PROP_JOYSTICK_CAP_TRIGGER_RUMBLE_BOOLEAN "SDL.joystick.cap.trigger_rumble"
 
 /**
  * Get the implementation dependent name of a joystick.
@@ -788,7 +787,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetJoystickProperties(SDL_Joyst
  *
  * \sa SDL_GetJoystickNameForID
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickName(SDL_Joystick *joystick);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetJoystickName(SDL_Joystick *joystick);
 
 /**
  * Get the implementation dependent path of a joystick.
@@ -803,7 +802,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickName(SDL_Joystick *joyst
  *
  * \sa SDL_GetJoystickPathForID
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickPath(SDL_Joystick *joystick);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetJoystickPath(SDL_Joystick *joystick);
 
 /**
  * Get the player index of an opened joystick.
@@ -934,7 +933,7 @@ extern SDL_DECLSPEC Uint16 SDLCALL SDL_GetJoystickFirmwareVersion(SDL_Joystick *
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetJoystickSerial(SDL_Joystick *joystick);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetJoystickSerial(SDL_Joystick *joystick);
 
 /**
  * Get the type of an opened joystick.
@@ -1209,15 +1208,15 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetJoystickBall(SDL_Joystick *joystick, int
  */
 extern SDL_DECLSPEC Uint8 SDLCALL SDL_GetJoystickHat(SDL_Joystick *joystick, int hat);
 
-#define SDL_HAT_CENTERED    0x00u
-#define SDL_HAT_UP          0x01u
-#define SDL_HAT_RIGHT       0x02u
-#define SDL_HAT_DOWN        0x04u
-#define SDL_HAT_LEFT        0x08u
-#define SDL_HAT_RIGHTUP     (SDL_HAT_RIGHT|SDL_HAT_UP)
-#define SDL_HAT_RIGHTDOWN   (SDL_HAT_RIGHT|SDL_HAT_DOWN)
-#define SDL_HAT_LEFTUP      (SDL_HAT_LEFT|SDL_HAT_UP)
-#define SDL_HAT_LEFTDOWN    (SDL_HAT_LEFT|SDL_HAT_DOWN)
+#define SDL_HAT_CENTERED  0x00u
+#define SDL_HAT_UP        0x01u
+#define SDL_HAT_RIGHT     0x02u
+#define SDL_HAT_DOWN      0x04u
+#define SDL_HAT_LEFT      0x08u
+#define SDL_HAT_RIGHTUP   (SDL_HAT_RIGHT | SDL_HAT_UP)
+#define SDL_HAT_RIGHTDOWN (SDL_HAT_RIGHT | SDL_HAT_DOWN)
+#define SDL_HAT_LEFTUP    (SDL_HAT_LEFT | SDL_HAT_UP)
+#define SDL_HAT_LEFTDOWN  (SDL_HAT_LEFT | SDL_HAT_DOWN)
 
 /**
  * Get the current state of a button on a joystick.

@@ -30,10 +30,10 @@
 #include <string_view>
 #include <vector>
 
-#include "world/installed_templates.h"
 #include "world/chunk.h"
 #include "world/container.h"
 #include "world/generated_chunk.h"
+#include "world/installed_templates.h"
 #include "world/worldgen_biome.h"
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_loot.h"

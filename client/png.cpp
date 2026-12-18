@@ -64,11 +64,21 @@ bool decode_png(const std::uint8_t* data, std::size_t size, Image* out, std::str
     return fail(error, "PNG has an unusable size");
   int channels = 0;
   switch (colour) {
-  case 0: channels = 1; break; // greyscale
-  case 2: channels = 3; break; // RGB
-  case 3: channels = 1; break; // palette
-  case 4: channels = 2; break; // grey + alpha
-  case 6: channels = 4; break; // RGBA
+  case 0:
+    channels = 1;
+    break; // greyscale
+  case 2:
+    channels = 3;
+    break; // RGB
+  case 3:
+    channels = 1;
+    break; // palette
+  case 4:
+    channels = 2;
+    break; // grey + alpha
+  case 6:
+    channels = 4;
+    break; // RGBA
   default:
     return fail(error, "unsupported PNG colour type");
   }
@@ -86,31 +96,37 @@ bool decode_png(const std::uint8_t* data, std::size_t size, Image* out, std::str
   const std::size_t raw_size = (stride + 1) * static_cast<std::size_t>(height);
   std::vector<std::uint8_t> raw(raw_size);
   uLongf produced = static_cast<uLongf>(raw_size);
-  if (idat.empty() || uncompress(raw.data(), &produced, idat.data(),
-                                 static_cast<uLong>(idat.size())) != Z_OK ||
+  if (idat.empty() ||
+      uncompress(raw.data(), &produced, idat.data(), static_cast<uLong>(idat.size())) != Z_OK ||
       produced != raw_size)
     return fail(error, "cannot inflate PNG data");
 
   // Bytes per pixel for the filter: one for sub-byte images, otherwise the
   // sample width. (Not the same as `bits`, which is the whole scanline.)
-  const std::size_t bpp =
-      std::max<std::size_t>(1, static_cast<std::size_t>(channels) * depth / 8);
+  const std::size_t bpp = std::max<std::size_t>(1, static_cast<std::size_t>(channels) * depth / 8);
   for (int y = 0; y < height; ++y) {
     std::uint8_t* row = raw.data() + (stride + 1) * static_cast<std::size_t>(y);
     const std::uint8_t filter = row[0];
     std::uint8_t* line = row + 1;
-    const std::uint8_t* prev = y > 0 ? raw.data() + (stride + 1) * static_cast<std::size_t>(y - 1) + 1
-                                     : nullptr;
+    const std::uint8_t* prev =
+        y > 0 ? raw.data() + (stride + 1) * static_cast<std::size_t>(y - 1) + 1 : nullptr;
     for (std::size_t i = 0; i < stride; ++i) {
       const int a = i >= bpp ? line[i - bpp] : 0;
       const int b = prev != nullptr ? prev[i] : 0;
       const int c = (prev != nullptr && i >= bpp) ? prev[i - bpp] : 0;
       int value = line[i];
       switch (filter) {
-      case 0: break;
-      case 1: value += a; break;
-      case 2: value += b; break;
-      case 3: value += (a + b) / 2; break;
+      case 0:
+        break;
+      case 1:
+        value += a;
+        break;
+      case 2:
+        value += b;
+        break;
+      case 3:
+        value += (a + b) / 2;
+        break;
       case 4: {
         const int p = a + b - c;
         const int pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);

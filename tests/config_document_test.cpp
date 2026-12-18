@@ -69,7 +69,8 @@ int main() {
   Value replacement;
   std::size_t error_line = 0;
   require(!parse_toml("[settings]\r\nname = 'ok'\r\ncount = # absent\r\n", &roundtrip, &why,
-                      &error_line) && error_line == 3 && why.find("value is empty") == 0,
+                      &error_line) &&
+              error_line == 3 && why.find("value is empty") == 0,
           "TOML diagnostic names the offending line in a CRLF document");
   for (const auto& input : {"x=\n1", "x=01", "x={a=1}\n[x]\nb=2", "x={a=1,\nb=2}", "x={\n}"})
     require(!parse_toml(input, &roundtrip, &why), "invalid TOML structure rejected");

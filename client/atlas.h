@@ -71,11 +71,11 @@ struct BlockAtlas {
   static constexpr int kColumns = 16;
   static constexpr int kRows = 16;
 
-  int columns = kColumns;        // grid the atlas was built with
+  int columns = kColumns; // grid the atlas was built with
   int rows = kRows;
-  Image image;                   // columns*kTileSize by rows*kTileSize, RGBA
-  std::vector<Image> mips;       // level 1..N, each half the level above
-  std::vector<AtlasTile> tiles;  // in placement order, row-major
+  Image image;                  // columns*kTileSize by rows*kTileSize, RGBA
+  std::vector<Image> mips;      // level 1..N, each half the level above
+  std::vector<AtlasTile> tiles; // in placement order, row-major
   // Name -> tile index, filled by build_block_atlas so model-driven meshing
   // (thousands of face texture lookups) does not scan the whole tile list.
   // Left empty for hand-built test atlases, which use the linear fallback.

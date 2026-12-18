@@ -15,8 +15,8 @@ void require(bool condition, const std::string& message) {
   }
 }
 
-void write_manifest(const std::filesystem::path& path, const char* name,
-                    const char* library, const char* dependency = nullptr) {
+void write_manifest(const std::filesystem::path& path, const char* name, const char* library,
+                    const char* dependency = nullptr) {
   std::ofstream manifest(path / "+mc-plugin.toml");
   manifest << "name = \"" << name << "\"\n"
            << "version = \"1.0.0\"\n"
@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
   host.unload_all();
   std::filesystem::remove_all(run_dir, ec);
   require(!ec, "could not clean the isolated async-context run directory");
-  std::cout << "PASS: async callbacks retain their originating plugin during another plugin's lifecycle\n";
+  std::cout << "PASS: async callbacks retain their originating plugin during another plugin's "
+               "lifecycle\n";
   return 0;
 }

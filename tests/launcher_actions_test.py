@@ -14,10 +14,14 @@ from launcher_test import client_pack, CountingHandler, HOST, serve, start_serve
 from mod_package_test import host_target, make_key
 from launcher_flows_test import package_for
 from world_mesh_test import make_install, run_client
+import wire_client as wire
 
 
 def main():
     cli, greeter, server, engine, driver, client = (Path(arg).resolve() for arg in sys.argv[1:])
+    data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+    if not wire.require_vanilla_data(data):
+        return 77
     with tempfile.TemporaryDirectory(prefix="plusmc-desktop-") as folder:
         root = Path(folder)
         target = host_target(cli)
@@ -71,4 +75,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

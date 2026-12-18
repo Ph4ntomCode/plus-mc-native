@@ -22,13 +22,12 @@
 
 #ifdef HAVE_GAMEINPUT_H
 
-#include "SDL_windows.h"
 #include "SDL_gameinput.h"
+#include "SDL_windows.h"
 
 static SDL_SharedObject *g_hGameInputDLL;
 static IGameInput *g_pGameInput;
 static int g_nGameInputRefCount;
-
 
 bool SDL_InitGameInput(IGameInput **ppGameInput)
 {
@@ -42,7 +41,7 @@ bool SDL_InitGameInput(IGameInput **ppGameInput)
             return SDL_SetError("GameInput disabled to prevent application crashing");
         }
 
-        typedef HRESULT (WINAPI *pfnGameInputCreate)(IGameInput **gameInput);
+        typedef HRESULT(WINAPI * pfnGameInputCreate)(IGameInput * *gameInput);
         pfnGameInputCreate pGameInputCreate = (pfnGameInputCreate)SDL_LoadFunction(g_hGameInputDLL, "GameInputCreate");
         if (!pGameInputCreate) {
             SDL_UnloadObject(g_hGameInputDLL);

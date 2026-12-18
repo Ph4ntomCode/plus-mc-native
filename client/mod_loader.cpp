@@ -225,9 +225,8 @@ bool parse_manifest(const fs::path& path, Manifest* out, std::string* error) {
     }
     bool ok = true;
     if (key == "api") {
-      if (raw.empty() || !std::all_of(raw.begin(), raw.end(), [](unsigned char c) {
-            return std::isdigit(c) != 0;
-          })) {
+      if (raw.empty() || !std::all_of(raw.begin(), raw.end(),
+                                      [](unsigned char c) { return std::isdigit(c) != 0; })) {
         *error = path.filename().string() + ": api must be a positive integer";
         return false;
       }
@@ -269,8 +268,8 @@ bool parse_manifest(const fs::path& path, Manifest* out, std::string* error) {
   }
   if (value.name.empty() || value.version.empty() || value.api == 0 || value.kind.empty() ||
       value.entry.empty() || value.library.empty()) {
-    *error = path.filename().string() +
-             ": manifest needs name, version, api, kind, entry and library";
+    *error =
+        path.filename().string() + ": manifest needs name, version, api, kind, entry and library";
     return false;
   }
   if (value.kind != "client") {
@@ -291,8 +290,9 @@ bool parse_manifest(const fs::path& path, Manifest* out, std::string* error) {
     return false;
   }
   if (value.library.find('/') != std::string::npos ||
-      value.library.find('\\') != std::string::npos || value.library.find('.') != std::string::npos ||
-      value.library == "." || value.library == "..") {
+      value.library.find('\\') != std::string::npos ||
+      value.library.find('.') != std::string::npos || value.library == "." ||
+      value.library == "..") {
     *error = path.filename().string() + ": library must be a plain file stem without an extension";
     return false;
   }
@@ -342,12 +342,13 @@ std::string windows_error_text(DWORD code) {
       FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0,
                      buffer, static_cast<DWORD>(std::size(buffer)), nullptr);
   std::size_t used = length ? static_cast<std::size_t>(length) : 0;
-  while (used && (buffer[used - 1] == L'\r' || buffer[used - 1] == L'\n' || buffer[used - 1] == L' '))
+  while (used &&
+         (buffer[used - 1] == L'\r' || buffer[used - 1] == L'\n' || buffer[used - 1] == L' '))
     --used;
   if (!used)
     return "Windows error " + std::to_string(static_cast<unsigned long>(code));
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(used), nullptr, 0,
-                                        nullptr, nullptr);
+  const int bytes =
+      WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(used), nullptr, 0, nullptr, nullptr);
   std::string text(bytes > 0 ? static_cast<std::size_t>(bytes) : 0, '\0');
   if (bytes > 0)
     WideCharToMultiByte(CP_UTF8, 0, buffer, static_cast<int>(used), text.data(), bytes, nullptr,
@@ -365,8 +366,7 @@ LibraryHandle open_library(const fs::path& path, std::string* error) {
 #if defined(_WIN32)
   HMODULE handle = LoadLibraryExW(absolute.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
   if (handle == nullptr)
-    *error = "cannot load " + absolute.string() + ": " +
-             windows_error_text(GetLastError());
+    *error = "cannot load " + absolute.string() + ": " + windows_error_text(GetLastError());
   return handle;
 #else
   dlerror();
@@ -407,8 +407,8 @@ const pmc_client_module* module_symbol(LibraryHandle handle, const std::string& 
   void* symbol = dlsym(handle, entry.c_str());
   if (symbol == nullptr) {
     const char* message = dlerror();
-    *error = "missing entry symbol '" + entry + "': " +
-             (message != nullptr ? message : "unknown dynamic loader error");
+    *error = "missing entry symbol '" + entry +
+             "': " + (message != nullptr ? message : "unknown dynamic loader error");
     return nullptr;
   }
   using EntryFn = const pmc_client_module* (*)();
@@ -487,8 +487,8 @@ struct Module {
 
 namespace {
 
-void dispatch_client_event(ClientModHost::Impl& impl, std::uint32_t type,
-                           const std::string& player, pmc_client_frame* frame) {
+void dispatch_client_event(ClientModHost::Impl& impl, std::uint32_t type, const std::string& player,
+                           pmc_client_frame* frame) {
   pmc_client_event event{};
   event.struct_size = sizeof(event);
   event.event_type = type;
@@ -512,11 +512,11 @@ void dispatch_client_event(ClientModHost::Impl& impl, std::uint32_t type,
     try {
       listener.function(listener.data, &event);
     } catch (const std::exception& exception) {
-      impl.log_line(module->manifest.name, "error",
-                    (std::string(frame_event ? "frame callback threw: "
-                                              : "event callback threw: ") +
-                     exception.what())
-                        .c_str());
+      impl.log_line(
+          module->manifest.name, "error",
+          (std::string(frame_event ? "frame callback threw: " : "event callback threw: ") +
+           exception.what())
+              .c_str());
     } catch (...) {
       impl.log_line(module->manifest.name, "error",
                     frame_event ? "frame callback threw an unknown exception"
@@ -720,7 +720,9 @@ void host_frame_text(pmc_client_frame* frame, std::int32_t x, std::int32_t y, co
 } // namespace
 
 ClientModHost::ClientModHost() : impl_(std::make_unique<Impl>()) {}
-ClientModHost::~ClientModHost() { unload(); }
+ClientModHost::~ClientModHost() {
+  unload();
+}
 
 bool ClientModHost::load(const std::string& mods_dir, std::string* error) {
   if (error != nullptr)
@@ -824,8 +826,8 @@ bool ClientModHost::load(const std::string& mods_dir, std::string* error) {
       unload();
       return false;
     }
-    if (descriptor->struct_size < offsetof(pmc_client_module, on_unload) +
-                                     sizeof(descriptor->on_unload)) {
+    if (descriptor->struct_size <
+        offsetof(pmc_client_module, on_unload) + sizeof(descriptor->on_unload)) {
       if (error != nullptr)
         *error = manifest.name + ": module descriptor is too small for client ABI 1";
       close_library(module->handle);
@@ -844,7 +846,8 @@ bool ClientModHost::load(const std::string& mods_dir, std::string* error) {
         descriptor->on_load == nullptr || descriptor->on_enable == nullptr ||
         descriptor->on_disable == nullptr || descriptor->on_unload == nullptr) {
       if (error != nullptr)
-        *error = manifest.name + ": module descriptor has a null name, version or lifecycle callback";
+        *error =
+            manifest.name + ": module descriptor has a null name, version or lifecycle callback";
       close_library(module->handle);
       unload();
       return false;
@@ -1065,8 +1068,7 @@ void ClientModHost::begin_frame(std::uint32_t* pixels, int width, int height, bo
     return;
   pmc_client_frame frame{pixels, width, height};
   ++impl_->frame_count;
-  dispatch_client_event(*impl_,
-                        world ? PMC_CLIENT_EVENT_WORLD_FRAME : PMC_CLIENT_EVENT_MENU_FRAME,
+  dispatch_client_event(*impl_, world ? PMC_CLIENT_EVENT_WORLD_FRAME : PMC_CLIENT_EVENT_MENU_FRAME,
                         player, &frame);
 }
 
@@ -1099,8 +1101,14 @@ void ClientModHost::unload() {
   impl_->server_active = false;
 }
 
-int ClientModHost::loaded() const { return static_cast<int>(impl_->modules.size()); }
-std::uint64_t ClientModHost::ticks() const { return impl_->tick_count; }
-std::uint64_t ClientModHost::frames() const { return impl_->frame_count; }
+int ClientModHost::loaded() const {
+  return static_cast<int>(impl_->modules.size());
+}
+std::uint64_t ClientModHost::ticks() const {
+  return impl_->tick_count;
+}
+std::uint64_t ClientModHost::frames() const {
+  return impl_->frame_count;
+}
 
 } // namespace mc::client

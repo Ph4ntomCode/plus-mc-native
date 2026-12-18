@@ -54,7 +54,7 @@ enum class HandleKind : std::uint8_t {
 inline constexpr std::uint64_t kInvalidHandle = 0;
 
 class HandleTable {
- public:
+public:
   // Generations carried in a handle. A slot retires when its next generation
   // would exceed this value; handles therefore cannot wrap into a live slot.
   static constexpr std::uint32_t kGenerationLimit = 0xFFFFFFu;
@@ -63,8 +63,7 @@ class HandleTable {
     slots_.resize(capacity_);
     free_head_ = 0;
     for (std::size_t i = 0; i < capacity_; ++i) {
-      slots_[i].next_free =
-          i + 1 < capacity_ ? static_cast<std::uint32_t>(i + 1) : kNoIndex;
+      slots_[i].next_free = i + 1 < capacity_ ? static_cast<std::uint32_t>(i + 1) : kNoIndex;
       slots_[i].generation = 1;
     }
   }
@@ -75,7 +74,8 @@ class HandleTable {
   // Returns a new handle, or 0 when every slot is live or retired. A payload
   // of 0 is a valid value; the handle, not the payload, marks liveness.
   std::uint64_t allocate(HandleKind kind, std::uintptr_t payload) {
-    if (free_head_ == kNoIndex) return kInvalidHandle;
+    if (free_head_ == kNoIndex)
+      return kInvalidHandle;
     const std::uint32_t index = free_head_;
     Slot& slot = slots_[index];
     free_head_ = slot.next_free;
@@ -90,14 +90,11 @@ class HandleTable {
   // Resolves `handle` as `kind`. On success writes the payload to `out` when
   // `out` is non-null and returns true. Every other case returns false and
   // writes nothing.
-  bool resolve(std::uint64_t handle, HandleKind kind,
-               std::uintptr_t* out = nullptr) const {
+  bool resolve(std::uint64_t handle, HandleKind kind, std::uintptr_t* out = nullptr) const {
     const std::uint32_t index = static_cast<std::uint32_t>(handle);
     const std::uint32_t generation =
-        static_cast<std::uint32_t>((handle >> kGenerationShift) &
-                                   kGenerationLimit);
-    const std::uint8_t kind_byte =
-        static_cast<std::uint8_t>(handle >> kKindShift);
+        static_cast<std::uint32_t>((handle >> kGenerationShift) & kGenerationLimit);
+    const std::uint8_t kind_byte = static_cast<std::uint8_t>(handle >> kKindShift);
     if (handle == kInvalidHandle || index >= capacity_ ||
         kind_byte != static_cast<std::uint8_t>(kind))
       return false;
@@ -106,8 +103,10 @@ class HandleTable {
       ++stale_rejections_;
       return false;
     }
-    if (!slot.live || slot.kind != kind) return false;
-    if (out) *out = slot.payload;
+    if (!slot.live || slot.kind != kind)
+      return false;
+    if (out)
+      *out = slot.payload;
     return true;
   }
 
@@ -116,10 +115,8 @@ class HandleTable {
   bool release(std::uint64_t handle) {
     const std::uint32_t index = static_cast<std::uint32_t>(handle);
     const std::uint32_t generation =
-        static_cast<std::uint32_t>((handle >> kGenerationShift) &
-                                   kGenerationLimit);
-    const std::uint8_t kind_byte =
-        static_cast<std::uint8_t>(handle >> kKindShift);
+        static_cast<std::uint32_t>((handle >> kGenerationShift) & kGenerationLimit);
+    const std::uint8_t kind_byte = static_cast<std::uint8_t>(handle >> kKindShift);
     if (handle == kInvalidHandle || index >= capacity_ ||
         kind_byte < static_cast<std::uint8_t>(HandleKind::World) ||
         kind_byte > static_cast<std::uint8_t>(HandleKind::ItemStack))
@@ -146,27 +143,33 @@ class HandleTable {
     return true;
   }
 
-  std::size_t live() const { return live_; }
-  std::size_t capacity() const { return capacity_; }
+  std::size_t live() const {
+    return live_;
+  }
+  std::size_t capacity() const {
+    return capacity_;
+  }
 
   // Well-formed handles whose generation no longer matches the slot. This
   // counts a freed handle used again, which is the aliasing case the plan
   // says must fail closed. Malformed handles are refused too, but this
   // counter is about staleness, not fuzzing.
-  std::uint64_t stale_rejections() const { return stale_rejections_; }
+  std::uint64_t stale_rejections() const {
+    return stale_rejections_;
+  }
 
   // Slots removed by generation exhaustion. Their old handles stay refused
   // forever and `allocate` never returns a handle for them.
-  std::size_t retired_slots() const { return retired_; }
+  std::size_t retired_slots() const {
+    return retired_;
+  }
 
   static constexpr std::uint32_t kGenerationShift = 32;
   static constexpr std::uint32_t kKindShift = 56;
 
- private:
-  static constexpr std::uint32_t kNoIndex =
-      std::numeric_limits<std::uint32_t>::max();
-  static constexpr std::size_t kMaxCapacity =
-      std::numeric_limits<std::uint32_t>::max();
+private:
+  static constexpr std::uint32_t kNoIndex = std::numeric_limits<std::uint32_t>::max();
+  static constexpr std::size_t kMaxCapacity = std::numeric_limits<std::uint32_t>::max();
 
   struct Slot {
     std::uintptr_t payload = 0;
@@ -186,8 +189,7 @@ class HandleTable {
     return capacity;
   }
 
-  static std::uint64_t encode(HandleKind kind, std::uint32_t generation,
-                              std::uint32_t index) {
+  static std::uint64_t encode(HandleKind kind, std::uint32_t generation, std::uint32_t index) {
     return (static_cast<std::uint64_t>(kind) << kKindShift) |
            (static_cast<std::uint64_t>(generation) << kGenerationShift) |
            static_cast<std::uint64_t>(index);
@@ -201,4 +203,4 @@ class HandleTable {
   mutable std::uint64_t stale_rejections_ = 0;
 };
 
-}  // namespace mc::bridge
+} // namespace mc::bridge

@@ -208,48 +208,64 @@ bool json_string_at(const std::string& text, std::size_t quote, std::string* out
       return false;
     const char e = text[i++];
     switch (e) {
-      case '"': value.push_back('"'); break;
-      case '\\': value.push_back('\\'); break;
-      case '/': value.push_back('/'); break;
-      case 'b': value.push_back('\b'); break;
-      case 'f': value.push_back('\f'); break;
-      case 'n': value.push_back('\n'); break;
-      case 'r': value.push_back('\r'); break;
-      case 't': value.push_back('\t'); break;
-      case 'u': {
-        if (i + 4 > text.size())
+    case '"':
+      value.push_back('"');
+      break;
+    case '\\':
+      value.push_back('\\');
+      break;
+    case '/':
+      value.push_back('/');
+      break;
+    case 'b':
+      value.push_back('\b');
+      break;
+    case 'f':
+      value.push_back('\f');
+      break;
+    case 'n':
+      value.push_back('\n');
+      break;
+    case 'r':
+      value.push_back('\r');
+      break;
+    case 't':
+      value.push_back('\t');
+      break;
+    case 'u': {
+      if (i + 4 > text.size())
+        return false;
+      std::uint32_t cp = 0;
+      for (int k = 0; k < 4; ++k) {
+        const int d = hex_value(text[i++]);
+        if (d < 0)
           return false;
-        std::uint32_t cp = 0;
+        cp = (cp << 4) | static_cast<std::uint32_t>(d);
+      }
+      if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= text.size() && text[i] == '\\' &&
+          text[i + 1] == 'u') {
+        const std::size_t save = i;
+        i += 2;
+        std::uint32_t lo = 0;
+        bool ok = true;
         for (int k = 0; k < 4; ++k) {
           const int d = hex_value(text[i++]);
-          if (d < 0)
-            return false;
-          cp = (cp << 4) | static_cast<std::uint32_t>(d);
-        }
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 <= text.size() && text[i] == '\\' &&
-            text[i + 1] == 'u') {
-          const std::size_t save = i;
-          i += 2;
-          std::uint32_t lo = 0;
-          bool ok = true;
-          for (int k = 0; k < 4; ++k) {
-            const int d = hex_value(text[i++]);
-            if (d < 0) {
-              ok = false;
-              break;
-            }
-            lo = (lo << 4) | static_cast<std::uint32_t>(d);
+          if (d < 0) {
+            ok = false;
+            break;
           }
-          if (ok && lo >= 0xDC00 && lo <= 0xDFFF)
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-          else
-            i = save;
+          lo = (lo << 4) | static_cast<std::uint32_t>(d);
         }
-        append_utf8(&value, cp);
-        break;
+        if (ok && lo >= 0xDC00 && lo <= 0xDFFF)
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+        else
+          i = save;
       }
-      default:
-        return false;
+      append_utf8(&value, cp);
+      break;
+    }
+    default:
+      return false;
     }
   }
   return false;
@@ -267,8 +283,7 @@ bool find_json_string_field(const std::string& text, std::string_view key, std::
     from = at + 1;
     if (at > 0) {
       const char prev = text[at - 1];
-      if (prev != '{' && prev != ',' && prev != ' ' && prev != '\n' && prev != '\t' &&
-          prev != '\r')
+      if (prev != '{' && prev != ',' && prev != ' ' && prev != '\n' && prev != '\t' && prev != '\r')
         continue;
     }
     std::size_t i = at + needle.size();
@@ -293,8 +308,7 @@ bool find_json_string_field(const std::string& text, std::string_view key, std::
 }
 
 bool valid_digest(const std::string& hash) {
-  return hash.size() == 40 &&
-         hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+  return hash.size() == 40 && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
 struct IndexObject {
@@ -303,8 +317,7 @@ struct IndexObject {
 };
 
 bool read_index_objects(const AssetCacheManifest& manifest,
-                        std::unordered_map<std::string, IndexObject>* out,
-                        std::string* error) {
+                        std::unordered_map<std::string, IndexObject>* out, std::string* error) {
   if (manifest.source_store.empty() || manifest.asset_index.empty() ||
       manifest.asset_index.find_first_not_of(
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
@@ -344,8 +357,7 @@ bool read_index_objects(const AssetCacheManifest& manifest,
     if (hash == nullptr || !hash->is_string() || !valid_digest(hash->as_string()) ||
         size == nullptr || !size->is_number() || size->as_int() < 0)
       continue;
-    (*out)[kv.first] =
-        IndexObject{hash->as_string(), static_cast<std::uint64_t>(size->as_int())};
+    (*out)[kv.first] = IndexObject{hash->as_string(), static_cast<std::uint64_t>(size->as_int())};
   }
   return true;
 }
@@ -357,8 +369,8 @@ bool read_index_object(const AssetCacheManifest& manifest, const IndexObject& ob
       *error = "installed object metadata is invalid";
     return false;
   }
-  const fs::path path = fs::path(manifest.source_store) / "objects" /
-                        object.hash.substr(0, 2) / object.hash;
+  const fs::path path =
+      fs::path(manifest.source_store) / "objects" / object.hash.substr(0, 2) / object.hash;
   std::string data;
   if (!read_file_bytes(path, &data, max_bytes)) {
     if (error != nullptr)
@@ -395,10 +407,9 @@ bool read_manifest_text(const AssetCacheManifest& manifest, const std::string& p
 // assets/minecraft/textures/font/accented.png.
 std::string font_texture_path(std::string_view id) {
   const std::size_t colon = id.find(':');
-  const std::string ns = colon == std::string_view::npos ? "minecraft"
-                                                         : std::string(id.substr(0, colon));
-  const std::string path =
-      std::string(colon == std::string_view::npos ? id : id.substr(colon + 1));
+  const std::string ns =
+      colon == std::string_view::npos ? "minecraft" : std::string(id.substr(0, colon));
+  const std::string path = std::string(colon == std::string_view::npos ? id : id.substr(colon + 1));
   return "assets/" + ns + "/textures/" + path;
 }
 
@@ -414,8 +425,8 @@ void add_bitmap_provider(MenuAssets* assets, const pj::J& provider) {
   if (!read_manifest_text(assets->manifest, path, &bytes, &error))
     return;
   FontSheet sheet;
-  if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(),
-                  &sheet.image, &error) ||
+  if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &sheet.image,
+                  &error) ||
       sheet.image.width <= 0 || sheet.image.height <= 0)
     return;
   int cell_h = 8;
@@ -429,8 +440,7 @@ void add_bitmap_provider(MenuAssets* assets, const pj::J& provider) {
     return;
   const int sheet_index = static_cast<int>(assets->font_sheets.size());
   const auto& rows = chars->array_items();
-  const int row_count =
-      std::min(static_cast<int>(rows.size()), sheet.image.height / cell_h);
+  const int row_count = std::min(static_cast<int>(rows.size()), sheet.image.height / cell_h);
   bool added = false;
   for (int row = 0; row < row_count; ++row) {
     if (!rows[row].is_string())
@@ -450,8 +460,9 @@ void add_bitmap_provider(MenuAssets* assets, const pj::J& provider) {
       int right = -1;
       for (int gx = cell_w - 1; gx >= 0 && right < 0; --gx) {
         for (int gy = 0; gy < cell_h; ++gy) {
-          if (sheet.image.rgba[(static_cast<std::size_t>(sy + gy) * sheet.image.width +
-                                sx + gx) * 4 + 3] != 0) {
+          if (sheet.image
+                  .rgba[(static_cast<std::size_t>(sy + gy) * sheet.image.width + sx + gx) * 4 +
+                        3] != 0) {
             right = gx;
             break;
           }
@@ -474,8 +485,7 @@ void add_bitmap_provider(MenuAssets* assets, const pj::J& provider) {
     assets->font_sheets.push_back(std::move(sheet));
 }
 
-bool inflate_raw(const char* data, std::size_t size, std::size_t raw_size,
-                 std::string* out) {
+bool inflate_raw(const char* data, std::size_t size, std::size_t raw_size, std::string* out) {
   if (raw_size > (96ull << 20) || size > 0xFFFFFFFFull)
     return false;
   out->assign(raw_size, '\0');
@@ -588,8 +598,7 @@ bool parse_unifont(const std::string& hex, std::unordered_map<std::uint32_t, Uni
       --finish;
     if (finish > begin) {
       const std::size_t colon = hex.find(':', begin);
-      if (colon != std::string::npos && colon < finish && colon > begin &&
-          colon - begin <= 6) {
+      if (colon != std::string::npos && colon < finish && colon > begin && colon - begin <= 6) {
         std::uint32_t cp = 0;
         bool ok = true;
         for (std::size_t k = begin; k < colon; ++k) {
@@ -604,8 +613,7 @@ bool parse_unifont(const std::string& hex, std::unordered_map<std::uint32_t, Uni
         const std::size_t data_len = finish > data_start ? finish - data_start : 0;
         // One hex digit row of four pixels over sixteen rows: line length is
         // 16 * width / 4 = 4 * width.
-        if (ok && cp <= 0x10FFFF && data_len >= 32 && data_len % 16 == 0 &&
-            data_len <= 512) {
+        if (ok && cp <= 0x10FFFF && data_len >= 32 && data_len % 16 == 0 && data_len <= 512) {
           const int width = static_cast<int>(data_len / 4);
           if (width == 8 || width == 16 || width == 24 || width == 32) {
             const int row_chars = width / 4;
@@ -640,8 +648,7 @@ bool parse_unifont(const std::string& hex, std::unordered_map<std::uint32_t, Uni
                 UniGlyph glyph;
                 const int glyph_w = right - left + 1;
                 const int shift = width - 1 - right;
-                const std::uint32_t keep =
-                    glyph_w >= 32 ? 0xFFFFFFFFu : ((1u << glyph_w) - 1u);
+                const std::uint32_t keep = glyph_w >= 32 ? 0xFFFFFFFFu : ((1u << glyph_w) - 1u);
                 for (int r = 0; r < 16; ++r)
                   glyph.rows[r] = (raw[r] >> shift) & keep;
                 glyph.left = static_cast<std::uint8_t>(left);
@@ -742,8 +749,7 @@ bool language_meta(const std::string& json, std::string* name, std::string* regi
 
 } // namespace
 
-bool load_menu_assets(const std::string& where, const std::string& cache_root,
-                      MenuAssets* out) {
+bool load_menu_assets(const std::string& where, const std::string& cache_root, MenuAssets* out) {
   MenuAssets assets;
   assets.panorama_speed = install_panorama_speed(resolve_install_root(where));
   const std::string root = cache_root.empty() ? default_asset_cache_root() : cache_root;
@@ -761,10 +767,8 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
         {std::string(kGui) + "title/minecraft.png", &assets.wordmark},
         {std::string(kGui) + "title/edition.png", &assets.edition},
         {std::string(kGui) + "sprites/widget/button.png", &assets.button},
-        {std::string(kGui) + "sprites/widget/button_highlighted.png",
-         &assets.button_highlighted},
-        {std::string(kGui) + "sprites/widget/button_disabled.png",
-         &assets.button_disabled},
+        {std::string(kGui) + "sprites/widget/button_highlighted.png", &assets.button_highlighted},
+        {std::string(kGui) + "sprites/widget/button_disabled.png", &assets.button_disabled},
         {std::string(kGui) + "sprites/widget/text_field.png", &assets.text_field},
         {std::string(kGui) + "menu_list_background.png", &assets.list_background},
         {std::string(kGui) + "header_separator.png", &assets.header_separator},
@@ -773,8 +777,7 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
         {std::string(kGui) + "sprites/icon/news.png", &assets.news_icon},
         {std::string(kGui) + "sprites/friends/friends.png", &assets.friends_icon},
         {std::string(kGui) + "sprites/icon/language.png", &assets.language_icon},
-        {std::string(kGui) + "sprites/icon/accessibility.png",
-         &assets.accessibility_icon},
+        {std::string(kGui) + "sprites/icon/accessibility.png", &assets.accessibility_icon},
         {std::string(kTextures) + "font/ascii.png", &assets.font.image},
     };
     for (const Needed& item : needed) {
@@ -787,8 +790,8 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
       if (!read_installed_asset(manifest, *entry, &bytes, &last_error))
         return false;
       std::string error;
-      if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(),
-                      item.image, &error)) {
+      if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), item.image,
+                      &error)) {
         last_error = item.path + ": " + error;
         return false;
       }
@@ -798,16 +801,14 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
     // and text-field textures above.
     const Needed optional[] = {
         {std::string(kGui) + "sprites/widget/slider.png", &assets.slider},
-        {std::string(kGui) + "sprites/widget/slider_highlighted.png",
-         &assets.slider_highlighted},
+        {std::string(kGui) + "sprites/widget/slider_highlighted.png", &assets.slider_highlighted},
         {std::string(kGui) + "sprites/widget/slider_handle.png", &assets.slider_handle},
         {std::string(kGui) + "sprites/widget/slider_handle_highlighted.png",
          &assets.slider_handle_highlighted},
         {std::string(kGui) + "sprites/widget/text_field_highlighted.png",
          &assets.text_field_highlighted},
         {std::string(kGui) + "sprites/widget/scroller.png", &assets.scroller},
-        {std::string(kGui) + "sprites/widget/scroller_background.png",
-         &assets.scroller_background},
+        {std::string(kGui) + "sprites/widget/scroller_background.png", &assets.scroller_background},
     };
     for (const Needed& item : optional) {
       const AssetCacheFile* entry = find_asset_cache_file(manifest, item.path);
@@ -818,8 +819,8 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
         return false;
       std::string error;
       Image decoded;
-      if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(),
-                      &decoded, &error)) {
+      if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &decoded,
+                      &error)) {
         // A widget sprite this version cannot decode is skipped so the rest
         // of the menu still loads; required textures above stay strict.
         continue;
@@ -827,8 +828,8 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
       *item.image = std::move(decoded);
     }
     for (int i = 0; i < 6; ++i) {
-      const std::string path = std::string(kGui) + "title/background/panorama_" +
-                               std::to_string(i) + ".png";
+      const std::string path =
+          std::string(kGui) + "title/background/panorama_" + std::to_string(i) + ".png";
       const AssetCacheFile* entry = find_asset_cache_file(manifest, path);
       if (entry == nullptr) {
         last_error = "asset cache has no " + path;
@@ -839,9 +840,10 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
         return false;
       std::string error;
       if (!decode_png(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(),
-                      &assets.panorama[i], &error) || assets.panorama[i].width <= 1 ||
-          assets.panorama[i].height <= 1) {
-        if (error.empty()) error = "missing installed panorama";
+                      &assets.panorama[i], &error) ||
+          assets.panorama[i].width <= 1 || assets.panorama[i].height <= 1) {
+        if (error.empty())
+          error = "missing installed panorama";
         last_error = path + ": " + error;
         return false;
       }
@@ -885,8 +887,8 @@ bool load_menu_assets(const std::string& where, const std::string& cache_root,
   if (!loaded) {
     if (last_error.empty())
       last_error = "no asset cache";
-    assets.error = last_error +
-                   " — run `plusmc-client --prepare-assets` with your Minecraft install";
+    assets.error =
+        last_error + " — run `plusmc-client --prepare-assets` with your Minecraft install";
     assets.panorama_speed = panorama_speed;
     *out = std::move(assets);
     return false;
@@ -938,8 +940,7 @@ bool load_menu_languages(MenuAssets* assets, std::string* error) {
       if (name.size() <= prefix.size() + 5 || name.compare(0, prefix.size(), prefix) != 0 ||
           name.compare(name.size() - 5, 5, ".json") != 0)
         continue;
-      const std::string code =
-          name.substr(prefix.size(), name.size() - prefix.size() - 5);
+      const std::string code = name.substr(prefix.size(), name.size() - prefix.size() - 5);
       if (code.empty() || code == "en_us")
         continue;
       bool safe = true;
@@ -1057,6 +1058,5 @@ bool load_menu_language(MenuAssets* assets, const std::string& code, std::string
   assets->language_code = code;
   return true;
 }
-
 
 } // namespace mc::client

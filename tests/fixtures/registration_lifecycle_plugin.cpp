@@ -18,10 +18,9 @@ int try_registration(const State& state, const char* phase);
 
 void write_probe(const State& state, const char* phase, int on_result, int command_result,
                  int permission_result, int suggestions_result) {
-  std::ofstream out(state.data / (std::string(phase) + ".txt"),
-                    std::ios::binary | std::ios::trunc);
-  out << "on=" << on_result << " command=" << command_result
-      << " permission=" << permission_result << " suggestions=" << suggestions_result << "\n";
+  std::ofstream out(state.data / (std::string(phase) + ".txt"), std::ios::binary | std::ios::trunc);
+  out << "on=" << on_result << " command=" << command_result << " permission=" << permission_result
+      << " suggestions=" << suggestions_result << "\n";
 }
 
 void on_tick(void* opaque, pmc_event*) {
@@ -40,10 +39,11 @@ void on_command(void* opaque, pmc_command* command) {
 void write_permission_probe(const State& state, const char* phase) {
   std::ofstream out(state.data / (std::string(phase) + "-permissions.txt"),
                     std::ios::binary | std::ios::trunc);
-  out << "shared=" << state.api->player_has_permission(
-      state.api->host, "Guest", "registration.on-load")
-      << " new=" << state.api->player_has_permission(
-      state.api->host, "Guest", "registration.replacement") << "\n";
+  out << "shared="
+      << state.api->player_has_permission(state.api->host, "Guest", "registration.on-load")
+      << " new="
+      << state.api->player_has_permission(state.api->host, "Guest", "registration.replacement")
+      << "\n";
 }
 int on_suggestions(void*, const pmc_command_suggestion_request*, pmc_command_suggestion_list*) {
   return PMC_COMMAND_SUGGESTIONS_FALLBACK;
@@ -53,10 +53,10 @@ int try_registration(const State& state, const char* phase) {
   const int on = state.api->on(state.api->host, PMC_EVENT_TICK, &unused_event, nullptr);
   const int command = state.api->command(state.api->host, "lifecycle-extra", "/lifecycle-extra",
                                          &on_command, nullptr);
-  const int permission = state.api->permission_register(
-      state.api->host, "registration.extra", PMC_PERMISSION_DEFAULT_DENY);
-  const int suggestions = state.api->command_suggestions(
-      state.api->host, "lifecycle-probe", &on_suggestions, nullptr);
+  const int permission = state.api->permission_register(state.api->host, "registration.extra",
+                                                        PMC_PERMISSION_DEFAULT_DENY);
+  const int suggestions =
+      state.api->command_suggestions(state.api->host, "lifecycle-probe", &on_suggestions, nullptr);
   write_probe(state, phase, on, command, permission, suggestions);
   return on == -1 && command == -1 && permission == -1 && suggestions == -1 ? 0 : 1;
 }
@@ -79,13 +79,13 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   // writer, making a normal event callback nested inside the on_load stack.
   api->world_set_block(api->host, 0, 64, 0, "minecraft:stone");
   // The outer callback must regain its capability after nested dispatch.
-  if (api->permission_register(api->host, "registration.on-load", state->replacement
-          ? PMC_PERMISSION_DEFAULT_DENY : PMC_PERMISSION_DEFAULT_ALLOW) !=
-          0 ||
+  if (api->permission_register(api->host, "registration.on-load",
+                               state->replacement ? PMC_PERMISSION_DEFAULT_DENY
+                                                  : PMC_PERMISSION_DEFAULT_ALLOW) != 0 ||
       api->command_permission(api->host, "lifecycle-guarded", "/lifecycle-guarded",
                               "registration.on-load", &on_command, state) != 0 ||
       (state->replacement && api->permission_register(api->host, "registration.replacement",
-                                                     PMC_PERMISSION_DEFAULT_ALLOW) != 0) ||
+                                                      PMC_PERMISSION_DEFAULT_ALLOW) != 0) ||
       api->command_suggestions(api->host, "lifecycle-probe", &on_suggestions, nullptr) != 0) {
     delete state;
     *plugin_data = nullptr;
@@ -121,10 +121,19 @@ void on_unload(void* opaque) {
   delete state;
 }
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "registration-lifecycle", "1.0.0", "tests",
-    "Registration is accepted only during on_load", &on_load, &on_enable, &on_disable, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "registration-lifecycle",
+                               "1.0.0",
+                               "tests",
+                               "Registration is accepted only during on_load",
+                               &on_load,
+                               &on_enable,
+                               &on_disable,
+                               &on_unload};
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

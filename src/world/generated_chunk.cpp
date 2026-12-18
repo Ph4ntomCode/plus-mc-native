@@ -583,9 +583,8 @@ uint32_t update_fence_connections(Chunk& chunk, Chunk* const* region) {
         properties += waterlogged ? "true" : "false";
         properties += ",west=";
         properties += west ? "true" : "false";
-        if (chunk.set_block_state(x, y, z,
-                                  BlockStateKey{"minecraft:nether_brick_fence",
-                                                std::move(properties)}))
+        if (chunk.set_block_state(
+                x, y, z, BlockStateKey{"minecraft:nether_brick_fence", std::move(properties)}))
           ++changed;
       }
     }
@@ -651,10 +650,10 @@ void fill_generated_dimension_decorated_chunk(const WgOverworldGenerator& genera
   const auto decorate_source = [&](int i) {
     if (stream == WgDecorationStream::kLegacy)
       decorate_generated_chunk_legacy(generator, region[static_cast<size_t>(i)],
-                                     i == 4 ? stats : nullptr);
+                                      i == 4 ? stats : nullptr);
     else
-      decorate_generated_chunk(generator, region[static_cast<size_t>(i)],
-                               i == 4 ? stats : nullptr, region_chunks);
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], i == 4 ? stats : nullptr,
+                               region_chunks);
   };
   decorate_source(4);
   for (int i = 0; i < 9; ++i) {
@@ -723,8 +722,7 @@ void fill_generated_local_decorated_chunk(const WgOverworldGenerator& generator,
   decorate_generated_chunk(generator, region[4], stats, region_chunks);
   for (int i = 0; i < 9; ++i) {
     if (i != 4)
-      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr,
-                               region_chunks);
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr, region_chunks);
   }
   update_fence_connections(region[4], region_chunks);
   settle_generated_leaf_distances(region[4]);
@@ -733,8 +731,8 @@ void fill_generated_local_decorated_chunk(const WgOverworldGenerator& generator,
   out = std::move(region[4]);
 }
 
-void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0,
-                                 int width, int height, std::vector<Chunk>& out,
+void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0, int width,
+                                 int height, std::vector<Chunk>& out,
                                  const std::shared_ptr<std::atomic<bool>>& cancel) {
   out.clear();
   if (width <= 0 || height <= 0 || generator.table().dimension != WgDimensionKind::kOverworld)
@@ -835,8 +833,7 @@ void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, 
                 const int z = i / in_w;
                 bool ready = true;
                 for (int j = 0; j < in_total; ++j) {
-                  if (colour[static_cast<size_t>(j)] >= c ||
-                      state[static_cast<size_t>(j)] == 2)
+                  if (colour[static_cast<size_t>(j)] >= c || state[static_cast<size_t>(j)] == 2)
                     continue;
                   const int jx = j % in_w;
                   const int jz = j / in_w;

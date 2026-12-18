@@ -39,9 +39,9 @@
 #ifndef SDL_messagebox_h_
 #define SDL_messagebox_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
-#include <SDL3/SDL_video.h>      /* For SDL_Window */
+#include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_video.h> /* For SDL_Window */
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -58,11 +58,11 @@ extern "C" {
  */
 typedef Uint32 SDL_MessageBoxFlags;
 
-#define SDL_MESSAGEBOX_ERROR                    0x00000010u /**< error dialog */
-#define SDL_MESSAGEBOX_WARNING                  0x00000020u /**< warning dialog */
-#define SDL_MESSAGEBOX_INFORMATION              0x00000040u /**< informational dialog */
-#define SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT    0x00000080u /**< buttons placed left to right */
-#define SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT    0x00000100u /**< buttons placed right to left */
+#define SDL_MESSAGEBOX_ERROR                 0x00000010u /**< error dialog */
+#define SDL_MESSAGEBOX_WARNING               0x00000020u /**< warning dialog */
+#define SDL_MESSAGEBOX_INFORMATION           0x00000040u /**< informational dialog */
+#define SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT 0x00000080u /**< buttons placed left to right */
+#define SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT 0x00000100u /**< buttons placed right to left */
 
 /**
  * SDL_MessageBoxButtonData flags.
@@ -82,8 +82,8 @@ typedef Uint32 SDL_MessageBoxButtonFlags;
 typedef struct SDL_MessageBoxButtonData
 {
     SDL_MessageBoxButtonFlags flags;
-    int buttonID;       /**< User defined button id (value returned via SDL_ShowMessageBox) */
-    const char *text;   /**< The UTF-8 button text */
+    int buttonID;     /**< User defined button id (value returned via SDL_ShowMessageBox) */
+    const char *text; /**< The UTF-8 button text */
 } SDL_MessageBoxButtonData;
 
 /**
@@ -107,7 +107,7 @@ typedef enum SDL_MessageBoxColorType
     SDL_MESSAGEBOX_COLOR_BUTTON_BORDER,
     SDL_MESSAGEBOX_COLOR_BUTTON_BACKGROUND,
     SDL_MESSAGEBOX_COLOR_BUTTON_SELECTED,
-    SDL_MESSAGEBOX_COLOR_COUNT                    /**< Size of the colors array of SDL_MessageBoxColorScheme. */
+    SDL_MESSAGEBOX_COLOR_COUNT /**< Size of the colors array of SDL_MessageBoxColorScheme. */
 } SDL_MessageBoxColorType;
 
 /**
@@ -128,14 +128,14 @@ typedef struct SDL_MessageBoxColorScheme
 typedef struct SDL_MessageBoxData
 {
     SDL_MessageBoxFlags flags;
-    SDL_Window *window;                 /**< Parent window, can be NULL */
-    const char *title;                  /**< UTF-8 title */
-    const char *message;                /**< UTF-8 message text */
+    SDL_Window *window;  /**< Parent window, can be NULL */
+    const char *title;   /**< UTF-8 title */
+    const char *message; /**< UTF-8 message text */
 
     int numbuttons;
     const SDL_MessageBoxButtonData *buttons;
 
-    const SDL_MessageBoxColorScheme *colorScheme;   /**< SDL_MessageBoxColorScheme, can be NULL to use system settings */
+    const SDL_MessageBoxColorScheme *colorScheme; /**< SDL_MessageBoxColorScheme, can be NULL to use system settings */
 } SDL_MessageBoxData;
 
 /**
@@ -219,7 +219,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ShowMessageBox(const SDL_MessageBoxData *me
  * \sa SDL_ShowMessageBox
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_ShowSimpleMessageBox(SDL_MessageBoxFlags flags, const char *title, const char *message, SDL_Window *window);
-
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

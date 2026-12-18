@@ -4,8 +4,8 @@
 // writer over `worldgen_structure_piece_table.h`. See the header for the
 // slice's boundary and docs/PHASE4.md for what is pinned against the 26.2
 // server.
-#include "world/installed_templates.h"
 #include "world/worldgen_structure_piece.h"
+#include "world/installed_templates.h"
 #include "world/worldgen_chest_facing.h"
 
 #include <algorithm>
@@ -852,8 +852,7 @@ uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rot
   std::vector<ChestMarker> chest_markers;
   std::vector<std::tuple<int32_t, int32_t, int32_t>> air_markers;
   for (const WgPieceBlock& block : layout.blocks) {
-    const WgState& state =
-        kWgPieceStates[palette[block.state]];
+    const WgState& state = kWgPieceStates[palette[block.state]];
     const XZ offset =
         rotate_pivot(block.x, block.z, rotation, templ.pivot_x, templ.pivot_z, mirror);
     const int32_t world_x = x + offset.x;
@@ -1311,8 +1310,8 @@ NoiseHeights compute_noise_heights(const WgOverworldGenerator& generator, int32_
   constexpr uint8_t kLava = static_cast<uint8_t>(WgNoiseBlock::kLava);
   for (int32_t z = 0; z < 16; ++z) {
     for (int32_t x = 0; x < 16; ++x) {
-      const size_t base =
-          (static_cast<size_t>(x) * 16 + static_cast<size_t>(z)) * static_cast<size_t>(table.height);
+      const size_t base = (static_cast<size_t>(x) * 16 + static_cast<size_t>(z)) *
+                          static_cast<size_t>(table.height);
       int32_t surface = table.min_y;
       int32_t floor = table.min_y;
       bool have_surface = false;
@@ -1397,7 +1396,8 @@ public:
     }
     if (instance_ == nullptr) {
       auto instance = std::make_unique<StructureClimateInstance>();
-      instance->state = std::make_unique<WgRandomState>(key_.seed, key_.table->legacy_random_source);
+      instance->state =
+          std::make_unique<WgRandomState>(key_.seed, key_.table->legacy_random_source);
       instance->sampler = std::make_unique<WgClimateSampler>(*instance->state, *key_.table);
       instance_ = std::move(instance);
     }
@@ -3574,8 +3574,7 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
         static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
     const auto& palette = layout.palettes[palette_index];
     for (const WgPieceBlock& block : layout.blocks) {
-      const WgState& palette_state =
-          kWgPieceStates[palette[block.state]];
+      const WgState& palette_state = kWgPieceStates[palette[block.state]];
       // The generated block list is the template's full volume, with the cells
       // the NBT omits synthesised as air; vanilla's palette only holds the
       // listed (non-air) blocks, so an air row is not a write. Emitting it
@@ -3746,9 +3745,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
       return false;
     };
     for (const WgPieceBlock& block : layout.blocks) {
-      BlockStateKey state{
-          kWgPieceStates[palette[block.state]].name,
-          kWgPieceStates[palette[block.state]].properties};
+      BlockStateKey state{kWgPieceStates[palette[block.state]].name,
+                          kWgPieceStates[palette[block.state]].properties};
       if (!overwrite_air && std::strcmp(state.name.c_str(), "minecraft:air") == 0)
         continue;
       // `BlockIgnoreProcessor.STRUCTURE_BLOCK` runs first.
@@ -5254,8 +5252,7 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   };
   std::vector<Pending> pending;
   for (const WgPieceBlock& block : layout.blocks) {
-    const WgState& state =
-        kWgPieceStates[palette[block.state]];
+    const WgState& state = kWgPieceStates[palette[block.state]];
     const PortalXZ offset = portal_transform(block.x, block.z, start.rotation, start.mirror,
                                              start.pivot_x, start.pivot_z);
     const int32_t world_x = start.x + offset.x;
@@ -5514,8 +5511,7 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
     std::vector<Pending> pending;
     std::vector<Marker> markers;
     for (const WgPieceBlock& block : layout.blocks) {
-      const WgState& state =
-          kWgPieceStates[palette[block.state]];
+      const WgState& state = kWgPieceStates[palette[block.state]];
       const XZ offset = rotate_pivot(block.x, block.z, piece.rotation, piece.templ->pivot_x,
                                      piece.templ->pivot_z);
       const int32_t world_x = piece.x + offset.x;
@@ -11776,8 +11772,7 @@ enum class CachedStartKind : int32_t {
 // alive while a caller is using it even if another thread later trims the map.
 struct SharedStartCaches {
   std::mutex mutex;
-  std::unordered_map<StartCacheKey, std::shared_ptr<const WgJigsawStart>, StartCacheKeyHash>
-      jigsaw;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgJigsawStart>, StartCacheKeyHash> jigsaw;
   std::unordered_map<StartCacheKey, std::shared_ptr<const WgMansionStart>, StartCacheKeyHash>
       mansion;
   std::unordered_map<StartCacheKey, std::shared_ptr<const WgMineshaftStart>, StartCacheKeyHash>
@@ -11795,8 +11790,7 @@ SharedStartCaches& shared_start_caches() {
 
 std::shared_ptr<const WgJigsawStart> cached_jigsaw_start(const WgOverworldGenerator& generator,
                                                          CachedStartKind kind, int32_t chunk_x,
-                                                         int32_t chunk_z,
-                                                         WgClimateSampler& sampler,
+                                                         int32_t chunk_z, WgClimateSampler& sampler,
                                                          WgStructureHeights& heights) {
   SharedStartCaches& caches = shared_start_caches();
   const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
@@ -11862,10 +11856,9 @@ std::shared_ptr<const WgMansionStart> cached_mansion_start(const WgOverworldGene
   return stored;
 }
 
-std::shared_ptr<const WgMineshaftStart> cached_mineshaft_start(const WgOverworldGenerator& generator,
-                                                               int32_t chunk_x, int32_t chunk_z,
-                                                               WgClimateSampler& sampler,
-                                                               WgStructureHeights& heights) {
+std::shared_ptr<const WgMineshaftStart>
+cached_mineshaft_start(const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
+                       WgClimateSampler& sampler, WgStructureHeights& heights) {
   SharedStartCaches& caches = shared_start_caches();
   const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
                           static_cast<int32_t>(CachedStartKind::kMineshaft)};
@@ -11888,9 +11881,9 @@ std::shared_ptr<const WgMineshaftStart> cached_mineshaft_start(const WgOverworld
   return stored;
 }
 
-std::shared_ptr<const WgStrongholdStart> cached_stronghold_start(
-    const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
-    WgClimateSampler& sampler) {
+std::shared_ptr<const WgStrongholdStart>
+cached_stronghold_start(const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
+                        WgClimateSampler& sampler) {
   SharedStartCaches& caches = shared_start_caches();
   const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
                           static_cast<int32_t>(CachedStartKind::kStronghold)};
@@ -11913,9 +11906,9 @@ std::shared_ptr<const WgStrongholdStart> cached_stronghold_start(
   return stored;
 }
 
-std::shared_ptr<const WgOceanMonumentStart> cached_ocean_monument_start(
-    const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
-    WgClimateSampler& sampler, WgStructureHeights& heights) {
+std::shared_ptr<const WgOceanMonumentStart>
+cached_ocean_monument_start(const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
+                            WgClimateSampler& sampler, WgStructureHeights& heights) {
   SharedStartCaches& caches = shared_start_caches();
   const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
                           static_cast<int32_t>(CachedStartKind::kOceanMonument)};

@@ -88,8 +88,7 @@ using PluginPermissionOverrides = std::map<std::string, std::map<std::string, in
 // empty override set. Malformed, oversized, or invalid files fail as a whole
 // and leave `out` unchanged.
 bool load_plugin_permission_overrides(const std::filesystem::path& path,
-                                      PluginPermissionOverrides* out,
-                                      std::string* error);
+                                      PluginPermissionOverrides* out, std::string* error);
 
 // Case-insensitive name membership over a player list (offline mode has no
 // authoritative uuid to match on, so names are the practical key).

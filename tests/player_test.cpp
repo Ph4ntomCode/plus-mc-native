@@ -27,8 +27,8 @@ void check(bool condition, const char* message) {
 
 void check_near(double actual, double expected, double tolerance, const char* message) {
   if (std::fabs(actual - expected) > tolerance) {
-    std::fprintf(stderr, "FAIL: %s (got %.6f, expected %.6f +/- %.6f)\n", message, actual,
-                 expected, tolerance);
+    std::fprintf(stderr, "FAIL: %s (got %.6f, expected %.6f +/- %.6f)\n", message, actual, expected,
+                 tolerance);
     ++failures;
   }
 }
@@ -47,8 +47,7 @@ mc::client::PlayerState on_floor() {
 }
 
 bool find_state_id(const char* name, std::int32_t* out) {
-  const auto id =
-      mc::world::full_block_states().lookup(mc::world::BlockStateKey{name, ""});
+  const auto id = mc::world::full_block_states().lookup(mc::world::BlockStateKey{name, ""});
   if (!id)
     return false;
   *out = *id;
@@ -77,8 +76,7 @@ void check_decoded_chunks() {
   check(mc::client::block_solid_at({stone_chunk}, 15, 15, 15), "the section's far corner is solid");
   check(!mc::client::block_solid_at({stone_chunk}, 0, 16, 0),
         "a y outside the loaded section is air");
-  check(!mc::client::block_solid_at({stone_chunk}, 16, 0, 0),
-        "a chunk outside the batch is air");
+  check(!mc::client::block_solid_at({stone_chunk}, 16, 0, 0), "a chunk outside the batch is air");
 
   mc::client::DecodedChunk air_chunk = stone_chunk;
   air_chunk.sections[0].palette = {air};
@@ -137,8 +135,7 @@ void check_shapes() {
     for (int half = 0; half < 2; ++half) {
       for (int facing = 0; facing < 4; ++facing) {
         const std::string props = std::string("facing=") + facings[facing] +
-                                  ",half=" + (half ? "top" : "bottom") +
-                                  ",shape=" + row.shape;
+                                  ",half=" + (half ? "top" : "bottom") + ",shape=" + row.shape;
         const auto stair = shape_of("minecraft:oak_stairs", props.c_str());
         unsigned mask = 0;
         for (int y = 0; y < 2; ++y) {
@@ -148,9 +145,8 @@ void check_shapes() {
               bool inside = false;
               for (int i = 0; i < stair.count && !inside; ++i) {
                 const auto& box = stair.boxes[i];
-                inside = box.lo[0] <= lo[0] && box.hi[0] >= lo[0] + 0.5 &&
-                         box.lo[1] <= lo[1] && box.hi[1] >= lo[1] + 0.5 &&
-                         box.lo[2] <= lo[2] && box.hi[2] >= lo[2] + 0.5;
+                inside = box.lo[0] <= lo[0] && box.hi[0] >= lo[0] + 0.5 && box.lo[1] <= lo[1] &&
+                         box.hi[1] >= lo[1] + 0.5 && box.lo[2] <= lo[2] && box.hi[2] >= lo[2] + 0.5;
               }
               if (inside)
                 mask |= 1u << (y * 4 + z * 2 + x);
@@ -194,8 +190,8 @@ void check_shapes() {
   };
 
   // The slab's own top is still what a fall lands on.
-  const mc::client::ShapeQuery slab_path = path(
-      mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false"));
+  const mc::client::ShapeQuery slab_path =
+      path(mc::client::block_shape("minecraft:oak_slab", "type=bottom,waterlogged=false"));
   mc::client::PlayerState on_slab;
   on_slab.x = 0.5;
   on_slab.y = 66.0;
@@ -221,8 +217,8 @@ void check_shapes() {
   check(airborne.y < 64.5, "an airborne walk is not stepped onto the slab");
 
   // A straight stair is two of those steps: the base, then the step.
-  const mc::client::ShapeQuery stair_path = path(mc::client::block_shape(
-      "minecraft:oak_stairs", "facing=south,half=bottom,shape=straight"));
+  const mc::client::ShapeQuery stair_path = path(
+      mc::client::block_shape("minecraft:oak_stairs", "facing=south,half=bottom,shape=straight"));
   mc::client::PlayerState up_stair = standing();
   for (int i = 0; i < 60 && up_stair.y < 64.9; ++i)
     mc::client::step_player(&up_stair, walk_into, 1.0 / 60.0, stair_path);
@@ -299,18 +295,17 @@ void check_shapes() {
   const Rect fence_east{{10 / 16.0, 0.0, 6 / 16.0}, {1.0, 1.5, 10 / 16.0}};
   const Rect fence_west{{0.0, 0.0, 6 / 16.0}, {6 / 16.0, 1.5, 10 / 16.0}};
   matches_collision("minecraft:oak_fence",
-                    "east=false,north=false,south=false,waterlogged=false,west=false",
-                    {fence_post}, "a fence with no connections is its post");
+                    "east=false,north=false,south=false,waterlogged=false,west=false", {fence_post},
+                    "a fence with no connections is its post");
   matches_collision("minecraft:oak_fence",
                     "east=false,north=true,south=false,waterlogged=false,west=false",
                     {fence_post, fence_north}, "a fence's north arm");
   matches_collision("minecraft:oak_fence",
                     "east=false,north=true,south=true,waterlogged=false,west=false",
                     {fence_post, fence_north, fence_south}, "a fence's opposite arms");
-  matches_collision("minecraft:oak_fence",
-                    "east=true,north=true,south=true,waterlogged=false,west=true",
-                    {fence_post, fence_north, fence_south, fence_east, fence_west},
-                    "a fence's four arms");
+  matches_collision(
+      "minecraft:oak_fence", "east=true,north=true,south=true,waterlogged=false,west=true",
+      {fence_post, fence_north, fence_south, fence_east, fence_west}, "a fence's four arms");
 
   const Rect wall_post{{4 / 16.0, 0.0, 4 / 16.0}, {12 / 16.0, 1.5, 12 / 16.0}};
   const Rect wall_north{{5 / 16.0, 0.0, 0.0}, {11 / 16.0, 1.5, 4 / 16.0}};
@@ -336,8 +331,8 @@ void check_shapes() {
                     {wall_post, wall_north, wall_south, wall_east, wall_west},
                     "a wall's four tall arms");
   matches_collision("minecraft:cobblestone_wall",
-                    "east=none,north=none,south=none,up=false,waterlogged=false,west=none",
-                    {}, "a wall without its post and arms occupies nothing");
+                    "east=none,north=none,south=none,up=false,waterlogged=false,west=none", {},
+                    "a wall without its post and arms occupies nothing");
   matches_collision("minecraft:cobblestone_wall",
                     "east=none,north=low,south=none,up=false,waterlogged=false,west=none",
                     {wall_north_freestanding}, "a post-less wall arm reaches in further");
@@ -371,21 +366,20 @@ void check_shapes() {
   const Rect pane_east{{9 / 16.0, 0.0, 7 / 16.0}, {1.0, 1.0, 9 / 16.0}};
   const Rect pane_west{{0.0, 0.0, 7 / 16.0}, {7 / 16.0, 1.0, 9 / 16.0}};
   matches_collision("minecraft:glass_pane",
-                    "east=false,north=false,south=false,waterlogged=false,west=false",
-                    {pane_post}, "a pane with no connections is its post");
+                    "east=false,north=false,south=false,waterlogged=false,west=false", {pane_post},
+                    "a pane with no connections is its post");
   matches_collision("minecraft:glass_pane",
                     "east=false,north=true,south=false,waterlogged=false,west=false",
                     {pane_post, pane_north}, "a pane's north arm");
   matches_collision("minecraft:glass_pane",
                     "east=false,north=true,south=true,waterlogged=false,west=false",
                     {pane_post, pane_north, pane_south}, "a pane's opposite arms");
-  matches_collision("minecraft:glass_pane",
-                    "east=true,north=true,south=true,waterlogged=false,west=true",
-                    {pane_post, pane_north, pane_south, pane_east, pane_west},
-                    "a pane's four arms");
+  matches_collision(
+      "minecraft:glass_pane", "east=true,north=true,south=true,waterlogged=false,west=true",
+      {pane_post, pane_north, pane_south, pane_east, pane_west}, "a pane's four arms");
   matches_collision("minecraft:iron_bars",
-                    "east=false,north=false,south=false,waterlogged=false,west=false",
-                    {pane_post}, "iron bars are the same cross as a pane");
+                    "east=false,north=false,south=false,waterlogged=false,west=false", {pane_post},
+                    "iron bars are the same cross as a pane");
 
   // Fence gates (14C-9): closed, a 4-px plane across the whole cell and 1.5
   // tall; open, nothing at all. The plane is thin in the axis the gate faces.
@@ -397,15 +391,13 @@ void check_shapes() {
   matches_collision("minecraft:oak_fence_gate",
                     "facing=east,in_wall=false,open=false,powered=false", {gate_east},
                     "a closed east gate is a 4-px plane running north-south");
-  matches_collision("minecraft:oak_fence_gate",
-                    "facing=north,in_wall=true,open=false,powered=true", {gate_north},
-                    "`in_wall` changes the model, not the collision");
+  matches_collision("minecraft:oak_fence_gate", "facing=north,in_wall=true,open=false,powered=true",
+                    {gate_north}, "`in_wall` changes the model, not the collision");
   matches_collision("minecraft:oak_fence_gate",
                     "facing=north,in_wall=false,open=true,powered=false", {},
                     "an open north gate has no collision");
-  matches_collision("minecraft:oak_fence_gate",
-                    "facing=east,in_wall=true,open=true,powered=true", {},
-                    "an open gate has no collision, in wall or not");
+  matches_collision("minecraft:oak_fence_gate", "facing=east,in_wall=true,open=true,powered=true",
+                    {}, "an open gate has no collision, in wall or not");
 
   // A pane post is a whole block tall, so the walk stops inside its cell and is
   // not stepped over; a closed gate stops at its 4-px plane, and an open one
@@ -437,29 +429,29 @@ void check_shapes() {
   const Rect door_east{{0.0, 0.0, 0.0}, {3 / 16.0, 1.0, 1.0}};
   const Rect door_west{{13 / 16.0, 0.0, 0.0}, {1.0, 1.0, 1.0}};
   matches_collision("minecraft:oak_door",
-                    "facing=north,half=lower,hinge=left,open=false,powered=false",
-                    {door_north}, "a shut north door is a 3-px plane on the south face");
+                    "facing=north,half=lower,hinge=left,open=false,powered=false", {door_north},
+                    "a shut north door is a 3-px plane on the south face");
   matches_collision("minecraft:oak_door",
-                    "facing=south,half=lower,hinge=left,open=false,powered=false",
-                    {door_south}, "a shut south door stands against the north face");
+                    "facing=south,half=lower,hinge=left,open=false,powered=false", {door_south},
+                    "a shut south door stands against the north face");
   matches_collision("minecraft:oak_door",
-                    "facing=east,half=lower,hinge=right,open=false,powered=true",
-                    {door_east}, "a shut east door stands against the west face");
+                    "facing=east,half=lower,hinge=right,open=false,powered=true", {door_east},
+                    "a shut east door stands against the west face");
   matches_collision("minecraft:oak_door",
-                    "facing=west,half=lower,hinge=left,open=false,powered=false",
-                    {door_west}, "a shut west door stands against the east face");
+                    "facing=west,half=lower,hinge=left,open=false,powered=false", {door_west},
+                    "a shut west door stands against the east face");
   matches_collision("minecraft:oak_door",
-                    "facing=north,half=upper,hinge=left,open=false,powered=true",
-                    {door_north}, "the upper half carries the lower half's plane");
+                    "facing=north,half=upper,hinge=left,open=false,powered=true", {door_north},
+                    "the upper half carries the lower half's plane");
   matches_collision("minecraft:iron_door",
-                    "facing=north,half=lower,hinge=left,open=true,powered=false",
-                    {door_east}, "an open left-hinged door swings clockwise");
+                    "facing=north,half=lower,hinge=left,open=true,powered=false", {door_east},
+                    "an open left-hinged door swings clockwise");
   matches_collision("minecraft:iron_door",
-                    "facing=north,half=lower,hinge=right,open=true,powered=false",
-                    {door_west}, "an open right-hinged door swings the other way");
+                    "facing=north,half=lower,hinge=right,open=true,powered=false", {door_west},
+                    "an open right-hinged door swings the other way");
   matches_collision("minecraft:oak_door",
-                    "facing=east,half=upper,hinge=left,open=true,powered=true",
-                    {door_south}, "an open east door's plane lands on the south edge");
+                    "facing=east,half=upper,hinge=left,open=true,powered=true", {door_south},
+                    "an open east door's plane lands on the south edge");
 
   // A shut door's panel is 3 px against the far face, so a walk from the other
   // side passes the cell's face and stops 1.5125 in — where a cube stopped it
@@ -482,8 +474,8 @@ void check_shapes() {
   // `type` and `waterlogged` are model only, and the trapped and ender chests
   // use the same box.
   const Rect chest_box{{1 / 16.0, 0.0, 1 / 16.0}, {15 / 16.0, 14 / 16.0, 15 / 16.0}};
-  matches_collision("minecraft:chest", "facing=north,type=single,waterlogged=false",
-                    {chest_box}, "a chest is the 14-px box vanilla gives it");
+  matches_collision("minecraft:chest", "facing=north,type=single,waterlogged=false", {chest_box},
+                    "a chest is the 14-px box vanilla gives it");
   matches_collision("minecraft:trapped_chest", "facing=east,type=left,waterlogged=true",
                     {chest_box}, "a trapped chest shares the chest's box");
   matches_collision("minecraft:ender_chest", "facing=north,waterlogged=false", {chest_box},
@@ -494,8 +486,7 @@ void check_shapes() {
   // on the floor.
   mc::client::PlayerState at_chest = standing();
   crossed(&at_chest, 20,
-          path(shape_of("minecraft:chest",
-                        "facing=north,type=single,waterlogged=false")));
+          path(shape_of("minecraft:chest", "facing=north,type=single,waterlogged=false")));
   check_near(at_chest.z, 0.7625, 1e-3, "a walk stops at a chest's inset face");
   check_near(at_chest.y, 64.0, 1e-4, "a chest is too tall to step");
 
@@ -544,8 +535,7 @@ void check_reconciliation() {
   mc::client::apply_server_position(&local, server, floor, &agreeing.history, &stats);
   check(stats.applied == 1 && stats.replayed == 0 && stats.snapped == 0,
         "an agreeing packet is applied, not replayed");
-  check_near(local.z, agreeing.end.z, 1e-9,
-             "an agreeing packet leaves the local position alone");
+  check_near(local.z, agreeing.end.z, 1e-9, "an agreeing packet leaves the local position alone");
   check(!agreeing.history.holds(110) && agreeing.history.holds(119),
         "the applied tick is trimmed, the ones after it kept");
 
@@ -561,8 +551,7 @@ void check_reconciliation() {
   server.z = walked.before[10].z + 1.0;
   stats = {};
   mc::client::apply_server_position(&local, server, floor, &walked.history, &stats);
-  check(stats.replayed == 1 && stats.applied == 0,
-        "a disagreeing packet is replayed over");
+  check(stats.replayed == 1 && stats.applied == 0, "a disagreeing packet is replayed over");
   check_near(local.z, expected.z, 1e-6,
              "the replay lands where the server's state plus the input does");
   check(local.z > walked.end.z, "the replay took the server's correction");
@@ -599,8 +588,7 @@ void check_reconciliation() {
   packet.pitch = -4.0f;
   packet.on_ground = true;
   const mc::client::ServerPosition folded = mc::client::fold_relative_position(
-      packet,
-      mc::client::kRelativeX | mc::client::kRelativeZ | mc::client::kRelativeYaw,
+      packet, mc::client::kRelativeX | mc::client::kRelativeZ | mc::client::kRelativeYaw,
       local_fold);
   check_near(folded.x, local_fold.x + 0.25, 1e-9, "a relative x is added to the local x");
   check_near(folded.y, 0.5, 1e-9, "an absolute y replaces the local y");
@@ -683,8 +671,7 @@ int main() {
   jump.jump = true;
   double peak = jumper.y;
   for (int i = 0; i < 120; ++i) {
-    mc::client::step_player(&jumper, i == 0 ? jump : mc::client::PlayerInput{}, 1.0 / 60.0,
-                            floor);
+    mc::client::step_player(&jumper, i == 0 ? jump : mc::client::PlayerInput{}, 1.0 / 60.0, floor);
     peak = std::max(peak, jumper.y);
   }
   check(peak > 64.6, "a jump leaves the floor");

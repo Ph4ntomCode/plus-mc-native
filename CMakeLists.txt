@@ -4234,3 +4234,15 @@ if(BUILD_TESTING)
     message(STATUS "Python3 not found — skipping Python-based tests")
   endif()
 endif()
+
+# Tests that need an external Minecraft data root exit 77 when that input is
+# absent (CI has no data/vanilla). Recognise the repository's skip code for
+# every registered test unless a test chose another one; all other non-zero
+# exits still fail.
+get_property(_plusmc_tests DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY TESTS)
+foreach(_plusmc_test IN LISTS _plusmc_tests)
+  get_test_property(${_plusmc_test} SKIP_RETURN_CODE _plusmc_skip)
+  if(NOT _plusmc_skip)
+    set_tests_properties(${_plusmc_test} PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+endforeach()

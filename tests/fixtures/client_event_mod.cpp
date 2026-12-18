@@ -24,13 +24,11 @@ public:
           host_.log("event-mod tick " + std::to_string(host_.ticks()) + ": " + player_);
         }) != 0)
       return -1;
-    if (ON_EVENT(host_, PMC_CLIENT_EVENT_WORLD_FRAME, {
-          host_.log("event-mod frame world: " + event.value.player);
-        }) != 0)
+    if (ON_EVENT(host_, PMC_CLIENT_EVENT_WORLD_FRAME,
+                 { host_.log("event-mod frame world: " + event.value.player); }) != 0)
       return -1;
-    if (ON_EVENT(host_, PMC_CLIENT_EVENT_MENU_FRAME, {
-          host_.log("event-mod frame menu: " + event.value.player);
-        }) != 0)
+    if (ON_EVENT(host_, PMC_CLIENT_EVENT_MENU_FRAME,
+                 { host_.log("event-mod frame menu: " + event.value.player); }) != 0)
       return -1;
     return 0;
   }

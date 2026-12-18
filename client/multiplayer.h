@@ -12,7 +12,10 @@ public:
   Multiplayer(MenuState& menu, SDL_Window* window, int width, int height,
               const std::filesystem::path& settings);
   void open();
-  void resize(int w, int h) { width = w; height = h; }
+  void resize(int w, int h) {
+    width = w;
+    height = h;
+  }
   void poll();
   bool event(const SDL_Event& event); // true returns to Title
 private:

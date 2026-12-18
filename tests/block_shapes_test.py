@@ -91,6 +91,8 @@ def main() -> int:
         installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        if not wire_client.require_vanilla_data(data):
+            return 77
         log: list[str] = []
         proc = None
         try:

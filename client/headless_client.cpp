@@ -34,10 +34,10 @@ using mc::net::Connection;
 using mc::net::Reader;
 using mc::net::Stream;
 using mc::net::Writer;
-using mc::protocol::State;
 using mc::protocol::checked_packet_id;
 using mc::protocol::clientbound_id;
 using mc::protocol::serverbound_template_id;
+using mc::protocol::State;
 
 constexpr int kProtocol = 777;
 
@@ -151,16 +151,14 @@ bool receive_packet(Stream& io, int threshold, Packet* packet, std::string* erro
   return true;
 }
 
-template <typename Body>
-bool send_packet(Stream& io, int threshold, int id, Body&& body) {
+template <typename Body> bool send_packet(Stream& io, int threshold, int id, Body&& body) {
   Writer packet;
   packet.varint(static_cast<uint32_t>(id));
   body(packet);
   return mc::protocol::write_frame(io, threshold, std::move(packet).take());
 }
 
-bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
-                std::string* error) {
+bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary, std::string* error) {
   Reader reader(body);
   uint32_t entity_id = 0;
   uint8_t hardcore = 0;
@@ -190,11 +188,10 @@ bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
   if (!reader.varint(&max_players) || !reader.varint(&view_distance) ||
       !reader.varint(&simulation_distance) || !reader.u8(&reduced_debug) ||
       !reader.u8(&respawn_screen) || !reader.u8(&limited_crafting) ||
-      !reader.varint(&dimension_type) || !reader.string(&dimension) ||
-      !reader.i64(&hashed_seed) || !reader.u8(&gamemode) || !reader.u8(&previous_gamemode) ||
-      !reader.u8(&debug) || !reader.u8(&flat) || !reader.u8(&has_death) ||
-      !reader.varint(&portal_cooldown) || !reader.varint(&sea_level) ||
-      !reader.u8(&authentication) || !reader.u8(&secure_chat)) {
+      !reader.varint(&dimension_type) || !reader.string(&dimension) || !reader.i64(&hashed_seed) ||
+      !reader.u8(&gamemode) || !reader.u8(&previous_gamemode) || !reader.u8(&debug) ||
+      !reader.u8(&flat) || !reader.u8(&has_death) || !reader.varint(&portal_cooldown) ||
+      !reader.varint(&sea_level) || !reader.u8(&authentication) || !reader.u8(&secure_chat)) {
     *error = "Join Game body is truncated";
     return false;
   }
@@ -253,8 +250,7 @@ bool parse_experience(const std::vector<uint8_t>& body, PlayerVitals* out, std::
   return true;
 }
 
-bool parse_position(const std::vector<uint8_t>& body, PositionSnapshot* out,
-                    std::string* error) {
+bool parse_position(const std::vector<uint8_t>& body, PositionSnapshot* out, std::string* error) {
   Reader reader(body);
   if (!reader.varint(&out->teleport_id) || !reader.f64(&out->x) || !reader.f64(&out->y) ||
       !reader.f64(&out->z)) {
@@ -307,8 +303,7 @@ bool parse_inventory_slots(const std::vector<uint8_t>& body, int* slots, std::st
   return true;
 }
 
-std::unique_ptr<Connection> connect_to_server(const HeadlessOptions& options,
-                                              std::string* error) {
+std::unique_ptr<Connection> connect_to_server(const HeadlessOptions& options, std::string* error) {
   if (!mc::net::ensure_sockets()) {
     *error = "cannot initialize sockets: " + mc::net::socket_startup_error();
     return nullptr;
@@ -322,8 +317,7 @@ std::unique_ptr<Connection> connect_to_server(const HeadlessOptions& options,
   const std::string port = std::to_string(options.port);
   const int resolved = ::getaddrinfo(options.host.c_str(), port.c_str(), &hints, &addresses);
   if (resolved != 0) {
-    *error = "cannot resolve " + options.host + ": getaddrinfo error " +
-             std::to_string(resolved);
+    *error = "cannot resolve " + options.host + ": getaddrinfo error " + std::to_string(resolved);
     return nullptr;
   }
 
@@ -335,8 +329,8 @@ std::unique_ptr<Connection> connect_to_server(const HeadlessOptions& options,
       last_error = mc::net::last_socket_error();
       continue;
     }
-    if (::connect(fd, address->ai_addr,
-                  static_cast<mc::net::socket_len_t>(address->ai_addrlen)) == 0) {
+    if (::connect(fd, address->ai_addr, static_cast<mc::net::socket_len_t>(address->ai_addrlen)) ==
+        0) {
       break;
     }
     last_error = mc::net::last_socket_error();
@@ -362,8 +356,7 @@ bool acknowledge_keepalive(Stream& io, int threshold, int serverbound_id, const 
     *error = "keep-alive packet is truncated";
     return false;
   }
-  if (!send_packet(io, threshold, serverbound_id,
-                   [payload](Writer& out) { out.i64(payload); })) {
+  if (!send_packet(io, threshold, serverbound_id, [payload](Writer& out) { out.i64(payload); })) {
     *error = "write failed acknowledging keep-alive";
     return false;
   }
@@ -487,7 +480,8 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
       std::vector<KnownPack> packs;
       if (!parse_known_packs(packet.body, &packs, &error))
         return fail("configuration: " + error);
-      const auto selected = packs.empty() ? std::optional<KnownPack>() : std::optional(packs.front());
+      const auto selected =
+          packs.empty() ? std::optional<KnownPack>() : std::optional(packs.front());
       if (!send_packet(io, threshold, kSbConfigKnownPacks, [&](Writer& reply) {
             reply.varint(selected ? 1u : 0u);
             if (selected) {
@@ -595,14 +589,13 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
   if (out.chunks <= 0)
     return fail("play entry: server sent no chunks");
   if (out.batch_count != out.chunks)
-    return fail("play entry: batch count " + std::to_string(out.batch_count) +
-                " does not match " + std::to_string(out.chunks) + " chunks");
+    return fail("play entry: batch count " + std::to_string(out.batch_count) + " does not match " +
+                std::to_string(out.chunks) + " chunks");
 
   // The batch ack and Player Loaded are what a real client sends once the
   // loading screen can drop. This server accepts both, and a later streaming
   // implementation will depend on the first one.
-  if (!send_packet(io, threshold, kSbPlayChunkBatch,
-                   [](Writer& packet) { packet.f32(8.0f); }))
+  if (!send_packet(io, threshold, kSbPlayChunkBatch, [](Writer& packet) { packet.f32(8.0f); }))
     return fail("write failed acknowledging the chunk batch");
   if (!send_packet(io, threshold, kSbPlayPlayerLoaded, [](Writer&) {}))
     return fail("write failed sending Player Loaded");
@@ -677,8 +670,8 @@ void LiveSession::close() {
   alive_ = false;
 }
 
-bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
-                       Spawn* spawn, std::string* error) {
+bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store, Spawn* spawn,
+                       std::string* error) {
   if (store == nullptr || spawn == nullptr || error == nullptr)
     return false;
   close();
@@ -784,7 +777,8 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
       std::vector<KnownPack> packs;
       if (!parse_known_packs(packet.body, &packs, &connect_error))
         return fail("configuration: " + connect_error);
-      const auto selected = packs.empty() ? std::optional<KnownPack>() : std::optional(packs.front());
+      const auto selected =
+          packs.empty() ? std::optional<KnownPack>() : std::optional(packs.front());
       if (!send_packet(io, threshold_, kSbConfigKnownPacks, [&](Writer& reply) {
             reply.varint(selected ? 1u : 0u);
             if (selected) {
@@ -895,8 +889,7 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
   // The batch ack and Player Loaded are what a real client sends once the
   // loading screen can drop. The server accepts both, and streaming (the
   // boundary crossings below) starts from the batch they acknowledge.
-  if (!send_packet(io, threshold_, kSbPlayChunkBatch,
-                   [](Writer& packet) { packet.f32(8.0f); }))
+  if (!send_packet(io, threshold_, kSbPlayChunkBatch, [](Writer& packet) { packet.f32(8.0f); }))
     return fail("write failed acknowledging the chunk batch");
   if (!send_packet(io, threshold_, kSbPlayPlayerLoaded, [](Writer&) {}))
     return fail("write failed sending Player Loaded");
@@ -909,8 +902,8 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
 const char* const kStreamClosed = "the server closed the stream";
 
 LiveSession::PollResult LiveSession::poll(ChunkStore* store,
-                                          std::vector<std::pair<int, int>>* dirty,
-                                          double budget_ms, int max_packets) {
+                                          std::vector<std::pair<int, int>>* dirty, double budget_ms,
+                                          int max_packets) {
   PollResult result;
   if (!alive_ || !connection_ || store == nullptr || dirty == nullptr)
     return result;
@@ -953,15 +946,15 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       // A chunk outside the announced cache is one vanilla would drop on
       // arrival; dropping it here is what bounds the held set to the square.
       const int cache_radius = spawn_.radius < 0 ? 0 : spawn_.radius;
-      if (have_centre_ && (std::abs(cx - centre_x_) > cache_radius ||
-                           std::abs(cz - centre_z_) > cache_radius)) {
+      if (have_centre_ &&
+          (std::abs(cx - centre_x_) > cache_radius || std::abs(cz - centre_z_) > cache_radius)) {
         ++result.pruned;
         continue;
       }
       DecodedChunk chunk;
       if (!decode_chunk_data(packet.body.data(), packet.body.size(), &chunk, &read_error)) {
-        error_ = "stream: chunk (" + std::to_string(cx) + "," + std::to_string(cz) +
-                 "): " + read_error;
+        error_ =
+            "stream: chunk (" + std::to_string(cx) + "," + std::to_string(cz) + "): " + read_error;
         alive_ = false;
         break;
       }
@@ -1057,8 +1050,7 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       ++result.acks;
       ++acks_;
     } else if (packet.id == kCbPlayKeepAlive) {
-      if (!acknowledge_keepalive(*transport_, threshold_, kSbPlayKeepAlive, packet,
-                                 &read_error)) {
+      if (!acknowledge_keepalive(*transport_, threshold_, kSbPlayKeepAlive, packet, &read_error)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;
@@ -1262,9 +1254,9 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
     }
 
     if (budget_ms > 0) {
-      const double elapsed = std::chrono::duration<double, std::milli>(
-                                 std::chrono::steady_clock::now() - started)
-                                 .count();
+      const double elapsed =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+              .count();
       if (elapsed >= budget_ms)
         break;
     }
@@ -1311,9 +1303,8 @@ bool LiveSession::send_chat(const std::string& message) {
     error_ = "stream: chat message is over 256 bytes";
     return false;
   }
-  if (!send_packet(*transport_, threshold_, kSbPlayChat, [&](Writer& packet) {
-        packet.string(message);
-      })) {
+  if (!send_packet(*transport_, threshold_, kSbPlayChat,
+                   [&](Writer& packet) { packet.string(message); })) {
     error_ = "stream: write failed sending chat";
     alive_ = false;
     return false;
@@ -1326,8 +1317,7 @@ namespace {
 // The wire's packed block position: 26 bits of x, 26 of z, 12 of y.
 int64_t pack_block_pos(int x, int y, int z) {
   return ((static_cast<int64_t>(x) & 0x3FFFFFF) << 38) |
-         ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) |
-         (static_cast<int64_t>(y) & 0xFFF);
+         ((static_cast<int64_t>(z) & 0x3FFFFFF) << 12) | (static_cast<int64_t>(y) & 0xFFF);
 }
 
 } // namespace
@@ -1418,9 +1408,8 @@ bool LiveSession::click_player_slot(int slot, int button, int click_type) {
     return false;
   if (click_type == kClickPickup && button != 0 && button != 1)
     return false;
-  const std::vector<std::uint8_t> body =
-      write_container_click(0, inventory_.state_id, slot, button, click_type,
-                            inventory_.carried, {});
+  const std::vector<std::uint8_t> body = write_container_click(0, inventory_.state_id, slot, button,
+                                                               click_type, inventory_.carried, {});
   if (!send_packet(*transport_, threshold_, kSbPlayContainerClick,
                    [&body](Writer& packet) { packet.bytes(body); })) {
     error_ = "stream: write failed clicking the player inventory";
@@ -1454,9 +1443,8 @@ bool LiveSession::click_container_slot(int slot, int button, int click_type) {
       changed.emplace_back(slot, ItemStack{});
     }
   }
-  const std::vector<std::uint8_t> body =
-      write_container_click(container_.window, container_.state_id, slot, button, click_type,
-                            carried, changed);
+  const std::vector<std::uint8_t> body = write_container_click(
+      container_.window, container_.state_id, slot, button, click_type, carried, changed);
   if (!send_packet(*transport_, threshold_, kSbPlayContainerClick,
                    [&body](Writer& packet) { packet.bytes(body); })) {
     error_ = "stream: write failed clicking a container slot";
@@ -1501,9 +1489,8 @@ bool LiveSession::set_held_slot(int hotbar_slot) {
     return false;
   if (hotbar_slot < 0 || hotbar_slot >= 9)
     return false;
-  if (!send_packet(*transport_, threshold_, kSbPlayCarriedItem, [&](Writer& packet) {
-        packet.u16(static_cast<uint16_t>(hotbar_slot));
-      })) {
+  if (!send_packet(*transport_, threshold_, kSbPlayCarriedItem,
+                   [&](Writer& packet) { packet.u16(static_cast<uint16_t>(hotbar_slot)); })) {
     error_ = "stream: write failed selecting a hotbar slot";
     alive_ = false;
     return false;

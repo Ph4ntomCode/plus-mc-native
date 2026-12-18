@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "singleplayer.h"
 
-#include "world/container.h"
 #include "assets.h"
 #include "content/installed_jar.h"
 #include "picking.h"
 #include "settings.h"
 #include "sha1.h"
+#include "world/container.h"
 #include "world/item.h"
 #include "world/registry.h"
 #include <algorithm>
@@ -112,13 +112,10 @@ PauseLayout pause_screen_layout(int width, int height) {
   layout.logical_h = height / s;
   layout.ox = (width - layout.logical_w * s) / 2;
   layout.oy = (height - layout.logical_h * s) / 2;
-  layout.grid_x =
-      static_cast<int>(static_cast<float>(layout.logical_w - kPauseGridWidth) * 0.5f);
-  layout.grid_y =
-      static_cast<int>(static_cast<float>(layout.logical_h - kPauseGridHeight) * 0.25f);
+  layout.grid_x = static_cast<int>(static_cast<float>(layout.logical_w - kPauseGridWidth) * 0.5f);
+  layout.grid_y = static_cast<int>(static_cast<float>(layout.logical_h - kPauseGridHeight) * 0.25f);
   const auto place = [&](int lx, int ly, int lw, int lh) {
-    return RectPx{static_cast<float>(layout.ox + lx * s),
-                  static_cast<float>(layout.oy + ly * s),
+    return RectPx{static_cast<float>(layout.ox + lx * s), static_cast<float>(layout.oy + ly * s),
                   static_cast<float>(lw * s), static_cast<float>(lh * s)};
   };
   layout.back = place(layout.grid_x + 4, layout.grid_y + 50, 204, 20);
@@ -161,24 +158,24 @@ bool pause_focus_enabled(int focus) {
 
 int pause_action_caption_key(int action) {
   switch (action) {
-    case kPauseActionAdvancements:
-      return 0;
-    case kPauseActionStatistics:
-      return 1;
-    case kPauseActionReportBugs:
-      return 2;
-    case kPauseActionFeedback:
-      return 3;
-    case kPauseActionFriends:
-      return 4;
-    case kPauseActionPlayerReporting:
-      return 5;
-    case kPauseActionOptions:
-      return 6;
-    case kPauseActionWorldOptions:
-      return 7;
-    default:
-      return -1;
+  case kPauseActionAdvancements:
+    return 0;
+  case kPauseActionStatistics:
+    return 1;
+  case kPauseActionReportBugs:
+    return 2;
+  case kPauseActionFeedback:
+    return 3;
+  case kPauseActionFriends:
+    return 4;
+  case kPauseActionPlayerReporting:
+    return 5;
+  case kPauseActionOptions:
+    return 6;
+  case kPauseActionWorldOptions:
+    return 7;
+  default:
+    return -1;
   }
 }
 
@@ -299,8 +296,7 @@ void Singleplayer::ensure_pause_icons(SDL_Renderer* renderer, const MenuAssets& 
     if (!image.valid())
       continue;
     SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                             SDL_TEXTUREACCESS_STATIC, image.width,
-                                             image.height);
+                                             SDL_TEXTUREACCESS_STATIC, image.width, image.height);
     if (texture == nullptr)
       continue;
     SDL_UpdateTexture(texture, nullptr, image.rgba.data(), image.width * 4);
@@ -526,8 +522,8 @@ RectPx Singleplayer::row(int i) const {
   int s = menu_scale(width, height);
   return {width * .5f - 126 * s, height * .5f + (i * 23 - 78) * s, 252.f * s, 20.f * s};
 }
-void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources,
-                           const LocalWorld& world, const PlayerState& p, int chunks) {
+void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources, const LocalWorld& world,
+                           const PlayerState& p, int chunks) {
   int s = menu_scale(width, height);
   const bool vanilla =
       resources != nullptr && resources->assets != nullptr && resources->assets->vanilla;
@@ -546,8 +542,7 @@ void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources,
     else
       draw_text(r, x, y, value, s, color);
   };
-  const auto centered = [&](int y, const std::string& value,
-                            Rgb8 color = Rgb8{255, 255, 255}) {
+  const auto centered = [&](int y, const std::string& value, Rgb8 color = Rgb8{255, 255, 255}) {
     text((width - measure(value)) / 2, y, value, color);
   };
   // Pause and biome rows use the game's real widget sprites and font when the
@@ -581,8 +576,8 @@ void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources,
     auto coord = [](double x) { return std::to_string(int(std::floor(x))); };
     text(6 * s, 6 * s, dim + " / " + display(world.biome()), {255, 255, 255});
     text(6 * s, 18 * s,
-         coord(p.x) + "  " + coord(p.y) + "  " + coord(p.z) + "    " +
-             std::to_string(chunks) + " chunks",
+         coord(p.x) + "  " + coord(p.y) + "  " + coord(p.z) + "    " + std::to_string(chunks) +
+             " chunks",
          {239, 239, 239});
     text(6 * s, 30 * s,
          world.flying ? "F Walk   Space / Ctrl Fly   Esc Menu" : "F Fly   B Biomes   Esc Menu",
@@ -693,20 +688,24 @@ void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources,
       int tip_action = -1;
       if (pause_hover_action >= 0 && !pause_action_enabled(pause_hover_action))
         tip_action = pause_hover_action;
-      else if (pause_focus_visible && focused_action >= 0 &&
-               !pause_action_enabled(focused_action))
+      else if (pause_focus_visible && focused_action >= 0 && !pause_action_enabled(focused_action))
         tip_action = focused_action;
       if (tip_action >= 0) {
-        static constexpr const char* kTipKeys[8] = {
-            "gui.advancements", "gui.stats", "menu.reportBugs", "menu.sendFeedback",
-            "gui.friends.open.tooltip", "menu.playerReporting.no_players", "menu.options",
-            "options.worldOptions.button"};
+        static constexpr const char* kTipKeys[8] = {"gui.advancements",
+                                                    "gui.stats",
+                                                    "menu.reportBugs",
+                                                    "menu.sendFeedback",
+                                                    "gui.friends.open.tooltip",
+                                                    "menu.playerReporting.no_players",
+                                                    "menu.options",
+                                                    "options.worldOptions.button"};
         static constexpr const char* kTipEnglish[8] = {
-            "Advancements", "Statistics", "Report Bugs", "Give Feedback", "Friends",
-            "There are no players to report in this world", "Options...", "World Options..."};
+            "Advancements",  "Statistics",      "Report Bugs",
+            "Give Feedback", "Friends",         "There are no players to report in this world",
+            "Options...",    "World Options..."};
         const int key_index = pause_action_caption_key(tip_action);
-        std::string tip_text = key_index >= 0 ? label(kTipKeys[key_index], kTipEnglish[key_index])
-                                               : std::string();
+        std::string tip_text =
+            key_index >= 0 ? label(kTipKeys[key_index], kTipEnglish[key_index]) : std::string();
         if (!tip_text.empty() && tip_action != kPauseActionPlayerReporting)
           tip_text += ": " + label("options.narrator.notavailable", "Not Available");
         if (!tip_text.empty()) {
@@ -757,8 +756,7 @@ void Singleplayer::overlay(SDL_Renderer* r, const MenuResources* resources,
     SDL_RenderFillRect(r, nullptr);
     auto list = matches();
     int count = std::min(page, int(list.size()) - first);
-    centered(height / 2 - 103 * s,
-             "Find a Biome   " + std::to_string(list.size()) + " matches");
+    centered(height / 2 - 103 * s, "Find a Biome   " + std::to_string(list.size()) + " matches");
     centered(height / 2 - 90 * s, "Search  " + query + "_", {166, 231, 184});
     if (count == 0)
       centered(height / 2, "No matching biomes");
@@ -808,14 +806,14 @@ bool Singleplayer::play_event(const SDL_Event& e, LocalWorld& world, PlayerState
       if (!pause_action_enabled(action))
         return; // Disabled controls never run; hover shows the reason.
       switch (action) {
-        case kPauseActionBack:
-          show(Play);
-          break;
-        case kPauseActionQuit:
-          leave = world.save();
-          break;
-        default:
-          break;
+      case kPauseActionBack:
+        show(Play);
+        break;
+      case kPauseActionQuit:
+        leave = world.save();
+        break;
+      default:
+        break;
       }
     };
     if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -828,51 +826,49 @@ bool Singleplayer::play_event(const SDL_Event& e, LocalWorld& world, PlayerState
       pause_mouse_y = y;
       const int hit = pause_action_at(layout, x, y);
       pause_hover_action = hit;
-      if (!motion && e.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
-          pause_action_enabled(hit))
+      if (!motion && e.button.button == SDL_BUTTON_LEFT && hit >= 0 && pause_action_enabled(hit))
         activate(hit);
       return true;
     }
     if (e.type == SDL_EVENT_KEY_DOWN) {
       switch (key) {
-        case SDLK_DOWN:
-          pause_focus = pause_focus_step(pause_focus, 1, false);
-          pause_focus_visible = true;
+      case SDLK_DOWN:
+        pause_focus = pause_focus_step(pause_focus, 1, false);
+        pause_focus_visible = true;
+        pause_status.clear();
+        break;
+      case SDLK_UP:
+        pause_focus = pause_focus_step(pause_focus, -1, false);
+        pause_focus_visible = true;
+        pause_status.clear();
+        break;
+      case SDLK_LEFT:
+      case SDLK_RIGHT:
+        pause_focus = pause_focus_step(pause_focus, key == SDLK_RIGHT ? 1 : -1, false);
+        pause_focus_visible = true;
+        pause_status.clear();
+        break;
+      case SDLK_TAB: {
+        const int step = (e.key.mod & SDL_KMOD_SHIFT) ? -1 : 1;
+        pause_focus = pause_focus_step(pause_focus, step, true);
+        pause_focus_visible = true;
+        pause_status.clear();
+        break;
+      }
+      case SDLK_RETURN:
+      case SDLK_KP_ENTER:
+      case SDLK_SPACE:
+        if (pause_focus_visible) {
           pause_status.clear();
-          break;
-        case SDLK_UP:
-          pause_focus = pause_focus_step(pause_focus, -1, false);
+          const int action = pause_focus_action(pause_focus, pause_icon_focus);
+          if (pause_action_enabled(action))
+            activate(action);
+        } else {
           pause_focus_visible = true;
-          pause_status.clear();
-          break;
-        case SDLK_LEFT:
-        case SDLK_RIGHT:
-          pause_focus =
-              pause_focus_step(pause_focus, key == SDLK_RIGHT ? 1 : -1, false);
-          pause_focus_visible = true;
-          pause_status.clear();
-          break;
-        case SDLK_TAB: {
-          const int step = (e.key.mod & SDL_KMOD_SHIFT) ? -1 : 1;
-          pause_focus = pause_focus_step(pause_focus, step, true);
-          pause_focus_visible = true;
-          pause_status.clear();
-          break;
         }
-        case SDLK_RETURN:
-        case SDLK_KP_ENTER:
-        case SDLK_SPACE:
-          if (pause_focus_visible) {
-            pause_status.clear();
-            const int action = pause_focus_action(pause_focus, pause_icon_focus);
-            if (pause_action_enabled(action))
-              activate(action);
-          } else {
-            pause_focus_visible = true;
-          }
-          break;
-        default:
-          break;
+        break;
+      default:
+        break;
       }
     }
     return true;
@@ -944,10 +940,10 @@ bool Singleplayer::play_event(const SDL_Event& e, LocalWorld& world, PlayerState
         // block: the inventory screen can move any stack into the hotbar.
         int x, y, z;
         const ItemStack held = inventory.held();
-        auto state = held.empty()
-                         ? std::optional<world::DefaultBlockState>{}
-                         : world::default_block_state(
-                               world::ItemRegistry::instance().name_of(held.item));
+        auto state =
+            held.empty()
+                ? std::optional<world::DefaultBlockState>{}
+                : world::default_block_state(world::ItemRegistry::instance().name_of(held.item));
         if (state && placement_cell(pick, &x, &y, &z) && !block_solid_at(store, x, y, z))
           world.change(x, y, z, state->id);
       }

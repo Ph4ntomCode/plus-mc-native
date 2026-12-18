@@ -87,31 +87,30 @@ std::string json_escape(std::string_view text) {
   out.reserve(text.size() + 8);
   for (const char ch : text) {
     switch (ch) {
-      case '"':
-        out += "\\\"";
-        break;
-      case '\\':
-        out += "\\\\";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        if (static_cast<unsigned char>(ch) < 0x20) {
-          char escaped[7] = {};
-          std::snprintf(escaped, sizeof(escaped), "\\u%04x",
-                        static_cast<unsigned char>(ch));
-          out += escaped;
-        } else {
-          out.push_back(ch);
-        }
-        break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(ch) < 0x20) {
+        char escaped[7] = {};
+        std::snprintf(escaped, sizeof(escaped), "\\u%04x", static_cast<unsigned char>(ch));
+        out += escaped;
+      } else {
+        out.push_back(ch);
+      }
+      break;
     }
   }
   return out;
@@ -152,7 +151,8 @@ bool resolve_root(const std::string& where, fs::path* root, fs::path* jar) {
     if (fs::is_regular_file(given, ec)) {
       *jar = given;
       *root = given.parent_path().parent_path().parent_path();
-      return given.extension() == ".jar" && given.parent_path().parent_path().filename() == "versions";
+      return given.extension() == ".jar" &&
+             given.parent_path().parent_path().filename() == "versions";
     }
     if (fs::is_directory(given, ec)) {
       *root = given;
@@ -179,7 +179,8 @@ bool valid_digest(const std::string& hash) {
 // they live in the game's asset store, addressed by the version's asset index.
 bool panorama_objects(const fs::path& root, const ZipFile& jar, std::vector<fs::path>* objects,
                       std::string* index_id) {
-  if (jar.index_id.empty() || jar.index_id.find_first_not_of(
+  if (jar.index_id.empty() ||
+      jar.index_id.find_first_not_of(
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos)
     return false;
   const auto index = root / "assets" / "indexes" / (jar.index_id + ".json");
@@ -199,8 +200,8 @@ bool panorama_objects(const fs::path& root, const ZipFile& jar, std::vector<fs::
   std::vector<fs::path> found;
   bool complete = true;
   for (int i = 0; i < 6 && complete; ++i) {
-    const std::string name = "minecraft/textures/gui/title/background/panorama_" +
-                             std::to_string(i) + ".png";
+    const std::string name =
+        "minecraft/textures/gui/title/background/panorama_" + std::to_string(i) + ".png";
     const pj::J* meta = all->find(name);
     const pj::J* hash = meta != nullptr ? meta->find("hash") : nullptr;
     if (hash == nullptr || !hash->is_string() || !valid_digest(hash->as_string())) {
@@ -240,8 +241,7 @@ std::string default_asset_cache_root() {
 #endif
 #if defined(__APPLE__)
   if (!home_text.empty())
-    return (fs::path(home_text) / "Library" / "Application Support" / "plusMC" / "assets")
-        .string();
+    return (fs::path(home_text) / "Library" / "Application Support" / "plusMC" / "assets").string();
 #endif
   if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg != nullptr && xdg[0] != '\0')
     return (fs::path(xdg) / "plusmc" / "assets").string();
@@ -259,8 +259,7 @@ std::string asset_cache_dir_for(const std::string& root, const std::string& vers
 }
 
 bool read_asset_cache(const std::string& cache_dir, const std::string& where,
-                      AssetCacheManifest* manifest,
-                      std::string* error) {
+                      AssetCacheManifest* manifest, std::string* error) {
   if (cache_dir.empty()) {
     *error = "no asset cache directory";
     return false;
@@ -312,9 +311,8 @@ bool read_asset_cache(const std::string& cache_dir, const std::string& where,
         return !rel.empty() && *rel.begin() != "..";
       };
       ec.clear();
-      if (inside_cache(snap_jar) && inside_cache(snap_store) &&
-          fs::is_regular_file(snap_jar, ec) && !ec &&
-          fs::is_directory(snap_store, ec) && !ec && snap_store.filename() == "assets" &&
+      if (inside_cache(snap_jar) && inside_cache(snap_store) && fs::is_regular_file(snap_jar, ec) &&
+          !ec && fs::is_directory(snap_store, ec) && !ec && snap_store.filename() == "assets" &&
           snap_store.parent_path().filename() == "source") {
         jar = snap_jar;
         root = snap_store.parent_path();
@@ -340,7 +338,8 @@ bool read_asset_cache(const std::string& cache_dir, const std::string& where,
   std::vector<fs::path> faces;
   std::string index_id;
   if (!out.asset_index.empty() || !out.source->jar.index_id.empty()) {
-    if (!panorama_objects(root, out.source->jar, &faces, &index_id) || index_id != out.asset_index) {
+    if (!panorama_objects(root, out.source->jar, &faces, &index_id) ||
+        index_id != out.asset_index) {
       *error = "installed panorama index missing or changed";
       return false;
     }
@@ -371,7 +370,8 @@ bool read_asset_cache(const std::string& cache_dir, const std::string& where,
     out.files.push_back(std::move(entry));
   }
   for (size_t i = 0; i < faces.size(); ++i) {
-    const auto* entry = find_asset_cache_file(out, std::string(kPanoramaDir) + "panorama_" + std::to_string(i) + ".png");
+    const auto* entry = find_asset_cache_file(out, std::string(kPanoramaDir) + "panorama_" +
+                                                       std::to_string(i) + ".png");
     if (!entry || entry->sha1 != faces[i].filename()) {
       *error = "panorama disagrees with installed index";
       return false;
@@ -392,8 +392,10 @@ const AssetCacheFile* find_asset_cache_file(const AssetCacheManifest& manifest,
 
 bool read_installed_asset(const AssetCacheManifest& manifest, const AssetCacheFile& entry,
                           std::string* bytes, std::string* error) {
-  if (!manifest.asset_index.empty() && entry.path.rfind(std::string(kPanoramaDir) + "panorama_", 0) == 0) {
-    const auto object = fs::path(manifest.source_store) / "objects" / entry.sha1.substr(0, 2) / entry.sha1;
+  if (!manifest.asset_index.empty() &&
+      entry.path.rfind(std::string(kPanoramaDir) + "panorama_", 0) == 0) {
+    const auto object =
+        fs::path(manifest.source_store) / "objects" / entry.sha1.substr(0, 2) / entry.sha1;
     std::error_code ec;
     if (fs::file_size(object, ec) != entry.size || ec || !read_text(object, bytes)) {
       *error = "missing or incomplete installed object for " + entry.path;
@@ -522,8 +524,10 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     *summary = std::move(out);
     return false;
   }
-  if (version == "." || version == ".." || version.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
-      std::string::npos) {
+  if (version == "." || version == ".." ||
+      version.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+          std::string::npos) {
     out.error = "version id has unsafe characters: " + version;
     *summary = std::move(out);
     return false;
@@ -589,8 +593,7 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
         *summary = std::move(out);
         return false;
       }
-      const std::string rel =
-          std::string(kPanoramaDir) + "panorama_" + std::to_string(i) + ".png";
+      const std::string rel = std::string(kPanoramaDir) + "panorama_" + std::to_string(i) + ".png";
       AssetCacheFile entry;
       entry.path = rel;
       entry.size = bytes.size();
@@ -658,8 +661,8 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
       return false;
     }
     for (const fs::path& face : faces) {
-      const fs::path dst = snap_assets / "objects" / face.parent_path().filename() /
-                           face.filename();
+      const fs::path dst =
+          snap_assets / "objects" / face.parent_path().filename() / face.filename();
       fs::create_directories(dst.parent_path(), ec);
       fs::copy_file(face, dst, fs::copy_options::overwrite_existing, ec);
       if (ec) {
@@ -696,8 +699,9 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     if (!first)
       manifest += ",\n";
     first = false;
-    manifest += "    {\"path\": \"" + json_escape(path) + "\", \"size\": " +
-                std::to_string(entry.size) + ", \"sha1\": \"" + entry.sha1 + "\"}";
+    manifest += "    {\"path\": \"" + json_escape(path) +
+                "\", \"size\": " + std::to_string(entry.size) + ", \"sha1\": \"" + entry.sha1 +
+                "\"}";
     bytes_total += entry.size;
   }
   manifest += "\n  ]\n}\n";

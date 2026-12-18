@@ -328,7 +328,10 @@ void test_unbreaking() {
   ItemStack pick = item("minecraft:diamond_pickaxe");
 
   int draws = 0;
-  auto zero = [&] { ++draws; return 0.0; };
+  auto zero = [&] {
+    ++draws;
+    return 0.0;
+  };
   // Without the enchantment every point lands and not one draw is taken.
   CHECK(process_durability_change(plate, 5, true, 500, zero) == 5);
   CHECK(draws == 0);
@@ -375,7 +378,10 @@ void test_unbreaking() {
   // stack is cleared there, so later draws cannot be observed.
   pick.set_enchantment(id, 3);
   draws = 0;
-  auto always_wears = [&] { ++draws; return 0.999; };
+  auto always_wears = [&] {
+    ++draws;
+    return 0.999;
+  };
   CHECK(process_durability_change(pick, 100, false, 2, always_wears) == 2);
   CHECK(draws == 2);
 }

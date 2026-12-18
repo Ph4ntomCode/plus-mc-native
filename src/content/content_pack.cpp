@@ -119,8 +119,8 @@ bool ContentPack::load(const std::filesystem::path& dir, ContentPackReport* repo
   if (list->array_items().empty())
     return refuse(report, "'assets' is empty");
   if (list->array_items().size() > kMaxContentAssets)
-    return refuse(report, "'assets' has more than " + std::to_string(kMaxContentAssets) +
-                              " entries");
+    return refuse(report,
+                  "'assets' has more than " + std::to_string(kMaxContentAssets) + " entries");
 
   std::map<std::string, ContentAsset> by_id;
   std::set<std::string> hashes;
@@ -181,8 +181,8 @@ bool ContentPack::load(const std::filesystem::path& dir, ContentPackReport* repo
   // The manifest the client receives is built here, not copied from the file:
   // ids, hashes and sizes only, sorted by id, with no path and no server detail.
   // Ids and the name cannot contain `"` or `\`, so plain quoting is enough.
-  std::string json = "{\"version\":" + std::to_string(version_) + ",\"name\":\"" + name_ +
-                     "\",\"assets\":[";
+  std::string json =
+      "{\"version\":" + std::to_string(version_) + ",\"name\":\"" + name_ + "\",\"assets\":[";
   for (std::size_t i = 0; i < assets_.size(); ++i) {
     if (i != 0)
       json += ',';

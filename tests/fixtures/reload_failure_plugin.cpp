@@ -2,13 +2,13 @@
 // variant fails at a different stage after reload preflight has succeeded.
 #include "pluginapi/plugin.h"
 
-#include <stdexcept>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <thread>
+#include <stdexcept>
 #include <string>
+#include <thread>
 
 #ifndef PMC_RELOAD_FAILURE_STAGE
 #error "PMC_RELOAD_FAILURE_STAGE must select a candidate failure stage"
@@ -21,9 +21,15 @@ const pmc_host_api* host = nullptr;
 void marker(const char* name) {
   std::ofstream(std::filesystem::path(host->data_dir(host->host)) / name) << "executed\n";
 }
-void on_tick(void*, pmc_event*) { marker("candidate-event-ran"); }
-void on_task(void*) { marker("candidate-task-ran"); }
-void on_async(void*) { marker("candidate-async-ran"); }
+void on_tick(void*, pmc_event*) {
+  marker("candidate-event-ran");
+}
+void on_task(void*) {
+  marker("candidate-task-ran");
+}
+void on_async(void*) {
+  marker("candidate-async-ran");
+}
 void on_probe(void*, pmc_command* command) {
   marker("candidate-command-ran");
   host->reply(host->host, command->reply, "replacement code active");
@@ -47,8 +53,8 @@ int on_load(const pmc_host_api* api, void** data) {
   // The candidate reads a fresh private config snapshot. Refusing it must not
   // replace the predecessor's in-memory values or modify its shared data files.
   const char* greeting = api->config_string(api->host, "greeting");
-  std::ofstream(std::filesystem::path(api->data_dir(api->host)) /
-                "candidate-config-observed") << (greeting != nullptr ? greeting : "<missing>");
+  std::ofstream(std::filesystem::path(api->data_dir(api->host)) / "candidate-config-observed")
+      << (greeting != nullptr ? greeting : "<missing>");
   api->schedule(api->host, 1, 0, &on_task, nullptr);
   api->schedule_async(api->host, &on_async, nullptr);
   *data = nullptr;
@@ -77,9 +83,18 @@ constexpr const char* kName = "not-greeter";
 constexpr const char* kName = "greeter";
 #endif
 
-const pmc_plugin kPlugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, kName, "candidate", "tests",
-    "Deliberately failing native reload replacement.", &on_load, &on_enable, nullptr, nullptr};
+const pmc_plugin kPlugin = {sizeof(pmc_plugin),
+                            PMC_PLUGIN_ABI_VERSION,
+                            kName,
+                            "candidate",
+                            "tests",
+                            "Deliberately failing native reload replacement.",
+                            &on_load,
+                            &on_enable,
+                            nullptr,
+                            nullptr};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &kPlugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &kPlugin;
+}

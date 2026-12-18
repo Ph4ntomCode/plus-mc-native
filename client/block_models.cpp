@@ -27,8 +27,12 @@ struct V3 {
   double x = 0, y = 0, z = 0;
 };
 
-V3 operator-(const V3& a, const V3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-V3 operator+(const V3& a, const V3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+V3 operator-(const V3& a, const V3& b) {
+  return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+V3 operator+(const V3& a, const V3& b) {
+  return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
 
 // Same handedness conventions as the blockstate JSON:
 //   x: right-handed around +X (+Y becomes +Z at +90)
@@ -94,7 +98,9 @@ struct TextureDef {
 struct ResolvedTexture {
   std::string name;
   bool force_translucent = false;
-  bool valid() const { return !name.empty(); }
+  bool valid() const {
+    return !name.empty();
+  }
 };
 
 struct ModelEntry {
@@ -160,12 +166,10 @@ std::string blockstate_asset_path(std::string_view block_name) {
 }
 
 bool ends_with(std::string_view text, std::string_view suffix) {
-  return text.size() >= suffix.size() &&
-         text.substr(text.size() - suffix.size()) == suffix;
+  return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
 }
 
-void append_pairs(std::string_view text,
-                  std::vector<std::pair<std::string, std::string>>* out) {
+void append_pairs(std::string_view text, std::vector<std::pair<std::string, std::string>>* out) {
   out->clear();
   if (text.empty())
     return;
@@ -177,8 +181,7 @@ void append_pairs(std::string_view text,
     const std::string_view part = text.substr(start, comma - start);
     const std::size_t eq = part.find('=');
     if (eq != std::string_view::npos && eq > 0 && eq + 1 < part.size())
-      out->emplace_back(std::string(part.substr(0, eq)),
-                        std::string(part.substr(eq + 1)));
+      out->emplace_back(std::string(part.substr(0, eq)), std::string(part.substr(eq + 1)));
     if (comma == text.size())
       break;
     start = comma + 1;
@@ -266,8 +269,7 @@ bool parse_entry(const pj::J& value, ModelEntry* entry) {
     entry->rot_x = x->as_number();
   if (const pj::J* y = value.find("y"); y != nullptr && y->is_number())
     entry->rot_y = y->as_number();
-  if (const pj::J* uvlock = value.find("uvlock");
-      uvlock != nullptr && uvlock->is_bool())
+  if (const pj::J* uvlock = value.find("uvlock"); uvlock != nullptr && uvlock->is_bool())
     entry->uvlock = uvlock->as_bool();
   return true;
 }
@@ -305,15 +307,13 @@ bool parse_texture_def(const pj::J& value, TextureDef* out) {
     return false;
   out->ref = sprite->as_string();
   out->force_translucent = false;
-  if (const pj::J* force = value.find("force_translucent");
-      force != nullptr && force->is_bool())
+  if (const pj::J* force = value.find("force_translucent"); force != nullptr && force->is_bool())
     out->force_translucent = force->as_bool();
   return !out->ref.empty();
 }
 
-ResolvedTexture resolve_texture_ref(
-    const std::string& input,
-    const std::unordered_map<std::string, TextureDef>& textures) {
+ResolvedTexture resolve_texture_ref(const std::string& input,
+                                    const std::unordered_map<std::string, TextureDef>& textures) {
   ResolvedTexture out;
   std::string ref = input;
   bool force = false;
@@ -362,8 +362,7 @@ ElementRotation parse_element_rotation(const pj::J* rotation) {
   if (angle == nullptr || !angle->is_number())
     return ElementRotation{};
   out.angle = angle->as_number();
-  if (const pj::J* rescale = rotation->find("rescale");
-      rescale != nullptr && rescale->is_bool())
+  if (const pj::J* rescale = rotation->find("rescale"); rescale != nullptr && rescale->is_bool())
     out.rescale = rescale->as_bool();
   out.present = true;
   return out;
@@ -473,8 +472,8 @@ void apply_uv_lock(int face, double rot_x, double rot_y, double* u, double* v) {
 // Corners in vanilla FaceInfo vertex order, which is also the order UVs use
 // (corner index shifted by the face rotation). Keeping one order here is what
 // makes the north/south and down UV orientations match vanilla.
-void base_corners(int face, double x1, double y1, double z1, double x2, double y2,
-                  double z2, V3 corners[4]) {
+void base_corners(int face, double x1, double y1, double z1, double x2, double y2, double z2,
+                  V3 corners[4]) {
   switch (face) {
   case 0: // up (+Y)
     corners[0] = {x1, y2, z1};
@@ -516,8 +515,8 @@ void base_corners(int face, double x1, double y1, double z1, double x2, double y
 }
 
 // FaceBakery.defaultFaceUV, using the normalized [min, max] element extents.
-void default_uv(int face, double x1, double y1, double z1, double x2, double y2,
-                double z2, double uv[4]) {
+void default_uv(int face, double x1, double y1, double z1, double x2, double y2, double z2,
+                double uv[4]) {
   switch (face) {
   case 0: // up
     uv[0] = x1;
@@ -559,13 +558,12 @@ void default_uv(int face, double x1, double y1, double z1, double x2, double y2,
 }
 
 void build_element(const pj::J& element,
-                   const std::unordered_map<std::string, TextureDef>& textures,
-                   double rot_x, double rot_y, bool uvlock, std::vector<ModelFace>* out) {
+                   const std::unordered_map<std::string, TextureDef>& textures, double rot_x,
+                   double rot_y, bool uvlock, std::vector<ModelFace>* out) {
   if (!element.is_object())
     return;
   double from[3] = {}, to[3] = {};
-  if (!read_numbers(element.find("from"), 3, from) ||
-      !read_numbers(element.find("to"), 3, to))
+  if (!read_numbers(element.find("from"), 3, from) || !read_numbers(element.find("to"), 3, to))
     return;
   if (!element.has("faces"))
     return;
@@ -628,12 +626,10 @@ void build_element(const pj::J& element,
     }
 
     int cullface = -1;
-    if (const pj::J* cull = face_obj->find("cullface");
-        cull != nullptr && cull->is_string())
+    if (const pj::J* cull = face_obj->find("cullface"); cull != nullptr && cull->is_string())
       cullface = face_from_name(cull->as_string());
     int tint_index = -1;
-    if (const pj::J* tint = face_obj->find("tintindex");
-        tint != nullptr && tint->is_number())
+    if (const pj::J* tint = face_obj->find("tintindex"); tint != nullptr && tint->is_number())
       tint_index = static_cast<int>(tint->as_int());
     bool face_shade_up = shade_up;
     bool face_shade_down = shade_down;
@@ -647,8 +643,7 @@ void build_element(const pj::J& element,
 
     if (uvlock) {
       for (int corner = 0; corner < 4; ++corner)
-        apply_uv_lock(face, rot_x, rot_y, &uv_corners[corner][0],
-                      &uv_corners[corner][1]);
+        apply_uv_lock(face, rot_x, rot_y, &uv_corners[corner][0], &uv_corners[corner][1]);
     }
 
     V3 corners[4];
@@ -765,8 +760,8 @@ struct BlockModelLibrary::Impl {
     return inserted.first->second.get();
   }
 
-  std::shared_ptr<LoadedModel> get_model_path(
-      const std::string& path, std::unordered_set<std::string>& visiting) {
+  std::shared_ptr<LoadedModel> get_model_path(const std::string& path,
+                                              std::unordered_set<std::string>& visiting) {
     const auto cached = model_cache.find(path);
     if (cached != model_cache.end())
       return cached->second;
@@ -782,8 +777,7 @@ struct BlockModelLibrary::Impl {
     try {
       if (const pj::J* parent = document.find("parent");
           parent != nullptr && parent->is_string() && !parent->as_string().empty()) {
-        auto parent_model =
-            get_model_path(model_asset_path(parent->as_string()), visiting);
+        auto parent_model = get_model_path(model_asset_path(parent->as_string()), visiting);
         if (parent_model != nullptr) {
           model->elements = parent_model->elements;
           model->textures = parent_model->textures;
@@ -895,8 +889,8 @@ struct BlockModelLibrary::Impl {
         continue;
       const std::size_t before = result.faces.size();
       for (const pj::J& element : model->elements)
-        build_element(element, model->textures, entry.rot_x, entry.rot_y,
-                      entry.uvlock, &result.faces);
+        build_element(element, model->textures, entry.rot_x, entry.rot_y, entry.uvlock,
+                      &result.faces);
       if (result.faces.size() > before)
         result.ambient_occlusion = result.ambient_occlusion && model->ambient_occlusion;
     }

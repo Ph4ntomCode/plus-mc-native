@@ -64,9 +64,9 @@ mc::client::DecodedChunk solid_column(int cx, int cz) {
 mc::client::BlockAtlas test_atlas() {
   mc::client::BlockAtlas atlas;
   // The mesher only asks for tile names; a real atlas carries the images.
-  for (const char* name : {"block/stone", "block/dirt", "block/grass_block_top",
-                           "block/grass_block_side", "block/grass_block",
-                           "block/oak_log", "block/oak_log_top", "block/water_still"})
+  for (const char* name :
+       {"block/stone", "block/dirt", "block/grass_block_top", "block/grass_block_side",
+        "block/grass_block", "block/oak_log", "block/oak_log_top", "block/water_still"})
     atlas.tiles.push_back(mc::client::AtlasTile{"", name});
   return atlas;
 }
@@ -135,8 +135,7 @@ void check_meshing() {
   store.insert(solid_column(1, 0));
   dirty = {{1, 0}, {0, 0}};
   check(mesh.update(store, &dirty) == 2, "the arrival remeshes both sides of the seam");
-  check(mesh.quads() == 2 * 5 * 256,
-        "a shared seam is culled on both columns (5 x 256 each)");
+  check(mesh.quads() == 2 * 5 * 256, "a shared seam is culled on both columns (5 x 256 each)");
   bool seam_drawn = false;
   for (const auto* batch : mesh.batches())
     for (const auto& quad : *batch)

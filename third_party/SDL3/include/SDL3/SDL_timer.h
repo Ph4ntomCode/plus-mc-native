@@ -41,8 +41,8 @@
  * SDL_SECONDS_TO_NS() and such.
  */
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -59,7 +59,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MS_PER_SECOND   1000
+#define SDL_MS_PER_SECOND 1000
 
 /**
  * Number of microseconds in a second.
@@ -68,7 +68,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_US_PER_SECOND   1000000
+#define SDL_US_PER_SECOND 1000000
 
 /**
  * Number of nanoseconds in a second.
@@ -77,7 +77,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_PER_SECOND   1000000000LL
+#define SDL_NS_PER_SECOND 1000000000LL
 
 /**
  * Number of nanoseconds in a millisecond.
@@ -86,7 +86,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_PER_MS       1000000
+#define SDL_NS_PER_MS 1000000
 
 /**
  * Number of nanoseconds in a microsecond.
@@ -95,7 +95,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_PER_US       1000
+#define SDL_NS_PER_US 1000
 
 /**
  * Convert seconds to nanoseconds.
@@ -109,7 +109,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_SECONDS_TO_NS(S)    (((Uint64)(S)) * SDL_NS_PER_SECOND)
+#define SDL_SECONDS_TO_NS(S) (((Uint64)(S)) * SDL_NS_PER_SECOND)
 
 /**
  * Convert nanoseconds to seconds.
@@ -124,7 +124,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_TO_SECONDS(NS)   ((NS) / SDL_NS_PER_SECOND)
+#define SDL_NS_TO_SECONDS(NS) ((NS) / SDL_NS_PER_SECOND)
 
 /**
  * Convert milliseconds to nanoseconds.
@@ -138,7 +138,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MS_TO_NS(MS)        (((Uint64)(MS)) * SDL_NS_PER_MS)
+#define SDL_MS_TO_NS(MS) (((Uint64)(MS)) * SDL_NS_PER_MS)
 
 /**
  * Convert nanoseconds to milliseconds.
@@ -153,7 +153,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_TO_MS(NS)        ((NS) / SDL_NS_PER_MS)
+#define SDL_NS_TO_MS(NS) ((NS) / SDL_NS_PER_MS)
 
 /**
  * Convert microseconds to nanoseconds.
@@ -167,7 +167,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_US_TO_NS(US)        (((Uint64)(US)) * SDL_NS_PER_US)
+#define SDL_US_TO_NS(US) (((Uint64)(US)) * SDL_NS_PER_US)
 
 /**
  * Convert nanoseconds to microseconds.
@@ -182,7 +182,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_NS_TO_US(NS)        ((NS) / SDL_NS_PER_US)
+#define SDL_NS_TO_US(NS) ((NS) / SDL_NS_PER_US)
 
 /**
  * Get the number of milliseconds that have elapsed since the SDL library
@@ -329,7 +329,7 @@ typedef Uint32 SDL_TimerID;
  *
  * \sa SDL_AddTimer
  */
-typedef Uint32 (SDLCALL *SDL_TimerCallback)(void *userdata, SDL_TimerID timerID, Uint32 interval);
+typedef Uint32(SDLCALL *SDL_TimerCallback)(void *userdata, SDL_TimerID timerID, Uint32 interval);
 
 /**
  * Call a callback function at a future time.
@@ -391,7 +391,7 @@ extern SDL_DECLSPEC SDL_TimerID SDLCALL SDL_AddTimer(Uint32 interval, SDL_TimerC
  *
  * \sa SDL_AddTimerNS
  */
-typedef Uint64 (SDLCALL *SDL_NSTimerCallback)(void *userdata, SDL_TimerID timerID, Uint64 interval);
+typedef Uint64(SDLCALL *SDL_NSTimerCallback)(void *userdata, SDL_TimerID timerID, Uint64 interval);
 
 /**
  * Call a callback function at a future time.
@@ -443,7 +443,6 @@ extern SDL_DECLSPEC SDL_TimerID SDLCALL SDL_AddTimerNS(Uint64 interval, SDL_NSTi
  * \sa SDL_AddTimer
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_RemoveTimer(SDL_TimerID id);
-
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

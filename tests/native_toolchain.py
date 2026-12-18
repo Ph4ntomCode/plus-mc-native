@@ -26,8 +26,10 @@ def compile_command(compiler, source, include_dir, module, language='c++', syste
     if msvc_driver(compiler):
         language_flags = ['/std:c11', '/TC'] if language == 'c' else ['/std:c++20', '/TP', '/EHsc']
         return ([str(compiler), '/nologo', '/W4', '/MD', '/LD'] + language_flags +
-                ['/I' + str(include_dir), str(source), '/Fo' + str(module.with_suffix('.obj')),
-                 '/Fe' + str(module), '/link', '/IMPLIB:' + str(module.with_suffix('.lib'))])
+                ['/I' + include_dir.as_posix(), source.as_posix(),
+                 '/Fo' + module.with_suffix('.obj').as_posix(),
+                 '/Fe' + module.as_posix(), '/link',
+                 '/IMPLIB:' + module.with_suffix('.lib').as_posix()])
     command = [str(compiler), '-std=c11' if language == 'c' else '-std=c++20',
                '-Wall', '-Wextra', '-I', str(include_dir), str(source)]
     command += ['-dynamiclib'] if system == 'darwin' else ['-shared']

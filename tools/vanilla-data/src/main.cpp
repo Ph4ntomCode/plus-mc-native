@@ -30,8 +30,8 @@ namespace {
 
 void write_file(const fs::path& path, const std::string& data) {
   fs::create_directories(path.parent_path());
-  if (fs::is_symlink(path) || (fs::exists(path) &&
-      (!fs::is_regular_file(path) || fs::hard_link_count(path) != 1)))
+  if (fs::is_symlink(path) ||
+      (fs::exists(path) && (!fs::is_regular_file(path) || fs::hard_link_count(path) != 1)))
     fail("refusing linked or non-regular metadata output: " + path.string());
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out)
@@ -238,8 +238,9 @@ void index_jar(const fs::path& jar_path, const fs::path& out_dir) {
   if (fs::is_symlink(dest) || inside_installation)
     fail("choose a metadata directory separate from the server installation");
 
-  const std::string summary = "{\n  \"id\": \"" + id + "\",\n  \"world_version\": " +
-      std::to_string(world_version) + ",\n  \"protocol_version\": " + std::to_string(protocol) + "\n}\n";
+  const std::string summary = "{\n  \"id\": \"" + id +
+                              "\",\n  \"world_version\": " + std::to_string(world_version) +
+                              ",\n  \"protocol_version\": " + std::to_string(protocol) + "\n}\n";
   write_file(dest / "compatibility.json", summary);
   std::cout << "Indexed " << id << " (protocol " << protocol << ") in " << dest.string() << "\n";
 }

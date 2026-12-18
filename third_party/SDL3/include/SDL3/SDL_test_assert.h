@@ -43,10 +43,10 @@ extern "C" {
 #endif
 
 /* Fails the assert. */
-#define ASSERT_FAIL     0
+#define ASSERT_FAIL 0
 
 /* Passes the assert. */
-#define ASSERT_PASS     1
+#define ASSERT_PASS 1
 
 /*
  * Assert that logs and break execution flow on failures.

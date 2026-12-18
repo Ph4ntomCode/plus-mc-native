@@ -28,9 +28,9 @@
 #ifndef SDL_test_font_h_
 #define SDL_test_font_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_rect.h>
 #include <SDL3/SDL_render.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -42,7 +42,7 @@ extern "C" {
 
 extern int FONT_CHARACTER_SIZE;
 
-#define FONT_LINE_HEIGHT    (FONT_CHARACTER_SIZE + 2)
+#define FONT_LINE_HEIGHT (FONT_CHARACTER_SIZE + 2)
 
 /*
  *  Draw a string in the currently set font.
@@ -93,7 +93,7 @@ typedef struct SDLTest_TextWindow
  *
  *  \since This function is available since SDL 3.2.0.
  */
-SDLTest_TextWindow * SDLCALL SDLTest_TextWindowCreate(float x, float y, float w, float h);
+SDLTest_TextWindow *SDLCALL SDLTest_TextWindowCreate(float x, float y, float w, float h);
 
 /*
  *  Display a multi-line text output window

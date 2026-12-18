@@ -56,30 +56,22 @@ inline bool load_gui_textures(const AssetCacheManifest& manifest, GuiTextures* o
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/hotbar.png", &out->hotbar);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/hotbar_selection.png",
            &out->hotbar_selection);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/crosshair.png",
-           &out->crosshair);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/crosshair.png", &out->crosshair);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/container.png",
            &out->heart_container);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/full.png",
-           &out->heart_full);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/half.png",
-           &out->heart_half);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/full.png", &out->heart_full);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/half.png", &out->heart_half);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/absorbing_full.png",
            &out->heart_absorbing_full);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/heart/absorbing_half.png",
            &out->heart_absorbing_half);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/armor_empty.png",
            &out->armor_empty);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/armor_full.png",
-           &out->armor_full);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/armor_half.png",
-           &out->armor_half);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_empty.png",
-           &out->food_empty);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_full.png",
-           &out->food_full);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_half.png",
-           &out->food_half);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/armor_full.png", &out->armor_full);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/armor_half.png", &out->armor_half);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_empty.png", &out->food_empty);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_full.png", &out->food_full);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_half.png", &out->food_half);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_empty_hunger.png",
            &out->food_empty_hunger);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_full_hunger.png",
@@ -87,12 +79,10 @@ inline bool load_gui_textures(const AssetCacheManifest& manifest, GuiTextures* o
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/food_half_hunger.png",
            &out->food_half_hunger);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/air.png", &out->air);
-  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/air_empty.png",
-           &out->air_empty);
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/air_empty.png", &out->air_empty);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/air_bursting.png",
            &out->air_bursting);
-  load_one(manifest,
-           "assets/minecraft/textures/gui/sprites/hud/experience_bar_background.png",
+  load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/experience_bar_background.png",
            &out->experience_bar_background);
   load_one(manifest, "assets/minecraft/textures/gui/sprites/hud/experience_bar_progress.png",
            &out->experience_bar_progress);
@@ -102,17 +92,14 @@ inline bool load_gui_textures(const AssetCacheManifest& manifest, GuiTextures* o
   load_one(manifest, "assets/minecraft/textures/gui/sprites/container/slot_highlight_front.png",
            &out->slot_highlight_front);
 
-  load_one(manifest, "assets/minecraft/textures/gui/container/generic_54.png",
-           &out->generic_54);
+  load_one(manifest, "assets/minecraft/textures/gui/container/generic_54.png", &out->generic_54);
   load_one(manifest, "assets/minecraft/textures/gui/container/furnace.png", &out->furnace);
   load_one(manifest, "assets/minecraft/textures/gui/container/blast_furnace.png",
            &out->blast_furnace);
   load_one(manifest, "assets/minecraft/textures/gui/container/smoker.png", &out->smoker);
   load_one(manifest, "assets/minecraft/textures/gui/container/hopper.png", &out->hopper);
-  load_one(manifest, "assets/minecraft/textures/gui/container/shulker_box.png",
-           &out->shulker_box);
-  load_one(manifest, "assets/minecraft/textures/gui/container/dispenser.png",
-           &out->dispenser);
+  load_one(manifest, "assets/minecraft/textures/gui/container/shulker_box.png", &out->shulker_box);
+  load_one(manifest, "assets/minecraft/textures/gui/container/dispenser.png", &out->dispenser);
   load_one(manifest, "assets/minecraft/textures/gui/container/brewing_stand.png",
            &out->brewing_stand);
   load_one(manifest, "assets/minecraft/textures/gui/container/crafting_table.png",
@@ -125,13 +112,10 @@ inline bool load_gui_textures(const AssetCacheManifest& manifest, GuiTextures* o
   load_one(manifest, "assets/minecraft/textures/gui/container/cartography_table.png",
            &out->cartography_table);
   load_one(manifest, "assets/minecraft/textures/gui/container/smithing.png", &out->smithing);
-  load_one(manifest, "assets/minecraft/textures/gui/container/stonecutter.png",
-           &out->stonecutter);
-  load_one(manifest, "assets/minecraft/textures/gui/container/grindstone.png",
-           &out->grindstone);
+  load_one(manifest, "assets/minecraft/textures/gui/container/stonecutter.png", &out->stonecutter);
+  load_one(manifest, "assets/minecraft/textures/gui/container/grindstone.png", &out->grindstone);
   load_one(manifest, "assets/minecraft/textures/gui/container/crafter.png", &out->crafter);
-  load_one(manifest, "assets/minecraft/textures/gui/container/inventory.png",
-           &out->inventory);
+  load_one(manifest, "assets/minecraft/textures/gui/container/inventory.png", &out->inventory);
 
   load_one(manifest, "assets/minecraft/textures/gui/sprites/container/furnace/lit_progress.png",
            &out->furnace_lit);
@@ -148,8 +132,8 @@ inline bool load_gui_textures(const AssetCacheManifest& manifest, GuiTextures* o
   load_one(manifest, "assets/minecraft/textures/gui/sprites/container/smoker/burn_progress.png",
            &out->smoker_burn);
 
-  out->loaded = out->has_hotbar() || out->has_crosshair() || out->has_hud_bars() ||
-                out->has_container();
+  out->loaded =
+      out->has_hotbar() || out->has_crosshair() || out->has_hud_bars() || out->has_container();
   return out->loaded;
 }
 

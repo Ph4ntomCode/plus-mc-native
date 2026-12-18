@@ -23,7 +23,8 @@ Profile sign_in() {
   login.client = "test-client";
   login.step(reply(400, "private response"));
   check(login.error.find("application ID") != std::string::npos &&
-            login.error.find("private") == std::string::npos, "application setup error");
+            login.error.find("private") == std::string::npos,
+        "application setup error");
   login.step(reply(0, ""));
   check(login.error.find("connection") != std::string::npos, "network error");
   login.step(reply(200, "{"));
@@ -51,30 +52,34 @@ Profile sign_in() {
   auto verify = [&](Reply profile, bool mismatch = false, bool popup = false) {
     auto attempt = login;
     int calls = 0;
-    attempt.step([&](const std::string& url, const std::string& body,
-                     const std::string& bearer) -> Reply {
-      ++calls;
-      if (url.find("/token") != std::string::npos &&
-          (popup ? body == "grant_type=authorization_code&client_id=test-client&code=example%2Bcode"
-                           "&code_verifier=test_verifier&redirect_uri=msauth%2Edev%2Eplusmc%2Elauncher%3A%2F%2Fauth"
-                 : body.find("device_code=D%2B1") != std::string::npos))
-        return {200, R"({"access_token":"sample-msa"})"};
-      if (url.find("/user/authenticate") != std::string::npos &&
-          body.find("d=sample-msa") != std::string::npos)
-        return {200, R"({"Token":"sample-xbox","DisplayClaims":{"xui":[{"uhs":"123"}]}})"};
-      if (url.find("/xsts/authorize") != std::string::npos &&
-          body.find("sample-xbox") != std::string::npos)
-        return {200, mismatch
-                         ? R"({"Token":"other","DisplayClaims":{"xui":[{"uhs":"456"}]}})"
-                         : R"({"Token":"sample-xsts","DisplayClaims":{"xui":[{"uhs":"123"}]}})"};
-      if (url.find("/login_with_xbox") != std::string::npos &&
-          body.find("123;sample-xsts") != std::string::npos)
-        return {200, R"({"access_token":"sample-game","expires_in":3600})"};
-      if (url.find("/minecraft/profile") != std::string::npos && body.empty() &&
-          bearer == "sample-game")
-        return profile;
-      return {};
-    }, popup ? &grant : nullptr);
+    attempt.step(
+        [&](const std::string& url, const std::string& body, const std::string& bearer) -> Reply {
+          ++calls;
+          if (url.find("/token") != std::string::npos &&
+              (popup ? body ==
+                           "grant_type=authorization_code&client_id=test-client&code=example%2Bcode"
+                           "&code_verifier=test_verifier&redirect_uri=msauth%2Edev%2Eplusmc%"
+                           "2Elauncher%3A%2F%2Fauth"
+                     : body.find("device_code=D%2B1") != std::string::npos))
+            return {200, R"({"access_token":"sample-msa"})"};
+          if (url.find("/user/authenticate") != std::string::npos &&
+              body.find("d=sample-msa") != std::string::npos)
+            return {200, R"({"Token":"sample-xbox","DisplayClaims":{"xui":[{"uhs":"123"}]}})"};
+          if (url.find("/xsts/authorize") != std::string::npos &&
+              body.find("sample-xbox") != std::string::npos)
+            return {200,
+                    mismatch
+                        ? R"({"Token":"other","DisplayClaims":{"xui":[{"uhs":"456"}]}})"
+                        : R"({"Token":"sample-xsts","DisplayClaims":{"xui":[{"uhs":"123"}]}})"};
+          if (url.find("/login_with_xbox") != std::string::npos &&
+              body.find("123;sample-xsts") != std::string::npos)
+            return {200, R"({"access_token":"sample-game","expires_in":3600})"};
+          if (url.find("/minecraft/profile") != std::string::npos && body.empty() &&
+              bearer == "sample-game")
+            return profile;
+          return {};
+        },
+        popup ? &grant : nullptr);
     check(calls == (mismatch ? 3 : 5), "account verification sequence");
     return attempt;
   };
@@ -82,7 +87,8 @@ Profile sign_in() {
   check(!verify({404, ""}).profile.valid(), "missing Java profile");
   check(!verify({200, R"({"name":"Alex","id":"bad"})"}).profile.valid(), "invalid UUID");
   auto signed_in = verify({200, R"({"name":"IceTester","id":"1234567890abcdef1234567890abcdef"})"});
-  auto popup = verify({200, R"({"name":"IceTester","id":"1234567890abcdef1234567890abcdef"})"}, false, true);
+  auto popup =
+      verify({200, R"({"name":"IceTester","id":"1234567890abcdef1234567890abcdef"})"}, false, true);
   check(popup.profile.valid() && popup.error.empty(), "browser profile");
   login.step(reply(400, "private error"), &grant);
   check(!login.profile.valid() && login.error.find("redirect") != std::string::npos,

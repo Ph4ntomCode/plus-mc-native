@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import plugin_test
@@ -24,6 +25,8 @@ def main():
     parser.add_argument('cmake')
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
+    if not plugin_test.wire_client.require_vanilla_data(args.data.resolve()):
+        return 77
     with tempfile.TemporaryDirectory(prefix='plusmc-sdk-install-') as temporary:
         root = Path(temporary)
         prefix = root / 'sdk'
@@ -77,4 +80,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -64,14 +64,14 @@ struct ChunkState {
 };
 
 class FakeProvider final : public ProjectionCache::Provider {
- public:
+public:
   explicit FakeProvider(int chunk_height) : height_(chunk_height) {}
 
   bool load_chunk(std::uint64_t, ChunkPos pos, std::span<BlockStateId> blocks,
                   std::uint64_t* generation) override {
     if (blocks.size() != static_cast<std::size_t>(height_) * 256u) {
-      std::fprintf(stderr, "FAIL provider span is %zu, expected %d\n",
-                   blocks.size(), height_ * 256);
+      std::fprintf(stderr, "FAIL provider span is %zu, expected %d\n", blocks.size(),
+                   height_ * 256);
       ++failures;
       return false;
     }
@@ -86,8 +86,7 @@ class FakeProvider final : public ProjectionCache::Provider {
       for (int local_z = 0; local_z < 16; ++local_z) {
         for (int local_x = 0; local_x < 16; ++local_x) {
           blocks[static_cast<std::size_t>(y * 256 + local_z * 16 + local_x)] =
-              found->second.base +
-              static_cast<BlockStateId>(y * 1000 + local_z * 20 + local_x);
+              found->second.base + static_cast<BlockStateId>(y * 1000 + local_z * 20 + local_x);
         }
       }
     }
@@ -95,32 +94,31 @@ class FakeProvider final : public ProjectionCache::Provider {
     return true;
   }
 
-  void set_chunk(int cx, int cz, BlockStateId base,
-                 std::uint64_t generation = 1) {
+  void set_chunk(int cx, int cz, BlockStateId base, std::uint64_t generation = 1) {
     chunks[chunk_key(cx, cz)] = ChunkState{base, generation};
   }
 
-  BlockStateId expected(int cx, int cz, int local_x, int y,
-                        int local_z) const {
+  BlockStateId expected(int cx, int cz, int local_x, int y, int local_z) const {
     return chunks.at(chunk_key(cx, cz)).base +
            static_cast<BlockStateId>(y * 1000 + local_z * 20 + local_x);
   }
 
-  int height() const { return height_; }
+  int height() const {
+    return height_;
+  }
 
   ChunkPos last{};
   int loads = 0;
   int missing = 0;
 
- private:
+private:
   int height_ = 0;
   std::unordered_map<std::uint64_t, ChunkState> chunks;
 };
 
 BlockStateId expected_at(const FakeProvider& provider, BlockPos pos) {
   const ChunkPos chunk = ProjectionCache::chunk_of(pos);
-  return provider.expected(chunk.x, chunk.z, pos.x - chunk.x * 16, pos.y,
-                           pos.z - chunk.z * 16);
+  return provider.expected(chunk.x, chunk.z, pos.x - chunk.x * 16, pos.y, pos.z - chunk.z * 16);
 }
 
 // 10,000 reads over an 8×8-chunk area, no warm-up: every chunk must load
@@ -129,11 +127,10 @@ void check_scan_hit_rate() {
   FakeProvider provider(32);
   for (int cx = -4; cx <= 3; ++cx)
     for (int cz = -4; cz <= 3; ++cz)
-      provider.set_chunk(cx, cz, static_cast<BlockStateId>(1000 + (cx + 8) * 100 +
-                                                           (cz + 8)));
+      provider.set_chunk(cx, cz, static_cast<BlockStateId>(1000 + (cx + 8) * 100 + (cz + 8)));
 
   ProjectionConfig config;
-  config.view_distance = 10;  // (10 + 2)² = 144 slots
+  config.view_distance = 10; // (10 + 2)² = 144 slots
   config.chunk_height = 32;
   config.min_y = 0;
   ProjectionCache cache(provider, config);
@@ -158,11 +155,10 @@ void check_scan_hit_rate() {
   CHECK(provider.loads == 64);
   CHECK(cache.chunk_loads() == 64);
   CHECK(hits * 100 >= reads * 99);
-  CHECK(cache.chunk_loads() * 100 <= reads);  // ≤ 1% provider loads
+  CHECK(cache.chunk_loads() * 100 <= reads); // ≤ 1% provider loads
   CHECK(cache.misses() == 64);
-  std::printf("scan: %zu reads, %zu hits (%.2f%%), %d chunk loads (%.2f%%)\n",
-              reads, hits, 100.0 * static_cast<double>(hits) / reads,
-              provider.loads,
+  std::printf("scan: %zu reads, %zu hits (%.2f%%), %d chunk loads (%.2f%%)\n", reads, hits,
+              100.0 * static_cast<double>(hits) / reads, provider.loads,
               100.0 * static_cast<double>(provider.loads) / reads);
 }
 
@@ -204,8 +200,8 @@ void check_read_speed() {
   const double milliseconds = static_cast<double>(elapsed) / 1000.0;
   CHECK(sum != 0);
   CHECK(milliseconds <= 200.0);
-  std::printf("speed: %d reads in %.2f ms (%.0f ns/read)\n", kReads,
-              milliseconds, milliseconds * 1e6 / kReads);
+  std::printf("speed: %d reads in %.2f ms (%.0f ns/read)\n", kReads, milliseconds,
+              milliseconds * 1e6 / kReads);
 }
 
 void check_invalidate_reloads() {
@@ -221,7 +217,7 @@ void check_invalidate_reloads() {
   const auto before = cache.get_block(1, pos);
   CHECK(before.loaded && before.state == expected_at(provider, pos));
 
-  provider.set_chunk(2, 3, 900, 2);  // the engine changed the chunk
+  provider.set_chunk(2, 3, 900, 2); // the engine changed the chunk
   cache.invalidate_chunk(1, ChunkPos{2, 3});
   const auto after = cache.get_block(1, pos);
   CHECK(after.loaded);
@@ -251,11 +247,11 @@ void check_stale_generation_fails_closed() {
   CHECK(!stale.hit);
   CHECK(stale.state == kUnloadedBlockState);
 
-  provider.set_chunk(5, 5, 800, 4);  // the provider catches up
+  provider.set_chunk(5, 5, 800, 4); // the provider catches up
   const auto fresh = cache.get_block(4, pos);
   CHECK(fresh.loaded);
   CHECK(fresh.state == 800 + 1000);
-  CHECK(provider.loads == 3);  // first load, stale reload, fresh reload
+  CHECK(provider.loads == 3); // first load, stale reload, fresh reload
   std::printf("stale: refused generation 3, served generation 4\n");
 }
 
@@ -263,8 +259,7 @@ void check_eviction_bound() {
   FakeProvider provider(8);
   for (int cx = -6; cx <= 6; ++cx)
     for (int cz = -6; cz <= 6; ++cz)
-      provider.set_chunk(cx, cz, static_cast<BlockStateId>(200 + (cx + 8) * 10 +
-                                                           (cz + 8)));
+      provider.set_chunk(cx, cz, static_cast<BlockStateId>(200 + (cx + 8) * 10 + (cz + 8)));
   ProjectionConfig config;
   config.view_distance = 0;
   config.chunk_capacity = 8;
@@ -289,8 +284,8 @@ void check_eviction_bound() {
   CHECK(bounded);
   CHECK(cache.resident_chunks() <= 8);
   CHECK(provider.loads == 169);
-  std::printf("eviction: %d chunks read through %zu slots, %d loads\n", 169,
-              cache.chunk_capacity(), provider.loads);
+  std::printf("eviction: %d chunks read through %zu slots, %d loads\n", 169, cache.chunk_capacity(),
+              provider.loads);
 }
 
 void check_negative_coordinates() {
@@ -343,7 +338,7 @@ void check_unloaded_and_bounds() {
   std::printf("bounds: out-of-range and missing chunks fail closed\n");
 }
 
-}  // namespace
+} // namespace
 
 int main() {
   check_scan_hit_rate();

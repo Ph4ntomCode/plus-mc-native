@@ -170,8 +170,7 @@ std::vector<BlockPosKey> explosion_blocks(const ExplosionLevel& level, double ce
             float resistance = block_blast_resistance(state.name);
             // `WitherBoss.canDestroy`: air is exempt (it has no resistance entry
             // anyway), and the tag is the whole of the rest.
-            if (level.resistance_cap >= 0.0f &&
-                !block_has_tag(kBlockTagWitherImmune, state.name))
+            if (level.resistance_cap >= 0.0f && !block_has_tag(kBlockTagWitherImmune, state.name))
               resistance = std::min(resistance, level.resistance_cap);
             remaining -= (resistance + kExplosionResistanceBias) * kExplosionStep;
           }

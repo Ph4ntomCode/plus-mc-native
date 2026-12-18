@@ -76,8 +76,8 @@ int hotbar_tile_for(const BlockAtlas& atlas, std::string_view item_name) {
 }
 
 void draw_hotbar(std::uint32_t* pixels, int width, int height, const PlayerInventory& inventory,
-                 const BlockAtlas& atlas, HotbarStats* out, const GuiTextures* gui,
-                 int gui_scale, const ItemIconAtlas* icons) {
+                 const BlockAtlas& atlas, HotbarStats* out, const GuiTextures* gui, int gui_scale,
+                 const ItemIconAtlas* icons) {
   HotbarStats stats;
   if (pixels == nullptr || width <= 0 || height <= 0) {
     if (out != nullptr)
@@ -106,8 +106,8 @@ void draw_hotbar(std::uint32_t* pixels, int width, int height, const PlayerInven
     draw_image_region(pixels, width, height, left, top, gui->hotbar, 0, 0, hotbar_w, hotbar_h,
                       scale, &stats.pixels);
     const int held = std::clamp(inventory.held_slot, 0, kHotbarSlots - 1);
-    draw_image_region(pixels, width, height, left - scale + held * kSlotCell * scale,
-                      top - scale, gui->hotbar_selection, 0, 0, gui->hotbar_selection.width,
+    draw_image_region(pixels, width, height, left - scale + held * kSlotCell * scale, top - scale,
+                      gui->hotbar_selection, 0, 0, gui->hotbar_selection.width,
                       gui->hotbar_selection.height, scale, &stats.pixels);
     stats.slots = kHotbarSlots;
     for (int slot = 0; slot < kHotbarSlots; ++slot) {
@@ -117,8 +117,8 @@ void draw_hotbar(std::uint32_t* pixels, int width, int height, const PlayerInven
       ++stats.items;
       const int cell_x = left + (1 + slot * kSlotCell) * scale;
       const int cell_y = top + scale;
-      if (draw_slot_stack(pixels, width, height, cell_x, cell_y, stack, atlas, &stats.pixels,
-                          scale, icons))
+      if (draw_slot_stack(pixels, width, height, cell_x, cell_y, stack, atlas, &stats.pixels, scale,
+                          icons))
         ++stats.icons;
     }
     stats.held_item =
@@ -174,14 +174,12 @@ bool draw_hud_bars(std::uint32_t* pixels, int width, int height, const HudStatus
 
   // Experience bar: 182x5 background, progress clipped to floor(progress*183)
   // (vanilla's own width), then the outlined level number centred above it.
-  if (blit_hud_sprite(pixels, width, height, canvas, gui->experience_bar_background, x_left,
-                      xp_y))
+  if (blit_hud_sprite(pixels, width, height, canvas, gui->experience_bar_background, x_left, xp_y))
     drew = true;
   const float progress = std::clamp(status.xp_progress, 0.0f, 1.0f);
   const int progress_px = std::clamp(static_cast<int>(progress * 183.0f), 0, 182);
-  if (progress_px > 0 &&
-      blit_hud_slice(pixels, width, height, canvas, gui->experience_bar_progress, x_left, xp_y,
-                     progress_px))
+  if (progress_px > 0 && blit_hud_slice(pixels, width, height, canvas, gui->experience_bar_progress,
+                                        x_left, xp_y, progress_px))
     drew = true;
   if (status.xp_level > 0) {
     const std::string level = std::to_string(status.xp_level);
@@ -207,7 +205,8 @@ bool draw_hud_bars(std::uint32_t* pixels, int width, int height, const HudStatus
   const int max_hearts = std::max(1, static_cast<int>(std::ceil(max_health / 2.0f)));
   const int absorption_hearts = static_cast<int>(std::ceil(absorption / 2.0f));
   const int total_hearts = max_hearts + absorption_hearts;
-  const int heart_rows = std::max(1, static_cast<int>(std::ceil((max_health + absorption) / 20.0f)));
+  const int heart_rows =
+      std::max(1, static_cast<int>(std::ceil((max_health + absorption) / 20.0f)));
   const int health_points = static_cast<int>(std::ceil(health));
   const int absorption_points = static_cast<int>(std::ceil(absorption));
   for (int heart = total_hearts - 1; heart >= 0; --heart) {
@@ -255,9 +254,9 @@ bool draw_hud_bars(std::uint32_t* pixels, int width, int height, const HudStatus
 
   // Food row above the hotbar's right end, drawn right-to-left.
   const int food_points = std::clamp(status.food, 0, 20);
-  const Image& food_empty =
-      status.hunger_effect && gui->food_empty_hunger.valid() ? gui->food_empty_hunger
-                                                             : gui->food_empty;
+  const Image& food_empty = status.hunger_effect && gui->food_empty_hunger.valid()
+                                ? gui->food_empty_hunger
+                                : gui->food_empty;
   const Image& food_full = status.hunger_effect && gui->food_full_hunger.valid()
                                ? gui->food_full_hunger
                                : gui->food_full;
@@ -308,8 +307,7 @@ bool draw_hud_bars(std::uint32_t* pixels, int width, int height, const HudStatus
 
 bool draw_crosshair_image(std::uint32_t* pixels, int width, int height, const GuiTextures* gui,
                           int gui_scale) {
-  if (pixels == nullptr || width <= 0 || height <= 0 || gui == nullptr ||
-      !gui->has_crosshair())
+  if (pixels == nullptr || width <= 0 || height <= 0 || gui == nullptr || !gui->has_crosshair())
     return false;
   const int scale = std::max(1, gui_scale);
   const int logical_w = width / scale;
@@ -323,8 +321,8 @@ bool draw_crosshair_image(std::uint32_t* pixels, int width, int height, const Gu
   const int x = ox + ((logical_w - sprite_w) / 2) * scale;
   const int y = oy + ((logical_h - sprite_h) / 2) * scale;
   long long written = 0;
-  draw_image_region(pixels, width, height, x, y, gui->crosshair, 0, 0, sprite_w, sprite_h,
-                    scale, &written);
+  draw_image_region(pixels, width, height, x, y, gui->crosshair, 0, 0, sprite_w, sprite_h, scale,
+                    &written);
   return written > 0;
 }
 

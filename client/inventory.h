@@ -238,9 +238,10 @@ bool read_cursor_item(const std::vector<std::uint8_t>& body, ContainerWindow* ou
 // with its cursor, so `changed` is the client's prediction rather than an
 // instruction — each entry names a slot and the stack the click should leave
 // there. `carried` must be the cursor the client holds *before* the click.
-std::vector<std::uint8_t> write_container_click(
-    int window, int state_id, int slot, int button, int click_type, const ItemStack& carried,
-    const std::vector<std::pair<int, ItemStack>>& changed);
+std::vector<std::uint8_t>
+write_container_click(int window, int state_id, int slot, int button, int click_type,
+                      const ItemStack& carried,
+                      const std::vector<std::pair<int, ItemStack>>& changed);
 
 // QUICK_CRAFT is one gesture in three clicks, and vanilla packs each one's button
 // with two fields: the header in the low two bits (start, sweep a slot, end) and
@@ -252,6 +253,8 @@ constexpr int kDragEnd = 2;
 constexpr int kDragLeft = 0;
 constexpr int kDragRight = 1;
 constexpr int kDragMiddle = 2;
-constexpr int drag_button(int kind, int header) { return (kind << 2) | header; }
+constexpr int drag_button(int kind, int header) {
+  return (kind << 2) | header;
+}
 
 } // namespace mc::client

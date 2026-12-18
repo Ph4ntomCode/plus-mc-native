@@ -94,8 +94,7 @@ bool read_manifest(const std::filesystem::path& jar, PluginManifest* out, std::s
 
 // The parser on its own, for its own negative tests. `paper` switches the
 // `dependencies:` block on; the Bukkit keys are accepted either way.
-bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
-                    std::string* error);
+bool parse_manifest(const std::string& text, bool paper, PluginManifest* out, std::string* error);
 
 // Every `*.jar` directly inside `dir`, sorted by file name so discovery is
 // deterministic. A jar that cannot be read is refused here, with its reason;

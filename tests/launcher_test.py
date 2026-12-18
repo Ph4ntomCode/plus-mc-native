@@ -38,6 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mod_package_test import host_target, make_key, make_package, manifest_for, run, verify  # noqa: E402
+import wire_client as wire  # noqa: E402
 
 HOST = "127.0.0.1"
 DATA = Path(__file__).resolve().parent.parent / "data" / "vanilla"
@@ -76,8 +77,8 @@ def start_server(binary: Path, config: Path, mods: Path | None, public_key: Path
     if public_key is not None:
         command += ["--mod-key", str(public_key)]
     command += list(extra)
-    proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
-                            cwd=config)
+    proc = wire.start_process(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
+                              cwd=config)
     return proc, log
 
 

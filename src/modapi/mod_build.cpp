@@ -24,9 +24,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
 #include <io.h>
 #include <process.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -172,8 +172,8 @@ struct ProcessResult {
 std::wstring widen(const std::string& text) {
   if (text.empty())
     return {};
-  const int bytes = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
-                                        nullptr, 0);
+  const int bytes =
+      MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
   if (bytes <= 0)
     return {};
   std::wstring wide(static_cast<std::size_t>(bytes), L'\0');
@@ -264,8 +264,7 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
     DWORD needed = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
     if (needed > 0) {
       std::wstring existing(needed, L'\0');
-      const DWORD written =
-          GetEnvironmentVariableW(wide_name.c_str(), existing.data(), needed);
+      const DWORD written = GetEnvironmentVariableW(wide_name.c_str(), existing.data(), needed);
       existing.resize(written);
       saved.push_back({name, narrow(existing)});
     } else {
@@ -415,8 +414,8 @@ bool target_info(const std::string& name, TargetInfo* out) {
        ".so"},
       {"windows-x86_64", "windows", "x86_64", "x86_64-pc-windows-gnu", "x86_64-windows-gnu",
        ".dll"},
-      {"windows-aarch64", "windows", "aarch64", "aarch64-pc-windows-gnullvm",
-       "aarch64-windows-gnu", ".dll"},
+      {"windows-aarch64", "windows", "aarch64", "aarch64-pc-windows-gnullvm", "aarch64-windows-gnu",
+       ".dll"},
   };
   for (const TargetInfo& candidate : kTargets) {
     if (candidate.name == name) {
@@ -493,11 +492,21 @@ bool parse_quoted_value(const std::string& raw, std::string* out, std::string* e
         }
         const char next = value[++i];
         switch (next) {
-        case 'n': decoded.push_back('\n'); break;
-        case 't': decoded.push_back('\t'); break;
-        case 'r': decoded.push_back('\r'); break;
-        case '\\': decoded.push_back('\\'); break;
-        case '"': decoded.push_back('"'); break;
+        case 'n':
+          decoded.push_back('\n');
+          break;
+        case 't':
+          decoded.push_back('\t');
+          break;
+        case 'r':
+          decoded.push_back('\r');
+          break;
+        case '\\':
+          decoded.push_back('\\');
+          break;
+        case '"':
+          decoded.push_back('"');
+          break;
         default:
           *error = std::string("unsupported escape \\") + next + " in manifest string";
           return false;
@@ -601,8 +610,7 @@ bool parse_mod_manifest(const fs::path& project, Manifest* manifest, std::string
       return false;
     }
     const std::string key = trim(line.substr(0, equals));
-    if (key.empty() ||
-        !std::all_of(key.begin(), key.end(), [](unsigned char c) {
+    if (key.empty() || !std::all_of(key.begin(), key.end(), [](unsigned char c) {
           return std::isalnum(c) || c == '_' || c == '-';
         })) {
       *error = path.string() + ":" + std::to_string(line_number) + ": invalid manifest key";
@@ -695,9 +703,9 @@ struct ProjectInfo {
 };
 
 bool has_language_source(const std::string& extension, bool rust_language) {
-  static const std::set<std::string> cpp_extensions = {
-      ".c", ".cc", ".cp", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp",
-      ".hxx", ".h++", ".inl", ".m", ".mm"};
+  static const std::set<std::string> cpp_extensions = {".c",   ".cc",  ".cp", ".cpp", ".cxx",
+                                                       ".c++", ".h",   ".hh", ".hpp", ".hxx",
+                                                       ".h++", ".inl", ".m",  ".mm"};
   static const std::set<std::string> rust_extensions = {".rs"};
   return rust_language ? rust_extensions.contains(extension) : cpp_extensions.contains(extension);
 }
@@ -855,8 +863,7 @@ bool detect_project(const fs::path& project, ProjectInfo* info, std::string* err
   if (!forbidden_sources.empty()) {
     *error = "hybrid project refused: " + project.string() + " is a pure " +
              (rust ? "Rust" : "C++") + " project but contains " +
-             (rust ? "C/C++ source" : "Rust source") + " " +
-             forbidden_sources[0].string() +
+             (rust ? "C/C++ source" : "Rust source") + " " + forbidden_sources[0].string() +
              (forbidden_sources.size() > 1
                   ? " (and " + std::to_string(forbidden_sources.size() - 1) + " more)"
                   : "") +
@@ -902,7 +909,8 @@ bool validate_artifact(const fs::path& path, const TargetInfo& target, std::uint
     return false;
   }
   if (target.os == "macos") {
-    const bool mach_o = bytes[0] == 0xcf && bytes[1] == 0xfa && bytes[2] == 0xed && bytes[3] == 0xfe;
+    const bool mach_o =
+        bytes[0] == 0xcf && bytes[1] == 0xfa && bytes[2] == 0xed && bytes[3] == 0xfe;
     if (!mach_o || got < 8) {
       *error = path.string() + " is not a 64-bit Mach-O module for " + target.name;
       return false;
@@ -980,7 +988,9 @@ public:
   TempDirectory() = default;
   TempDirectory(const TempDirectory&) = delete;
   TempDirectory& operator=(const TempDirectory&) = delete;
-  ~TempDirectory() { cleanup(); }
+  ~TempDirectory() {
+    cleanup();
+  }
   bool create(const fs::path& parent, const std::string& prefix, std::string* error) {
     cleanup();
     std::error_code ec;
@@ -1010,7 +1020,9 @@ public:
     *error = "cannot create a temporary build directory under " + parent.string();
     return false;
   }
-  const fs::path& path() const { return path_; }
+  const fs::path& path() const {
+    return path_;
+  }
   void cleanup() {
     if (path_.empty())
       return;
@@ -1018,6 +1030,7 @@ public:
     fs::remove_all(path_, ec);
     path_.clear();
   }
+
 private:
   fs::path path_;
 };
@@ -1032,8 +1045,7 @@ bool copy_file_checked(const fs::path& source, const fs::path& destination, std:
   }
   fs::copy_file(source, destination, fs::copy_options::overwrite_existing, ec);
   if (ec) {
-    *error = "cannot copy " + source.string() + " to " + destination.string() + ": " +
-             ec.message();
+    *error = "cannot copy " + source.string() + " to " + destination.string() + ": " + ec.message();
     return false;
   }
   return true;
@@ -1115,8 +1127,8 @@ bool ensure_sdk_prefix(BuildContext& context, std::string* error) {
     *error = "SDK CMake configure failed:\n" + tail_of(process.output, kProcessOutputTail);
     return false;
   }
-  const std::vector<std::string> install = {context.cmake, "--install", build.string(),
-                                            "--config", "Release"};
+  const std::vector<std::string> install = {context.cmake, "--install", build.string(), "--config",
+                                            "Release"};
   if (!run_process(install, context.scratch, {}, &process, error))
     return false;
   if (process.exit_code != 0) {
@@ -1182,13 +1194,17 @@ bool make_zig_linker_wrapper(BuildContext& context, const TargetInfo& target, fs
       "#include <stdlib.h>\n"
       "#include <string.h>\n"
       "int main(int argc, char** argv) {\n"
-      "  const char* zig = \"" + c_string(context.zig) + "\";\n"
+      "  const char* zig = \"" +
+      c_string(context.zig) +
+      "\";\n"
       "  char** args = (char**)calloc((size_t)argc + 4, sizeof(char*));\n"
       "  int n = 0;\n"
       "  args[n++] = (char*)zig;\n"
       "  args[n++] = \"cc\";\n"
       "  args[n++] = \"-target\";\n"
-      "  args[n++] = \"" + c_string(target.zig_triple) + "\";\n"
+      "  args[n++] = \"" +
+      c_string(target.zig_triple) +
+      "\";\n"
       "  for (int i = 1; i < argc; ++i) {\n"
       "    const char* arg = argv[i];\n" +
       rewrite +
@@ -1207,8 +1223,8 @@ bool make_zig_linker_wrapper(BuildContext& context, const TargetInfo& target, fs
   ProcessResult process;
   // Build the trampoline for the host so it can run on this machine; only the
   // linker invocation inside it targets the requested cross triple.
-  if (!run_process({context.zig, "cc", "-O2", "-o", exe.string(), source.string()},
-                   context.scratch, {}, &process, error))
+  if (!run_process({context.zig, "cc", "-O2", "-o", exe.string(), source.string()}, context.scratch,
+                   {}, &process, error))
     return false;
   if (process.exit_code != 0) {
     *error = "cannot build Zig linker wrapper:\n" + tail_of(process.output, 2000);
@@ -1276,9 +1292,14 @@ bool build_rust_target(BuildContext& context, const TargetInfo& target, const fs
     environment["CARGO_TARGET_" + upper_ident(target.rust_triple) + "_LINKER"] = wrapper.string();
   }
   auto invoke = [&](bool offline, ProcessResult* process) {
-    std::vector<std::string> command = {context.cargo, "build", "--release", "--manifest-path",
-                                        manifest_path.string(), "--target-dir",
-                                        context.cargo_target_dir.string(), "--target",
+    std::vector<std::string> command = {context.cargo,
+                                        "build",
+                                        "--release",
+                                        "--manifest-path",
+                                        manifest_path.string(),
+                                        "--target-dir",
+                                        context.cargo_target_dir.string(),
+                                        "--target",
                                         target.rust_triple};
     if (context.options.jobs > 0)
       command.insert(command.end(), {"--jobs", std::to_string(context.options.jobs)});
@@ -1294,10 +1315,9 @@ bool build_rust_target(BuildContext& context, const TargetInfo& target, const fs
       return false;
   }
   if (process.exit_code != 0) {
-    const bool target_hint = lower(process.output).find("target may not be installed") !=
-                                 std::string::npos ||
-                             lower(process.output).find("can't find crate for `std`") !=
-                                 std::string::npos;
+    const bool target_hint =
+        lower(process.output).find("target may not be installed") != std::string::npos ||
+        lower(process.output).find("can't find crate for `std`") != std::string::npos;
     if (target_hint && !context.rustup.empty() && target.name != context.host_target) {
       ProcessResult install;
       if (run_process({context.rustup, "target", "add", target.rust_triple}, context.project.root,
@@ -1318,8 +1338,7 @@ bool build_rust_target(BuildContext& context, const TargetInfo& target, const fs
   fs::path artifact;
   std::error_code ec;
   const std::string expected_name =
-      (target.suffix == ".dll" ? context.project.crate_name
-                               : "lib" + context.project.crate_name) +
+      (target.suffix == ".dll" ? context.project.crate_name : "lib" + context.project.crate_name) +
       target.suffix;
   if (fs::is_regular_file(release / expected_name, ec)) {
     artifact = release / expected_name;
@@ -1398,8 +1417,7 @@ bool build_cpp_target(BuildContext& context, const TargetInfo& target, const fs:
     // CMake archive a cross-compiled COFF object with the host `ar`, which
     // hangs on macOS. Zig links the tiny compiler probe executable itself.
     configure.insert(configure.end(),
-                     {"-DCMAKE_SYSTEM_NAME=" + system_name,
-                      "-DCMAKE_SYSTEM_PROCESSOR=" + processor,
+                     {"-DCMAKE_SYSTEM_NAME=" + system_name, "-DCMAKE_SYSTEM_PROCESSOR=" + processor,
                       "-DCMAKE_CXX_COMPILER=" + context.zig, "-DCMAKE_CXX_COMPILER_ARG1=c++"});
     // Zig's `-bundle` handling expects an `_main` entry. Use the dynamic
     // library form for macOS modules, as the native bundle is not loadable.
@@ -1443,8 +1461,8 @@ bool build_cpp_target(BuildContext& context, const TargetInfo& target, const fs:
       return {};
     std::vector<fs::path> preferred;
     std::vector<fs::path> fallback;
-    for (fs::recursive_directory_iterator it(directory, fs::directory_options::skip_permission_denied,
-                                             ec),
+    for (fs::recursive_directory_iterator
+             it(directory, fs::directory_options::skip_permission_denied, ec),
          end;
          !ec && it != end; it.increment(ec)) {
       if (it->is_directory(ec)) {
@@ -1517,9 +1535,8 @@ bool resolve_build_targets(const std::string& specification, std::vector<std::st
   std::size_t start = 0;
   while (start <= specification.size()) {
     const std::size_t comma = specification.find(',', start);
-    const std::string raw =
-        comma == std::string::npos ? specification.substr(start)
-                                   : specification.substr(start, comma - start);
+    const std::string raw = comma == std::string::npos ? specification.substr(start)
+                                                       : specification.substr(start, comma - start);
     const std::string piece = trim(raw);
     if (piece.empty()) {
       *error = "empty target in --targets '" + specification + "'";
@@ -1596,8 +1613,7 @@ bool build_mod_project(const BuildOptions& options, BuildResult* result) {
   context.options.project_dir = project;
   context.options.source_root =
       options.source_root.empty() ? default_source_root() : fs::absolute(options.source_root, ec);
-  if (ec || !fs::is_regular_file(context.options.source_root / "sdk" / "abi" / "client_abi.rs",
-                                ec))
+  if (ec || !fs::is_regular_file(context.options.source_root / "sdk" / "abi" / "client_abi.rs", ec))
     return fail("source tree not found under " + context.options.source_root.string() +
                 " (pass --root <repo-root> or set PLUSMC_ROOT)");
   context.host_target = build_host_target();
@@ -1616,8 +1632,7 @@ bool build_mod_project(const BuildOptions& options, BuildResult* result) {
   if (context.zig == "zig" && find_in_path("zig").empty())
     context.zig.clear();
 
-  const fs::path out_argument =
-      options.output_dir.empty() ? project / "dist" : options.output_dir;
+  const fs::path out_argument = options.output_dir.empty() ? project / "dist" : options.output_dir;
   const fs::path output = fs::absolute(out_argument, ec).lexically_normal();
   if (ec)
     return fail("cannot resolve output directory: " + ec.message());
@@ -1642,9 +1657,8 @@ bool build_mod_project(const BuildOptions& options, BuildResult* result) {
     fs::create_directories(staged, ec);
     if (ec)
       return fail("cannot create staging directory for " + target_name + ": " + ec.message());
-    bool ok = info.language == "rust"
-                  ? build_rust_target(context, target, staged, &local, &error)
-                  : build_cpp_target(context, target, staged, &local, &error);
+    bool ok = info.language == "rust" ? build_rust_target(context, target, staged, &local, &error)
+                                      : build_cpp_target(context, target, staged, &local, &error);
     if (!ok)
       return fail(error);
   }
@@ -1678,8 +1692,7 @@ bool build_mod_project(const BuildOptions& options, BuildResult* result) {
         }
       }
       if (ec)
-        return fail("cannot publish " + destination.parent_path().string() + ": " +
-                    ec.message());
+        return fail("cannot publish " + destination.parent_path().string() + ": " + ec.message());
     }
     TargetInfo target;
     target_info(staged_artifact.target, &target);
@@ -1719,11 +1732,21 @@ std::string json_escape(const std::string& text) {
   for (const char c : text) {
     const unsigned char byte = static_cast<unsigned char>(c);
     switch (c) {
-    case '"': out += "\\\""; break;
-    case '\\': out += "\\\\"; break;
-    case '\n': out += "\\n"; break;
-    case '\r': out += "\\r"; break;
-    case '\t': out += "\\t"; break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
     default:
       if (byte < 0x20) {
         constexpr char kHex[] = "0123456789abcdef";

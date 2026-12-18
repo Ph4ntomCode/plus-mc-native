@@ -39,9 +39,9 @@
 #ifndef SDL_touch_h_
 #define SDL_touch_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_mouse.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -101,10 +101,10 @@ typedef enum SDL_TouchDeviceType
  */
 typedef struct SDL_Finger
 {
-    SDL_FingerID id;  /**< the finger ID */
-    float x;  /**< the x-axis location of the touch event, normalized (0...1) */
-    float y;  /**< the y-axis location of the touch event, normalized (0...1) */
-    float pressure; /**< the quantity of pressure applied, normalized (0...1) */
+    SDL_FingerID id; /**< the finger ID */
+    float x;         /**< the x-axis location of the touch event, normalized (0...1) */
+    float y;         /**< the y-axis location of the touch event, normalized (0...1) */
+    float pressure;  /**< the quantity of pressure applied, normalized (0...1) */
 } SDL_Finger;
 
 /**
@@ -112,15 +112,14 @@ typedef struct SDL_Finger
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_TOUCH_MOUSEID ((SDL_MouseID)-1)
+#define SDL_TOUCH_MOUSEID ((SDL_MouseID) - 1)
 
 /**
  * The SDL_TouchID for touch events simulated with mouse input.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_MOUSE_TOUCHID ((SDL_TouchID)-1)
-
+#define SDL_MOUSE_TOUCHID ((SDL_TouchID) - 1)
 
 /**
  * Get a list of registered touch devices.
@@ -137,7 +136,7 @@ typedef struct SDL_Finger
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_TouchID * SDLCALL SDL_GetTouchDevices(int *count);
+extern SDL_DECLSPEC SDL_TouchID *SDLCALL SDL_GetTouchDevices(int *count);
 
 /**
  * Get the touch device name as reported from the driver.
@@ -148,7 +147,7 @@ extern SDL_DECLSPEC SDL_TouchID * SDLCALL SDL_GetTouchDevices(int *count);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetTouchDeviceName(SDL_TouchID touchID);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetTouchDeviceName(SDL_TouchID touchID);
 
 /**
  * Get the type of the given touch device.
@@ -173,7 +172,7 @@ extern SDL_DECLSPEC SDL_TouchDeviceType SDLCALL SDL_GetTouchDeviceType(SDL_Touch
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_Finger ** SDLCALL SDL_GetTouchFingers(SDL_TouchID touchID, int *count);
+extern SDL_DECLSPEC SDL_Finger **SDLCALL SDL_GetTouchFingers(SDL_TouchID touchID, int *count);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

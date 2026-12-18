@@ -634,8 +634,7 @@ int stack_limit(int item_id) {
 namespace {
 
 bool name_ends_with(std::string_view name, std::string_view suffix) {
-  return name.size() >= suffix.size() &&
-         name.substr(name.size() - suffix.size()) == suffix;
+  return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
 }
 
 // Place as much of `carried` as fits into a slot, leaving any remainder on the
@@ -661,7 +660,8 @@ bool place_from_cursor(PlayerInventory* inventory, int slot, bool single) {
   }
   if (target.item != cursor.item || target.count >= limit)
     return false;
-  const int moved = std::min({cursor.count, single ? 1 : limit - target.count, limit - target.count});
+  const int moved =
+      std::min({cursor.count, single ? 1 : limit - target.count, limit - target.count});
   if (moved <= 0)
     return false;
   target.count += moved;
@@ -887,24 +887,24 @@ int seed_creative_inventory(PlayerInventory* inventory, bool keep_existing) {
   inventory->slots_reported = kPlayerMenuSlots;
   inventory->held_slot = std::clamp(inventory->held_slot, 0, kHotbarSlots - 1);
   static constexpr std::array<const char*, kHotbarSlots> kHotbar{
-      "minecraft:stone",     "minecraft:grass_block", "minecraft:dirt",
+      "minecraft:stone",      "minecraft:grass_block", "minecraft:dirt",
       "minecraft:oak_planks", "minecraft:oak_log",     "minecraft:bricks",
-      "minecraft:sand",      "minecraft:obsidian",    "minecraft:glowstone",
+      "minecraft:sand",       "minecraft:obsidian",    "minecraft:glowstone",
   };
   static constexpr std::array<const char*, kMainSlots> kMain{
-      "minecraft:cobblestone",      "minecraft:stone_bricks",    "minecraft:glass",
-      "minecraft:sandstone",        "minecraft:gravel",          "minecraft:deepslate",
-      "minecraft:oak_leaves",       "minecraft:white_wool",      "minecraft:iron_block",
-      "minecraft:gold_block",       "minecraft:diamond_block",   "minecraft:emerald_block",
-      "minecraft:redstone_block",   "minecraft:bookshelf",       "minecraft:crafting_table",
-      "minecraft:furnace",          "minecraft:chest",           "minecraft:torch",
-      "minecraft:apple",            "minecraft:bread",           "minecraft:iron_pickaxe",
-      "minecraft:diamond_sword",    "minecraft:iron_helmet",     "minecraft:iron_chestplate",
-      "minecraft:iron_leggings",    "minecraft:iron_boots",      "minecraft:shield",
+      "minecraft:cobblestone",    "minecraft:stone_bricks",  "minecraft:glass",
+      "minecraft:sandstone",      "minecraft:gravel",        "minecraft:deepslate",
+      "minecraft:oak_leaves",     "minecraft:white_wool",    "minecraft:iron_block",
+      "minecraft:gold_block",     "minecraft:diamond_block", "minecraft:emerald_block",
+      "minecraft:redstone_block", "minecraft:bookshelf",     "minecraft:crafting_table",
+      "minecraft:furnace",        "minecraft:chest",         "minecraft:torch",
+      "minecraft:apple",          "minecraft:bread",         "minecraft:iron_pickaxe",
+      "minecraft:diamond_sword",  "minecraft:iron_helmet",   "minecraft:iron_chestplate",
+      "minecraft:iron_leggings",  "minecraft:iron_boots",    "minecraft:shield",
   };
   static constexpr std::array<int, kMainSlots> kMainCounts{
-      64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 1,
-      1,  1,  64, 16, 16, 1,  1,  1,  1,  1,  1,  1,
+      64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+      1,  1,  1,  64, 16, 16, 1,  1,  1,  1,  1,  1,  1,
   };
   int written = 0;
   const auto put = [&](int menu_slot, const char* name, int count) {
@@ -1101,8 +1101,7 @@ bool read_container_slot(const std::vector<std::uint8_t>& body, PlayerInventory*
     if (window_store == nullptr || window_store->window != static_cast<int>(window))
       return true;
     const int container_slot = static_cast<std::int16_t>(slot);
-    if (container_slot < 0 ||
-        container_slot >= static_cast<int>(window_store->slots.size())) {
+    if (container_slot < 0 || container_slot >= static_cast<int>(window_store->slots.size())) {
       *error = "Set Container Slot names slot " + std::to_string(container_slot) +
                ", which the open window does not have";
       return false;
@@ -1156,8 +1155,7 @@ bool read_container_data(const std::vector<std::uint8_t>& body, ContainerWindow*
     return true; // another window's data, or none open: decoded and dropped
   const int slot = static_cast<std::int16_t>(data_slot);
   if (slot < 0 || slot >= kMaxWindowDataSlots) {
-    *error = "Set Container Data names data slot " + std::to_string(slot) +
-             ", which no menu has";
+    *error = "Set Container Data names data slot " + std::to_string(slot) + ", which no menu has";
     return false;
   }
   if (static_cast<std::size_t>(slot) >= out->data.size())
@@ -1178,9 +1176,10 @@ bool read_cursor_item(const std::vector<std::uint8_t>& body, ContainerWindow* ou
   return true;
 }
 
-std::vector<std::uint8_t> write_container_click(
-    int window, int state_id, int slot, int button, int click_type, const ItemStack& carried,
-    const std::vector<std::pair<int, ItemStack>>& changed) {
+std::vector<std::uint8_t>
+write_container_click(int window, int state_id, int slot, int button, int click_type,
+                      const ItemStack& carried,
+                      const std::vector<std::pair<int, ItemStack>>& changed) {
   mc::net::Writer writer;
   writer.varint(static_cast<std::uint32_t>(window));
   writer.varint(static_cast<std::uint32_t>(state_id));

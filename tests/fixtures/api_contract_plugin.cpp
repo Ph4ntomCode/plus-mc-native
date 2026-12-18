@@ -12,10 +12,10 @@
 namespace {
 const pmc_host_api* api;
 constexpr std::array<uint32_t, 13> event_types{
-    PMC_EVENT_SERVER_START, PMC_EVENT_SERVER_STOP, PMC_EVENT_TICK,
-    PMC_EVENT_PLAYER_CHAT, PMC_EVENT_PLAYER_JOIN, PMC_EVENT_PLAYER_LEAVE,
-    PMC_EVENT_BLOCK_PLACE, PMC_EVENT_BLOCK_BREAK, PMC_EVENT_ITEM_USE_ON,
-    PMC_EVENT_ITEM_USE, PMC_EVENT_ENTITY_DEATH, PMC_EVENT_PLAYER_DEATH, PMC_EVENT_PLAYER_DAMAGE};
+    PMC_EVENT_SERVER_START, PMC_EVENT_SERVER_STOP,  PMC_EVENT_TICK,         PMC_EVENT_PLAYER_CHAT,
+    PMC_EVENT_PLAYER_JOIN,  PMC_EVENT_PLAYER_LEAVE, PMC_EVENT_BLOCK_PLACE,  PMC_EVENT_BLOCK_BREAK,
+    PMC_EVENT_ITEM_USE_ON,  PMC_EVENT_ITEM_USE,     PMC_EVENT_ENTITY_DEATH, PMC_EVENT_PLAYER_DEATH,
+    PMC_EVENT_PLAYER_DAMAGE};
 std::array<unsigned, 43> received{};
 std::string event_error;
 
@@ -52,25 +52,26 @@ void observe_event(void*, pmc_event* event) {
     check(player ? text(event->player, "ContractPlayer") : event->player == nullptr,
           "event player");
     check(event->type == PMC_EVENT_PLAYER_CHAT ? text(event->message, "contract-message")
-                                              : event->message == nullptr, "event message");
+                                               : event->message == nullptr,
+          "event message");
     const bool block = event->type == PMC_EVENT_BLOCK_PLACE || event->type == PMC_EVENT_BLOCK_BREAK;
     const bool use_on = event->type == PMC_EVENT_ITEM_USE_ON;
     const bool use = use_on || event->type == PMC_EVENT_ITEM_USE;
     if (block || use_on) {
       check(event->block_x == 12 && event->block_y == 64 && event->block_z == -9,
             "event block coordinates");
-      check(text(event->block, "minecraft:stone") && event->block_id == 42,
-            "event block state");
+      check(text(event->block, "minecraft:stone") && event->block_id == 42, "event block state");
     } else {
       check(event->block == nullptr && event->block_x == 0 && event->block_y == 0 &&
-                event->block_z == 0, "unrelated block fields");
+                event->block_z == 0,
+            "unrelated block fields");
     }
     check(block ? text(event->previous, "minecraft:air") : event->previous == nullptr,
           "event previous state");
-    check(use ? text(event->item, "minecraft:snowball") : event->item == nullptr,
-          "event item");
+    check(use ? text(event->item, "minecraft:snowball") : event->item == nullptr, "event item");
     check(event->face == (use_on ? 5 : 0), "event face");
-    const bool death = event->type == PMC_EVENT_ENTITY_DEATH || event->type == PMC_EVENT_PLAYER_DEATH;
+    const bool death =
+        event->type == PMC_EVENT_ENTITY_DEATH || event->type == PMC_EVENT_PLAYER_DEATH;
     if (event->type == PMC_EVENT_PLAYER_DAMAGE) {
       check(event->entity_id == 81 && text(event->entity_type, "minecraft:player") &&
                 text(event->damage_type, "minecraft:arrow") && event->damage_amount == 6.5f &&
@@ -78,8 +79,8 @@ void observe_event(void*, pmc_event* event) {
             "damage event payload");
     } else if (death) {
       check(event->entity_id == 81 &&
-                text(event->entity_type, event->type == PMC_EVENT_PLAYER_DEATH
-                                             ? "minecraft:player" : "minecraft:cow") &&
+                text(event->entity_type, event->type == PMC_EVENT_PLAYER_DEATH ? "minecraft:player"
+                                                                               : "minecraft:cow") &&
                 event->entity_x == 1.5 && event->entity_y == 65 && event->entity_z == -2.5 &&
                 event->killer_entity_id == -1 && event->killer_name == nullptr,
             "death event payload");
@@ -109,16 +110,21 @@ void observe_event(void*, pmc_event* event) {
 
 void missing() {
   void* h = api->host;
-  pmc_player player{}; player.struct_size = sizeof(player);
-  pmc_entity entity{}; entity.struct_size = sizeof(entity);
-  pmc_item item{}; item.struct_size = sizeof(item);
+  pmc_player player{};
+  player.struct_size = sizeof(player);
+  pmc_entity entity{};
+  entity.struct_size = sizeof(entity);
+  pmc_item item{};
+  item.struct_size = sizeof(item);
   char buffer[64]{};
   check(api->player_get(h, "Player", &player) == -1, "no-engine player");
   check(api->world_block(h, 0, 0, 0, buffer, sizeof(buffer)) == -1, "no-engine block");
   check(api->world_biome(h, 0, 0, 0, buffer, sizeof(buffer)) == -1, "no-engine biome");
   check(api->world_set_block(h, 0, 0, 0, "stone") == PMC_BLOCK_NO_WORLD, "no-engine block write");
-  check(api->inventory_get(h, "Player", 0, &item) == PMC_INVENTORY_NO_PLAYER, "no-engine inventory read");
-  check(api->inventory_set(h, "Player", 0, "stone", 1) == PMC_INVENTORY_NO_PLAYER, "no-engine inventory write");
+  check(api->inventory_get(h, "Player", 0, &item) == PMC_INVENTORY_NO_PLAYER,
+        "no-engine inventory read");
+  check(api->inventory_set(h, "Player", 0, "stone", 1) == PMC_INVENTORY_NO_PLAYER,
+        "no-engine inventory write");
   check(api->entity_get(h, 1, &entity) == PMC_ENTITY_UNSUPPORTED, "no-engine entity read");
   check(api->entity_find(h, "Cow", &entity) == PMC_ENTITY_UNSUPPORTED, "no-engine entity find");
   check(api->entity_despawn(h, 1) == PMC_ENTITY_UNSUPPORTED, "no-engine despawn");
@@ -126,7 +132,8 @@ void missing() {
   check(api->entity_teleport(h, 1, 0, 0, 0) == PMC_ENTITY_UNSUPPORTED, "no-engine teleport");
   check(api->world_time(h) == -1 && api->world_weather(h) == -1, "no-engine world state");
   check(api->world_set_time(h, 0) == PMC_WORLD_NO_WORLD, "no-engine time write");
-  check(api->world_set_weather(h, PMC_WEATHER_CLEAR, 0) == PMC_WORLD_NO_WORLD, "no-engine weather write");
+  check(api->world_set_weather(h, PMC_WEATHER_CLEAR, 0) == PMC_WORLD_NO_WORLD,
+        "no-engine weather write");
   check(api->player_message(h, "Player", "hi") == PMC_MESSAGE_NO_PLAYER, "no-engine message");
   check(api->broadcast(h, "hi") == 0 && api->player_count(h) == -1, "no-engine broadcast/count");
   check(api->player_set_gamemode(h, "Player", 0) == PMC_PLAYER_UNSUPPORTED, "no-engine gamemode");
@@ -146,7 +153,8 @@ void invalid() {
   for (int food : {-1, 21})
     check(api->player_set_food(h, "Player", food, 0) == PMC_PLAYER_INVALID, "invalid food");
   for (float saturation : {nan, inf, -inf, -1.f})
-    check(api->player_set_food(h, "Player", 20, saturation) == PMC_PLAYER_INVALID, "invalid saturation");
+    check(api->player_set_food(h, "Player", 20, saturation) == PMC_PLAYER_INVALID,
+          "invalid saturation");
   for (float damage : {nan, inf, -inf, -1.f, 0.f})
     check(api->entity_damage(h, 1, damage) == PMC_ENTITY_INVALID, "invalid damage");
   for (double coordinate : {double(nan), double(inf), double(-inf)}) {
@@ -162,12 +170,15 @@ void invalid() {
     check(api->player_message(h, "Player", line) == PMC_MESSAGE_INVALID, "invalid direct message");
     check(api->broadcast(h, line) == PMC_MESSAGE_INVALID, "invalid broadcast");
   }
-  pmc_player player{}; player.struct_size = offsetof(pmc_player, vx) - 1;
+  pmc_player player{};
+  player.struct_size = offsetof(pmc_player, vx) - 1;
   check(api->player_get(h, "Player", &player) == -1, "undersized player");
-  pmc_entity entity{}; entity.struct_size = offsetof(pmc_entity, vx) - 1;
+  pmc_entity entity{};
+  entity.struct_size = offsetof(pmc_entity, vx) - 1;
   check(api->entity_get(h, 1, &entity) == PMC_ENTITY_INVALID, "undersized entity");
   check(api->entity_find(h, "Cow", &entity) == PMC_ENTITY_INVALID, "undersized find");
-  pmc_item item{}; item.struct_size = sizeof(item) - 1;
+  pmc_item item{};
+  item.struct_size = sizeof(item) - 1;
   check(api->inventory_get(h, "Player", 0, &item) == PMC_INVENTORY_OUT_OF_RANGE, "undersized item");
   check(api->player_get(h, nullptr, nullptr) == -1, "null player arguments");
   check(api->entity_get(h, 1, nullptr) == PMC_ENTITY_INVALID, "null entity output");
@@ -184,58 +195,78 @@ void invalid() {
 void boundaries() {
   void* h = api->host;
   const std::string limit(4096, 'x');
-  check(api->player_message(h, "Player", limit.c_str()) == PMC_MESSAGE_OK, "message exact byte limit");
-  check(api->broadcast(h, limit.c_str()) == 2 && api->player_count(h) == 2, "broadcast exact byte limit");
+  check(api->player_message(h, "Player", limit.c_str()) == PMC_MESSAGE_OK,
+        "message exact byte limit");
+  check(api->broadcast(h, limit.c_str()) == 2 && api->player_count(h) == 2,
+        "broadcast exact byte limit");
   for (int mode : {0, 1, 2, 3})
     check(api->player_set_gamemode(h, "Player", mode) == PMC_PLAYER_OK, "valid gamemode");
   for (float health : {std::numeric_limits<float>::min(), 20.f})
     check(api->player_set_health(h, "Player", health) == PMC_PLAYER_OK, "valid health boundary");
   check(api->player_set_food(h, "Player", 0, 0) == PMC_PLAYER_OK &&
-            api->player_set_food(h, "Player", 20, 20) == PMC_PLAYER_OK, "valid food boundary");
+            api->player_set_food(h, "Player", 20, 20) == PMC_PLAYER_OK,
+        "valid food boundary");
   check(api->world_set_time(h, 0) == PMC_WORLD_OK &&
-            api->world_set_time(h, std::numeric_limits<int64_t>::max()) == PMC_WORLD_OK, "world time bounds");
+            api->world_set_time(h, std::numeric_limits<int64_t>::max()) == PMC_WORLD_OK,
+        "world time bounds");
   for (int mode : {PMC_WEATHER_CLEAR, PMC_WEATHER_RAIN, PMC_WEATHER_THUNDER})
     check(api->world_set_weather(h, mode, 17) == PMC_WORLD_OK, "all weather modes");
-  check(api->world_time(h) == 12345 && api->world_weather(h) == PMC_WEATHER_THUNDER, "world readers");
-  std::array<char, 32> buffer; buffer.fill('!');
+  check(api->world_time(h) == 12345 && api->world_weather(h) == PMC_WEATHER_THUNDER,
+        "world readers");
+  std::array<char, 32> buffer;
+  buffer.fill('!');
   check(api->world_block(h, 12, 64, -9, buffer.data(), 15) == -2 &&
             std::all_of(buffer.begin(), buffer.end(), [](char c) { return c == '!'; }),
         "short block buffer does not overwrite");
   check(api->world_block(h, 12, 64, -9, buffer.data(), 16) == 0 &&
-            std::strcmp(buffer.data(), "minecraft:stone") == 0 && buffer[16] == '!', "exact block buffer");
+            std::strcmp(buffer.data(), "minecraft:stone") == 0 && buffer[16] == '!',
+        "exact block buffer");
   buffer.fill('!');
   check(api->world_biome(h, 12, 64, -9, buffer.data(), 17) == 0 &&
-            std::strcmp(buffer.data(), "minecraft:plains") == 0 && buffer[17] == '!', "exact biome buffer");
-  struct PlayerBuffer { pmc_player value; std::array<unsigned char, 16> guard; } player;
+            std::strcmp(buffer.data(), "minecraft:plains") == 0 && buffer[17] == '!',
+        "exact biome buffer");
+  struct PlayerBuffer {
+    pmc_player value;
+    std::array<unsigned char, 16> guard;
+  } player;
   std::memset(&player, 0xa5, sizeof(player));
   player.value.struct_size = sizeof(player);
   check(api->player_get(h, "Player", &player.value) == 0 &&
             player.value.struct_size == sizeof(pmc_player) && text(player.value.name, "Player") &&
             player.value.entity_id == 77 && player.value.vx == 0.25 &&
-            std::all_of(player.guard.begin(), player.guard.end(), [](unsigned char c) { return c == 0xa5; }),
+            std::all_of(player.guard.begin(), player.guard.end(),
+                        [](unsigned char c) { return c == 0xa5; }),
         "newer player consumer is bounded");
   std::memset(&player, 0xa5, sizeof(player));
   player.value.struct_size = offsetof(pmc_player, vx);
   check(api->player_get(h, "Player", &player.value) == 0 &&
-            player.value.struct_size == offsetof(pmc_player, vx), "old player prefix size");
+            player.value.struct_size == offsetof(pmc_player, vx),
+        "old player prefix size");
   const auto* player_bytes = reinterpret_cast<const unsigned char*>(&player);
   check(std::all_of(player_bytes + offsetof(pmc_player, vx), player_bytes + sizeof(player),
-                    [](unsigned char c) { return c == 0xa5; }), "old player prefix is bounded");
-  struct EntityBuffer { pmc_entity value; std::array<unsigned char, 16> guard; } entity;
+                    [](unsigned char c) { return c == 0xa5; }),
+        "old player prefix is bounded");
+  struct EntityBuffer {
+    pmc_entity value;
+    std::array<unsigned char, 16> guard;
+  } entity;
   std::memset(&entity, 0xa5, sizeof(entity));
   entity.value.struct_size = sizeof(entity);
   check(api->entity_get(h, 81, &entity.value) == PMC_ENTITY_OK &&
             entity.value.struct_size == sizeof(pmc_entity) && entity.value.entity_id == 81 &&
             entity.value.vz == -0.5 &&
-            std::all_of(entity.guard.begin(), entity.guard.end(), [](unsigned char c) { return c == 0xa5; }),
+            std::all_of(entity.guard.begin(), entity.guard.end(),
+                        [](unsigned char c) { return c == 0xa5; }),
         "newer entity consumer is bounded");
   std::memset(&entity, 0xa5, sizeof(entity));
   entity.value.struct_size = offsetof(pmc_entity, vx);
   check(api->entity_find(h, "Cow", &entity.value) == PMC_ENTITY_OK &&
-            entity.value.struct_size == offsetof(pmc_entity, vx), "old entity prefix size");
+            entity.value.struct_size == offsetof(pmc_entity, vx),
+        "old entity prefix size");
   const auto* entity_bytes = reinterpret_cast<const unsigned char*>(&entity);
   check(std::all_of(entity_bytes + offsetof(pmc_entity, vx), entity_bytes + sizeof(entity),
-                    [](unsigned char c) { return c == 0xa5; }), "old entity prefix is bounded");
+                    [](unsigned char c) { return c == 0xa5; }),
+        "old entity prefix is bounded");
 }
 
 void throwing() {
@@ -243,45 +274,63 @@ void throwing() {
   // its documented failure class and leave dispatch available afterward.
   void* h = api->host;
   char buffer[64]{};
-  pmc_player player{}; player.struct_size = sizeof(player);
-  pmc_entity entity{}; entity.struct_size = sizeof(entity);
-  pmc_item item{}; item.struct_size = sizeof(item);
+  pmc_player player{};
+  player.struct_size = sizeof(player);
+  pmc_entity entity{};
+  entity.struct_size = sizeof(entity);
+  pmc_item item{};
+  item.struct_size = sizeof(item);
   check(api->player_get(h, "Player", &player) == -1, "throwing player lookup");
   check(api->world_block(h, 0, 0, 0, buffer, sizeof(buffer)) == -1 &&
-            api->world_biome(h, 0, 0, 0, buffer, sizeof(buffer)) == -1, "throwing world lookup");
-  check(api->world_set_block(h, 0, 0, 0, "stone") == PMC_BLOCK_WRITE_FAILED, "throwing block write");
+            api->world_biome(h, 0, 0, 0, buffer, sizeof(buffer)) == -1,
+        "throwing world lookup");
+  check(api->world_set_block(h, 0, 0, 0, "stone") == PMC_BLOCK_WRITE_FAILED,
+        "throwing block write");
   check(api->inventory_get(h, "Player", 0, &item) == PMC_INVENTORY_NO_PLAYER &&
-            api->inventory_set(h, "Player", 0, "stone", 1) == PMC_INVENTORY_WRITE_FAILED, "throwing inventory");
+            api->inventory_set(h, "Player", 0, "stone", 1) == PMC_INVENTORY_WRITE_FAILED,
+        "throwing inventory");
   check(api->entity_get(h, 81, &entity) == PMC_ENTITY_NOT_FOUND &&
-            api->entity_find(h, "Cow", &entity) == PMC_ENTITY_NOT_FOUND, "throwing entity lookup");
+            api->entity_find(h, "Cow", &entity) == PMC_ENTITY_NOT_FOUND,
+        "throwing entity lookup");
   check(api->entity_despawn(h, 81) == PMC_ENTITY_REFUSED &&
             api->entity_damage(h, 81, 1) == PMC_ENTITY_REFUSED &&
-            api->entity_teleport(h, 81, 0, 0, 0) == PMC_ENTITY_REFUSED, "throwing entity write");
+            api->entity_teleport(h, 81, 0, 0, 0) == PMC_ENTITY_REFUSED,
+        "throwing entity write");
   check(api->world_time(h) == -1 && api->world_weather(h) == -1 &&
             api->world_set_time(h, 1) == PMC_WORLD_NO_WORLD &&
-            api->world_set_weather(h, 0, 0) == PMC_WORLD_NO_WORLD, "throwing world state");
+            api->world_set_weather(h, 0, 0) == PMC_WORLD_NO_WORLD,
+        "throwing world state");
   check(api->player_message(h, "Player", "hi") == PMC_MESSAGE_NO_PLAYER &&
-            api->broadcast(h, "hi") == 0 && api->player_count(h) == -1, "throwing messaging");
+            api->broadcast(h, "hi") == 0 && api->player_count(h) == -1,
+        "throwing messaging");
   check(api->player_set_gamemode(h, "Player", 0) == PMC_PLAYER_REFUSED &&
             api->player_set_health(h, "Player", 1) == PMC_PLAYER_REFUSED &&
-            api->player_set_food(h, "Player", 0, 0) == PMC_PLAYER_REFUSED, "throwing player state");
+            api->player_set_food(h, "Player", 0, 0) == PMC_PLAYER_REFUSED,
+        "throwing player state");
   check(api->player_op_level(h, "Player") == -1, "throwing operator lookup");
 }
 
 void command(void*, pmc_command* command) {
   const char* scenario = command->argc > 1 ? command->argv[1] : "";
   try {
-    if (std::strcmp(scenario, "missing") == 0) missing();
-    else if (std::strcmp(scenario, "invalid") == 0) invalid();
-    else if (std::strcmp(scenario, "boundaries") == 0) boundaries();
-    else if (std::strcmp(scenario, "throwing") == 0) throwing();
+    if (std::strcmp(scenario, "missing") == 0)
+      missing();
+    else if (std::strcmp(scenario, "invalid") == 0)
+      invalid();
+    else if (std::strcmp(scenario, "boundaries") == 0)
+      boundaries();
+    else if (std::strcmp(scenario, "throwing") == 0)
+      throwing();
     else if (std::strcmp(scenario, "events") == 0) {
       check(event_error.empty(), event_error.c_str());
-      for (uint32_t type : event_types) check(received[type] == 1, "declared event delivered exactly once");
-    } else throw std::runtime_error("unknown scenario");
-    api->reply(api->host, command->reply, (std::string("PASS " ) + scenario).c_str());
+      for (uint32_t type : event_types)
+        check(received[type] == 1, "declared event delivered exactly once");
+    } else
+      throw std::runtime_error("unknown scenario");
+    api->reply(api->host, command->reply, (std::string("PASS ") + scenario).c_str());
   } catch (const std::exception& e) {
-    api->reply(api->host, command->reply, (std::string("FAIL " ) + scenario + ": " + e.what()).c_str());
+    api->reply(api->host, command->reply,
+               (std::string("FAIL ") + scenario + ": " + e.what()).c_str());
   }
 }
 void name_command(void*, pmc_command* command) {
@@ -291,14 +340,15 @@ void command_names() {
   check(api->permission_register(api->host, "contract.names", PMC_PERMISSION_DEFAULT_ALLOW) == 0,
         "command-name test permission");
   for (unsigned byte = 1; byte <= 0x7f; ++byte) {
-    if (byte > 0x20 && byte != 0x7f) continue;
+    if (byte > 0x20 && byte != 0x7f)
+      continue;
     const std::string name = std::string("bad") + char(byte) + "name";
     check(api->command(api->host, name.c_str(), "", name_command, nullptr) == -1,
           "legacy command rejects whitespace/control name");
     check(api->command_level(api->host, name.c_str(), "", 0, name_command, nullptr) == -1,
           "level command rejects whitespace/control name");
-    check(api->command_permission(api->host, name.c_str(), "", "contract.names",
-                                  name_command, nullptr) == -1,
+    check(api->command_permission(api->host, name.c_str(), "", "contract.names", name_command,
+                                  nullptr) == -1,
           "permission command rejects whitespace/control name");
   }
   check(api->command(api->host, "/Contract.Name", "", name_command, nullptr) == 0,
@@ -311,17 +361,29 @@ void command_names() {
 }
 int on_load(const pmc_host_api* host, void**) {
   api = host;
-  if (api->struct_size < sizeof(pmc_host_api) || api->abi_version != PMC_PLUGIN_ABI_VERSION) return 1;
+  if (api->struct_size < sizeof(pmc_host_api) || api->abi_version != PMC_PLUGIN_ABI_VERSION)
+    return 1;
   check(api->on(api->host, 9999, observe_event, nullptr) == -1, "unknown event rejected");
   check(api->on(api->host, PMC_EVENT_TICK, nullptr, nullptr) == -1, "null listener rejected");
   command_names();
   for (uint32_t type : event_types) {
     if (api->on(api->host, type, mutate_event, nullptr) != 0 ||
-        api->on(api->host, type, observe_event, nullptr) != 0) return 1;
+        api->on(api->host, type, observe_event, nullptr) != 0)
+      return 1;
   }
   return api->command(api->host, "contract", "/contract <scenario>", command, nullptr);
 }
-const pmc_plugin plugin{sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "api-contract", "1.0.0",
-                        "tests", "Native API failure and event contracts", on_load, nullptr, nullptr, nullptr};
+const pmc_plugin plugin{sizeof(pmc_plugin),
+                        PMC_PLUGIN_ABI_VERSION,
+                        "api-contract",
+                        "1.0.0",
+                        "tests",
+                        "Native API failure and event contracts",
+                        on_load,
+                        nullptr,
+                        nullptr,
+                        nullptr};
+} // namespace
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() {
+  return &plugin;
 }
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() { return &plugin; }

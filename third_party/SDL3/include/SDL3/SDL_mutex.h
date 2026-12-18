@@ -40,9 +40,9 @@
  * threads might try to use for the first time simultaneously.
  */
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_atomic.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_thread.h>
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
@@ -59,12 +59,12 @@
  * export CFLAGS="-DSDL_THREAD_SAFETY_ANALYSIS -Wthread-safety"
  * ```
  */
-#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x)   __attribute__((x))
+#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x) __attribute__((x))
 
 #elif defined(SDL_THREAD_SAFETY_ANALYSIS) && defined(__clang__) && (!defined(SWIG))
-#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x)   __attribute__((x))
+#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x) __attribute__((x))
 #else
-#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x)   /* no-op */
+#define SDL_THREAD_ANNOTATION_ATTRIBUTE__(x) /* no-op */
 #endif
 
 /**
@@ -75,7 +75,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_CAPABILITY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -85,7 +85,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_SCOPED_CAPABILITY \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(scoped_lockable)
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(scoped_lockable)
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -95,7 +95,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_GUARDED_BY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(guarded_by(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(guarded_by(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -105,7 +105,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_PT_GUARDED_BY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(pt_guarded_by(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(pt_guarded_by(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -115,7 +115,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ACQUIRED_BEFORE(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquired_before(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquired_before(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -125,7 +125,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ACQUIRED_AFTER(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquired_after(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquired_after(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -135,7 +135,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_REQUIRES(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(requires_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(requires_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -145,7 +145,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_REQUIRES_SHARED(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(requires_shared_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(requires_shared_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -155,7 +155,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ACQUIRE(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquire_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquire_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -165,7 +165,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ACQUIRE_SHARED(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquire_shared_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(acquire_shared_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -175,7 +175,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_RELEASE(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -185,7 +185,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_RELEASE_SHARED(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_shared_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_shared_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -195,7 +195,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_RELEASE_GENERIC(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_generic_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(release_generic_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -205,7 +205,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_TRY_ACQUIRE(x, y) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(try_acquire_capability(x, y))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(try_acquire_capability(x, y))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -215,7 +215,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_TRY_ACQUIRE_SHARED(x, y) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(try_acquire_shared_capability(x, y))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(try_acquire_shared_capability(x, y))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -225,7 +225,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_EXCLUDES(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(locks_excluded(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(locks_excluded(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -235,7 +235,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ASSERT_CAPABILITY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(assert_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(assert_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -245,7 +245,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ASSERT_SHARED_CAPABILITY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(assert_shared_capability(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(assert_shared_capability(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -255,7 +255,7 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_RETURN_CAPABILITY(x) \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(lock_returned(x))
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(lock_returned(x))
 
 /**
  * Wrapper around Clang thread safety analysis annotations.
@@ -265,10 +265,9 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_NO_THREAD_SAFETY_ANALYSIS \
-  SDL_THREAD_ANNOTATION_ATTRIBUTE__(no_thread_safety_analysis)
+    SDL_THREAD_ANNOTATION_ATTRIBUTE__(no_thread_safety_analysis)
 
 /******************************************************************************/
-
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -317,7 +316,7 @@ typedef struct SDL_Mutex SDL_Mutex;
  * \sa SDL_TryLockMutex
  * \sa SDL_UnlockMutex
  */
-extern SDL_DECLSPEC SDL_Mutex * SDLCALL SDL_CreateMutex(void);
+extern SDL_DECLSPEC SDL_Mutex *SDLCALL SDL_CreateMutex(void);
 
 /**
  * Lock the mutex.
@@ -409,8 +408,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_UnlockMutex(SDL_Mutex *mutex) SDL_RELEASE(m
  */
 extern SDL_DECLSPEC void SDLCALL SDL_DestroyMutex(SDL_Mutex *mutex);
 
-/* @} *//* Mutex functions */
-
+/* @} */ /* Mutex functions */
 
 /**
  *  \name Read/write lock functions
@@ -479,7 +477,7 @@ typedef struct SDL_RWLock SDL_RWLock;
  * \sa SDL_TryLockRWLockForWriting
  * \sa SDL_UnlockRWLock
  */
-extern SDL_DECLSPEC SDL_RWLock * SDLCALL SDL_CreateRWLock(void);
+extern SDL_DECLSPEC SDL_RWLock *SDLCALL SDL_CreateRWLock(void);
 
 /**
  * Lock the read/write lock for _read only_ operations.
@@ -659,8 +657,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_UnlockRWLock(SDL_RWLock *rwlock) SDL_RELEAS
  */
 extern SDL_DECLSPEC void SDLCALL SDL_DestroyRWLock(SDL_RWLock *rwlock);
 
-/* @} *//* Read/write lock functions */
-
+/* @} */ /* Read/write lock functions */
 
 /**
  *  \name Semaphore functions
@@ -707,7 +704,7 @@ typedef struct SDL_Semaphore SDL_Semaphore;
  * \sa SDL_WaitSemaphore
  * \sa SDL_WaitSemaphoreTimeout
  */
-extern SDL_DECLSPEC SDL_Semaphore * SDLCALL SDL_CreateSemaphore(Uint32 initial_value);
+extern SDL_DECLSPEC SDL_Semaphore *SDLCALL SDL_CreateSemaphore(Uint32 initial_value);
 
 /**
  * Destroy a semaphore.
@@ -817,8 +814,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_SignalSemaphore(SDL_Semaphore *sem);
  */
 extern SDL_DECLSPEC Uint32 SDLCALL SDL_GetSemaphoreValue(SDL_Semaphore *sem);
 
-/* @} *//* Semaphore functions */
-
+/* @} */ /* Semaphore functions */
 
 /**
  *  \name Condition variable functions
@@ -856,7 +852,7 @@ typedef struct SDL_Condition SDL_Condition;
  * \sa SDL_WaitConditionTimeout
  * \sa SDL_DestroyCondition
  */
-extern SDL_DECLSPEC SDL_Condition * SDLCALL SDL_CreateCondition(void);
+extern SDL_DECLSPEC SDL_Condition *SDLCALL SDL_CreateCondition(void);
 
 /**
  * Destroy a condition variable.
@@ -958,9 +954,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_WaitCondition(SDL_Condition *cond, SDL_Mute
  * \sa SDL_WaitCondition
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_WaitConditionTimeout(SDL_Condition *cond,
-                                                SDL_Mutex *mutex, Sint32 timeoutMS);
+                                                          SDL_Mutex *mutex, Sint32 timeoutMS);
 
-/* @} *//* Condition variable functions */
+/* @} */ /* Condition variable functions */
 
 /**
  *  \name Thread-safe initialization state functions
@@ -1106,7 +1102,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ShouldQuit(SDL_InitState *state);
  */
 extern SDL_DECLSPEC void SDLCALL SDL_SetInitialized(SDL_InitState *state, bool initialized);
 
-/* @} *//* Thread-safe initialization state functions */
+/* @} */ /* Thread-safe initialization state functions */
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

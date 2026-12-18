@@ -24,10 +24,10 @@
 #include <openssl/pem.h>
 
 #include "json.hpp"
-#include "modapi/zip_archive.h"
-#include "modapi/package_resources.h"
-#include "modapi/zip_writer.h"
 #include "modapi/package_install.h"
+#include "modapi/package_resources.h"
+#include "modapi/zip_archive.h"
+#include "modapi/zip_writer.h"
 #include "pluginapi/plugin.h"
 
 #ifndef PLUSMC_VERSION_STRING
@@ -278,11 +278,10 @@ bool valid_version_range(const std::string& expression, std::string* error) {
   while (stream >> token) {
     any = true;
     std::string number = token;
-    if (starts_with(token, ">=") || starts_with(token, "<=") ||
-        starts_with(token, "==") || starts_with(token, "!=")) {
+    if (starts_with(token, ">=") || starts_with(token, "<=") || starts_with(token, "==") ||
+        starts_with(token, "!=")) {
       number = token.substr(2);
-    } else if (starts_with(token, ">") || starts_with(token, "<") ||
-               starts_with(token, "=")) {
+    } else if (starts_with(token, ">") || starts_with(token, "<") || starts_with(token, "=")) {
       number = token.substr(1);
     }
     Version ignored;
@@ -519,8 +518,10 @@ std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& re
   PkeyPtr key(nullptr, &EVP_PKEY_free);
   if (fs::file_size(options.catalog, ec) > 4 * 1024 * 1024 || ec ||
       fs::file_size(signature_path, ec) != 64 || ec ||
-      !read_file(options.catalog, &bytes, &error) || !read_file(signature_path, &signature, &error) ||
-      !load_public_key(options.catalog_key, &key, &error) || !verify_one(key.get(), signature, bytes))
+      !read_file(options.catalog, &bytes, &error) ||
+      !read_file(signature_path, &signature, &error) ||
+      !load_public_key(options.catalog_key, &key, &error) ||
+      !verify_one(key.get(), signature, bytes))
     return "catalog signature or root key is missing or invalid";
   const auto catalog = pj::J::parse(std::string(bytes.begin(), bytes.end()));
   uint64_t schema = 0, expires = 0;
@@ -557,8 +558,8 @@ std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& re
         !get_string(entry, "author", &author, &error, "author") || !digest_string(author) ||
         !archives.insert(digest).second)
       return "invalid or duplicate catalog package";
-    if (digest == report.archive_sha256 && author == report.signer_sha256 &&
-        id == report.id && version == report.version)
+    if (digest == report.archive_sha256 && author == report.signer_sha256 && id == report.id &&
+        version == report.version)
       allowed = true;
   }
   return allowed ? "" : "package is not authorized by catalog";
@@ -604,8 +605,8 @@ bool preserve_plugin_data(const fs::path& destination, const fs::path& temporary
     *error = "cannot replace staged plugin data: " + ec.message();
     return false;
   }
-  fs::copy(source_data, staged_data,
-           fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+  fs::copy(source_data, staged_data, fs::copy_options::recursive | fs::copy_options::copy_symlinks,
+           ec);
   if (ec) {
     *error = "cannot preserve plugin data: " + ec.message();
     return false;
@@ -642,9 +643,9 @@ static bool native_asset(const std::string& path, const std::vector<uint8_t>& by
   const uint32_t magic = (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) |
                          (uint32_t(bytes[2]) << 8) | bytes[3];
   // ELF, Mach-O and universal binaries, including byte-swapped headers.
-  return magic == 0x7f454c46 || magic == 0xfeedface || magic == 0xfeedfacf ||
-         magic == 0xcefaedfe || magic == 0xcffaedfe || magic == 0xcafebabe ||
-         magic == 0xbebafeca || magic == 0xcafebabf || magic == 0xbfbafeca;
+  return magic == 0x7f454c46 || magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcefaedfe ||
+         magic == 0xcffaedfe || magic == 0xcafebabe || magic == 0xbebafeca || magic == 0xcafebabf ||
+         magic == 0xbfbafeca;
 }
 
 static VerifyReport verify_package_snapshot(const fs::path& path, const VerifyOptions& options,
@@ -1071,7 +1072,8 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
       const auto index = directory / "manifest.json";
       expected.insert(index);
       std::vector<uint8_t> bytes, seed;
-      if (!regular(index) || fs::file_size(index) > kMaxManifestBytes || !read_file(index, &bytes, error))
+      if (!regular(index) || fs::file_size(index) > kMaxManifestBytes ||
+          !read_file(index, &bytes, error))
         return fail("missing package-set index");
       const auto doc = pj::J::parse(std::string(bytes.begin(), bytes.end()));
       std::string hash;
@@ -1118,7 +1120,8 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
     }
     for (const auto& entry : fs::recursive_directory_iterator(directory)) {
       const auto status = entry.symlink_status();
-      if (!fs::is_directory(status) && (!fs::is_regular_file(status) || !expected.count(entry.path())))
+      if (!fs::is_directory(status) &&
+          (!fs::is_regular_file(status) || !expected.count(entry.path())))
         return fail("unexpected entry in installed revision");
     }
     const auto graph = resolve_package_dependencies(checked);
@@ -1240,7 +1243,7 @@ DependencyResolution resolve_package_dependencies(const std::vector<VerifyReport
         continue;
       result.accepted[dependent_index] = false;
       result.reasons[dependent_index] = "dependency '" + packages[dependency_index].id +
-                                       "' was refused: " + result.reasons[dependency_index];
+                                        "' was refused: " + result.reasons[dependency_index];
       refused.push(dependent_index);
     }
   }

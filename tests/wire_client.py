@@ -1549,6 +1549,25 @@ def server_env(env):
     return env
 
 
+def vanilla_data_ready(data_root):
+    """True when the extracted Mojang tree has the 26.3 client config."""
+    return os.path.isfile(os.path.join(os.fspath(data_root), "26.3", "clientconfig",
+                                       "tags.bin"))
+
+
+def require_vanilla_data(data_root):
+    """Print the standard skip and return False when the data root is absent.
+
+    CI runners have no extracted game profile. Tests that join a real client
+    cannot complete configuration without it, so they exit 77 (the repository's
+    skip code) instead of failing on a missing external input.
+    """
+    if vanilla_data_ready(data_root):
+        return True
+    print(f"SKIP: Minecraft data root is missing or incomplete: {data_root}", flush=True)
+    return False
+
+
 class ServerProcess(subprocess.Popen):
     """A plusmc process whose `terminate()` is a clean shutdown on every platform.
 

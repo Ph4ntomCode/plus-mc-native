@@ -34,8 +34,7 @@ BlockPick pick_block(const ChunkStore& store, double eye_x, double eye_y, double
   pick.y = hit.block_y;
   pick.z = hit.block_z;
   pick.face = hit.face;
-  pick.distance = std::sqrt((hit.x - eye_x) * (hit.x - eye_x) +
-                            (hit.y - eye_y) * (hit.y - eye_y) +
+  pick.distance = std::sqrt((hit.x - eye_x) * (hit.x - eye_x) + (hit.y - eye_y) * (hit.y - eye_y) +
                             (hit.z - eye_z) * (hit.z - eye_z));
   pick.cursor[0] = hit.x - static_cast<double>(hit.block_x);
   pick.cursor[1] = hit.y - static_cast<double>(hit.block_y);
@@ -46,13 +45,27 @@ BlockPick pick_block(const ChunkStore& store, double eye_x, double eye_y, double
 void face_normal(int face, int* dx, int* dy, int* dz) {
   int nx = 0, ny = 0, nz = 0;
   switch (face) {
-    case 0: ny = -1; break; // down
-    case 1: ny = 1; break;  // up
-    case 2: nz = -1; break; // north
-    case 3: nz = 1; break;  // south
-    case 4: nx = -1; break; // west
-    case 5: nx = 1; break;  // east
-    default: ny = 1; break;
+  case 0:
+    ny = -1;
+    break; // down
+  case 1:
+    ny = 1;
+    break; // up
+  case 2:
+    nz = -1;
+    break; // north
+  case 3:
+    nz = 1;
+    break; // south
+  case 4:
+    nx = -1;
+    break; // west
+  case 5:
+    nx = 1;
+    break; // east
+  default:
+    ny = 1;
+    break;
   }
   *dx = nx;
   *dy = ny;

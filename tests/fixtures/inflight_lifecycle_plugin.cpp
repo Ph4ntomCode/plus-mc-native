@@ -15,7 +15,9 @@ void append(const char* value) {
 }
 
 struct ModuleCloseMarker {
-  ~ModuleCloseMarker() { append("module-close"); }
+  ~ModuleCloseMarker() {
+    append("module-close");
+  }
 };
 ModuleCloseMarker module_close_marker;
 
@@ -54,16 +56,27 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void on_disable(void*) { append("disable"); }
+void on_disable(void*) {
+  append("disable");
+}
 void on_unload(void* opaque) {
   append("unload");
   delete static_cast<State*>(opaque);
 }
 
-const pmc_plugin descriptor = {sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "inflight-lifecycle",
-                               "1.0.0", "tests", "In-flight callback teardown barrier",
-                               &on_load, nullptr, &on_disable, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "inflight-lifecycle",
+                               "1.0.0",
+                               "tests",
+                               "In-flight callback teardown barrier",
+                               &on_load,
+                               nullptr,
+                               &on_disable,
+                               &on_unload};
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

@@ -41,22 +41,22 @@
 #include "server/advancement_packets.h"
 #include "server/commands.h"
 #include "server/content_channel.h"
-#include "server/outbound_mailbox.h"
 #include "server/entity_packets.h"
 #include "server/hosting.h"
 #include "server/mods_advert.h"
 #include "server/online_auth.h"
+#include "server/outbound_mailbox.h"
 #include "server/proxy.h"
 #include "server/scoreboard_packets.h"
 #include "server/status.h"
-#include "server/wasm_plugins.h"
 #include "server/void_chunk.h"
+#include "server/wasm_plugins.h"
 #include "sim/region_entities.h"
 #include "sim/region_scheduler.h"
-#include "translation/t0_content.h"
-#include "translation/t1_content.h"
 #include "translation/particle_ids.h"
+#include "translation/t0_content.h"
 #include "translation/t0_wire.h"
+#include "translation/t1_content.h"
 #include "translation/t1_wire.h"
 #include "translation/tier.h"
 #include "world/advancement.h"
@@ -412,8 +412,8 @@ struct SessionIdentityScope {
   ~SessionIdentityScope() {
     g_session_identity = previous;
     std::lock_guard<std::mutex> lock(g_session_identities_mutex);
-    const auto position = std::find(g_session_identities.begin(), g_session_identities.end(),
-                                    &identity);
+    const auto position =
+        std::find(g_session_identities.begin(), g_session_identities.end(), &identity);
     if (position != g_session_identities.end())
       g_session_identities.erase(position);
   }
@@ -550,15 +550,18 @@ void adopt_saved_stats(Player& p) {
 // follows the existing players -> mirror lock order.
 std::map<std::string, mc::world::PlayerInventoryState> g_inventory_store;
 void store_player_inventory(const Player& p) {
-  if (!p.inventory_mirror) return;
+  if (!p.inventory_mirror)
+    return;
   std::lock_guard<std::mutex> lock(p.inventory_mirror->mutex);
-  if (!p.inventory_mirror->snapshot) return;
+  if (!p.inventory_mirror->snapshot)
+    return;
   const std::string key = format_uuid(p.uuid);
   g_inventory_store[key] = {key, *p.inventory_mirror->snapshot};
 }
 void adopt_saved_inventory(Player& p) {
   const auto found = g_inventory_store.find(format_uuid(p.uuid));
-  if (found == g_inventory_store.end()) return;
+  if (found == g_inventory_store.end())
+    return;
   std::lock_guard<std::mutex> lock(p.inventory_mirror->mutex);
   p.inventory_mirror->snapshot =
       std::make_shared<const std::vector<mc::world::ItemStack>>(found->second.slots);
@@ -727,8 +730,8 @@ bool is_valid_player_name(std::string_view name) {
   if (name.empty() || name.size() > 16)
     return false;
   for (const char c : name) {
-    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                         (c >= '0' && c <= '9') || c == '_';
+    const bool allowed =
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
     if (!allowed)
       return false;
   }
@@ -882,8 +885,8 @@ void invent_uuid(int32_t entity_id, uint8_t tail_base, uint8_t uuid[16]) {
 // 0x04 game mode; 0x08 listed; 0x10 latency; 0x20 display name absent;
 // 0x40 list priority; 0x80 hat visible).
 std::vector<uint8_t> make_player_info_add_fields(const uint8_t uuid[16], const std::string& name,
-                                                  const std::vector<ProfileProperty>& properties,
-                                                  uint8_t gamemode) {
+                                                 const std::vector<ProfileProperty>& properties,
+                                                 uint8_t gamemode) {
   mc::net::Writer w;
   w.varint(kPlayPlayerInfoUpdateId);
   w.u8(0xFF);  // actions
@@ -967,7 +970,7 @@ std::vector<uint8_t> make_entity_look(int32_t eid, uint8_t yaw, uint8_t pitch, b
 }
 
 std::vector<uint8_t> make_entity_teleport_fields(int32_t entity_id, double x, double y, double z,
-                                                  float yaw, float pitch, bool ground) {
+                                                 float yaw, float pitch, bool ground) {
   mc::net::Writer w;
   w.varint(kPlayEntityTeleportId);
   w.varint(static_cast<uint32_t>(entity_id));
@@ -1673,8 +1676,7 @@ int32_t translated_canonical_item_id(int protocol, int32_t target_item) {
 // screen's `set_creative_mode_slot`, the one serverbound packet that carries a
 // whole stack; a stack whose item the canonical registry does not know is
 // refused rather than stored under a guessed id.
-bool translated_read_item_stack(int protocol, mc::net::Reader& r,
-                                mc::world::ItemStack* out) {
+bool translated_read_item_stack(int protocol, mc::net::Reader& r, mc::world::ItemStack* out) {
   if (mc::translation::t1::can_login(protocol))
     return mc::translation::t1::read_item_stack(r, out);
   if (mc::translation::t0::can_login(protocol))
@@ -4168,8 +4170,9 @@ int enchanting_bookshelf_power(const PlayState& st) {
         const int x = st.open.x + dx;
         const int y = st.open.y + dy;
         const int z = st.open.z + dz;
-        if (st.settings->world->get_block_state(tick_chunk_of(x), tick_chunk_of(z),
-                                                tick_local_of(x), y, tick_local_of(z))
+        if (st.settings->world
+                ->get_block_state(tick_chunk_of(x), tick_chunk_of(z), tick_local_of(x), y,
+                                  tick_local_of(z))
                 .name == "minecraft:bookshelf")
           ++shelves;
       }
@@ -4269,9 +4272,8 @@ void recompute_anvil_result(PlayState& st) {
       continue;
     const int existing = result.enchantment_level(entry.enchantment);
     if (existing > 0) {
-      const int merged = existing == entry.level
-                             ? std::min<int>(def->max_level, existing + 1)
-                             : std::max(existing, entry.level);
+      const int merged = existing == entry.level ? std::min<int>(def->max_level, existing + 1)
+                                                 : std::max(existing, entry.level);
       if (merged > existing) {
         result.set_enchantment(entry.enchantment, merged);
         changed = true;
@@ -4910,8 +4912,8 @@ void open_enchanting_window(PlayState& st, int x, int y, int z) {
 }
 
 void open_anvil_window(PlayState& st, int x, int y, int z) {
-  open_block_menu_window(st, PlayState::MenuKind::Anvil, x, y, z,
-                         mc::world::kMenuAnvilTypeId, "container.repair", true);
+  open_block_menu_window(st, PlayState::MenuKind::Anvil, x, y, z, mc::world::kMenuAnvilTypeId,
+                         "container.repair", true);
 }
 
 // ServerboundContainerClosePacket (0x13): [varint container id]. The player closed
@@ -5259,8 +5261,8 @@ std::shared_ptr<const std::vector<uint8_t>> chunk_body_for(int cx, int cz,
         biomes = fallback.get();
       }
       const auto& blocks = mc::world::full_block_states();
-      if (auto body = mc::world::encode_chunk_body(
-              *chunk, blocks, *biomes, mc::world::LightMaskEncoding::ByteArray)) {
+      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, *biomes,
+                                                   mc::world::LightMaskEncoding::ByteArray)) {
         auto stored = std::make_shared<const std::vector<uint8_t>>(std::move(*body));
         remember_chunk_body(cx, cz, token, settings.world.get(), stored);
         return stored;
@@ -5284,8 +5286,8 @@ std::shared_ptr<const std::vector<uint8_t>> translated_chunk_body(
     ensure_chunk_light(cx, cz);
     const auto chunk = settings.world->load_chunk(cx, cz);
     if (chunk) {
-      if (auto body = mc::world::encode_chunk_body(
-              *chunk, blocks, biomes, mc::world::LightMaskEncoding::LongArray))
+      if (auto body = mc::world::encode_chunk_body(*chunk, blocks, biomes,
+                                                   mc::world::LightMaskEncoding::LongArray))
         return std::make_shared<const std::vector<uint8_t>>(std::move(*body));
       log::warn(who, ": translated chunk (", cx, ",", cz,
                 ") has a state outside the target block table; sending void fallback");
@@ -6001,8 +6003,8 @@ void notify_legacy_item_removed(const std::vector<int32_t>& entity_ids);
 // because the creative screen's drop is the one source that can carry
 // components (an enchanted book, a potion): `ItemEntity`'s DATA_ITEM holds the
 // whole stack, so narrowing it to a name would silently strip them.
-int32_t spawn_stack_drop(double x, double y, double z, mc::world::ItemStack stack,
-                         int pickup_delay, double vx, double vy, double vz) {
+int32_t spawn_stack_drop(double x, double y, double z, mc::world::ItemStack stack, int pickup_delay,
+                         double vx, double vy, double vz) {
   if (stack.empty())
     return -1;
   mc::world::ItemEntity item;
@@ -6284,11 +6286,11 @@ void tick_item_entities_world(int64_t delta_ticks,
   static std::map<int32_t, ItemSync> pending_syncs;
   for (const int32_t id : removed)
     pending_syncs.erase(id);
-  g_item_kept.fetch_add(
-      mc::world::schedule_movement_syncs(
-          pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
-          [](const ItemSync&) { return mc::protocol::kItemEntityTypeId; }),
-      std::memory_order_relaxed);
+  g_item_kept.fetch_add(mc::world::schedule_movement_syncs(
+                            pending_syncs, syncs, last_tick,
+                            g_entity_sync_rates.load(std::memory_order_relaxed),
+                            [](const ItemSync&) { return mc::protocol::kItemEntityTypeId; }),
+                        std::memory_order_relaxed);
   // The population as the sweep reads it, copied under the item lock so the
   // sweep itself needs only the registry lock (lock order items -> players).
   std::vector<ItemTrack> tracked_items;
@@ -7293,10 +7295,15 @@ void merge_mob_report(MobBatch& batch, const std::vector<mc::world::Mob>& mobs,
     if (mob == nullptr)
       continue;
     const MobSync sync{mob->entity_id,
-                       mob->type != nullptr ? static_cast<uint32_t>(mob->type->entity_type_id)
-                                            : 0u,
-                       mob->x,  mob->y,   mob->z,        mob->vx, mob->vy,
-                       mob->vz, mob->yaw, mob->on_ground};
+                       mob->type != nullptr ? static_cast<uint32_t>(mob->type->entity_type_id) : 0u,
+                       mob->x,
+                       mob->y,
+                       mob->z,
+                       mob->vx,
+                       mob->vy,
+                       mob->vz,
+                       mob->yaw,
+                       mob->on_ground};
     bool replaced = false;
     for (MobSync& existing : batch.syncs)
       if (existing.entity_id == id) {
@@ -7864,9 +7871,9 @@ void tick_mobs_world(int64_t delta_ticks, const std::shared_ptr<mc::world::World
     pending_syncs.erase(death.entity_id);
   for (const int32_t id : despawned)
     pending_syncs.erase(id);
-  mc::world::schedule_movement_syncs(
-      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
-      [](const MobSync& s) { return s.type_id; });
+  mc::world::schedule_movement_syncs(pending_syncs, syncs, last_tick,
+                                     g_entity_sync_rates.load(std::memory_order_relaxed),
+                                     [](const MobSync& s) { return s.type_id; });
   // The batch's payloads, built once per mob rather than once per (player,
   // mob): every field of every one of them is the mob's, and the viewer loop
   // below only decides who receives it. Before this, a mob's position packet
@@ -10763,11 +10770,11 @@ void merge_projectile_report(std::vector<ProjectileSync>& syncs, std::vector<int
     for (const mc::world::Projectile& projectile : projectiles) {
       if (projectile.entity_id != id)
         continue;
-      syncs.push_back(
-          ProjectileSync{id, projectile_entity_type_id(projectile.kind), projectile.x, projectile.y,
-                         projectile.z, projectile.vx, projectile.vy, projectile.vz,
-                         mc::world::projectile_is_arrow(projectile.kind), projectile.critical,
-                         projectile.in_ground, projectile.in_ground_changed});
+      syncs.push_back(ProjectileSync{id, projectile_entity_type_id(projectile.kind), projectile.x,
+                                     projectile.y, projectile.z, projectile.vx, projectile.vy,
+                                     projectile.vz, mc::world::projectile_is_arrow(projectile.kind),
+                                     projectile.critical, projectile.in_ground,
+                                     projectile.in_ground_changed});
       break;
     }
   }
@@ -10876,8 +10883,7 @@ void tick_projectiles_world(int64_t delta_ticks,
     if (impact.explosion_power > 0.0f)
       explode_tnt(world, impact.x, impact.y, impact.z, impact.explosion_power,
                   impact.projectile_entity_id, impact.owner_entity_id,
-                  shooter_name_for_entity(impact.owner_entity_id),
-                  impact.explosion_resistance_cap);
+                  shooter_name_for_entity(impact.owner_entity_id), impact.explosion_resistance_cap);
   }
 
   // The population as the sweep reads it, copied under the registry lock (lock
@@ -11197,8 +11203,7 @@ void explosion_collect_drop(std::vector<ExplosionDropStack>& stacks, const std::
 // than destroyed (`TntBlock.wasExploded`).
 void explode_tnt(const std::shared_ptr<mc::world::WorldInterface>& world, double center_x,
                  double center_y, double center_z, float power, int32_t tnt_entity_id,
-                 int32_t owner_entity_id, const std::string& owner_name,
-                 float resistance_cap) {
+                 int32_t owner_entity_id, const std::string& owner_name, float resistance_cap) {
   // 1. `calculateExplodedPositions`: the 1352 shell rays, then vanilla's
   //    `Util.shuffle(targetBlocks, level.random)` over the cells they marked.
   std::vector<mc::world::BlockPosKey> blown;
@@ -12975,8 +12980,7 @@ bool menu_slot_accepts(const PlayState& st, const SlotRef& ref, const mc::world:
   if (st.stonecutter() && ref.inv == &st.stonecutter_input)
     return mc::world::is_stonecutter_input(stack.item);
   if (st.enchanting_table() && ref.inv == &st.enchant_lapis)
-    return mc::world::ItemRegistry::instance().name_of(stack.item) ==
-           "minecraft:lapis_lazuli";
+    return mc::world::ItemRegistry::instance().name_of(stack.item) == "minecraft:lapis_lazuli";
   // The furnace family's two restricted slots (milestone E): the output takes
   // nothing (FurnaceResultSlot.mayPlace is false) and the fuel slot takes only
   // a fuel or a bucket (FurnaceFuelSlot + canPlaceItem(1) — a plain bucket is
@@ -13226,8 +13230,8 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
       }
     } else if (st.enchanting_table()) {
       if (here.inv == &st.inventory) {
-        const bool lapis = mc::world::ItemRegistry::instance().name_of(stack.item) ==
-                           "minecraft:lapis_lazuli";
+        const bool lapis =
+            mc::world::ItemRegistry::instance().name_of(stack.item) == "minecraft:lapis_lazuli";
         remaining = lapis ? st.enchant_lapis.add_in_range(0, 1, stack)
                           : st.enchant_item.add_in_range(0, 1, stack);
       } else {
@@ -14244,7 +14248,6 @@ std::vector<uint8_t> resource_properties(const std::string& registry) {
   return resource_properties(registry.c_str());
 }
 
-
 CommandTree build_command_tree() {
   CommandTree tree;
   const uint32_t root = 0;
@@ -14268,9 +14271,8 @@ CommandTree build_command_tree() {
   };
   const auto resource = [&tree](uint32_t parent, const char* name, const char* registry,
                                 bool executable = false) {
-    const uint32_t node =
-        tree.argument(parent, name, CommandParser::kResource, resource_properties(registry),
-                      executable);
+    const uint32_t node = tree.argument(parent, name, CommandParser::kResource,
+                                        resource_properties(registry), executable);
     tree.nodes[node].resource_registry = registry;
     return node;
   };
@@ -14699,26 +14701,23 @@ bool plugin_argument_shape(const mc::wasm::CommandArgument& argument, CommandPar
   }
   if (type == "float") {
     *parser = CommandParser::kFloat;
-    *properties = float_properties(argument.min_float.has_value(),
-                                   argument.min_float.value_or(0.0f),
-                                   argument.max_float.has_value(),
-                                   argument.max_float.value_or(0.0f));
+    *properties =
+        float_properties(argument.min_float.has_value(), argument.min_float.value_or(0.0f),
+                         argument.max_float.has_value(), argument.max_float.value_or(0.0f));
     return true;
   }
   if (type == "double") {
     *parser = CommandParser::kDouble;
-    *properties = double_properties(argument.min_double.has_value(),
-                                    argument.min_double.value_or(0.0),
-                                    argument.max_double.has_value(),
-                                    argument.max_double.value_or(0.0));
+    *properties =
+        double_properties(argument.min_double.has_value(), argument.min_double.value_or(0.0),
+                          argument.max_double.has_value(), argument.max_double.value_or(0.0));
     return true;
   }
   if (type == "integer") {
     *parser = CommandParser::kInteger;
-    *properties = integer_properties(argument.min_integer.has_value(),
-                                     argument.min_integer.value_or(0),
-                                     argument.max_integer.has_value(),
-                                     argument.max_integer.value_or(0));
+    *properties =
+        integer_properties(argument.min_integer.has_value(), argument.min_integer.value_or(0),
+                           argument.max_integer.has_value(), argument.max_integer.value_or(0));
     return true;
   }
   if (type == "long") {
@@ -14797,11 +14796,10 @@ void append_plugin_nodes(CommandTree& tree, uint32_t parent,
     std::vector<uint8_t> properties;
     if (node.kind == mc::wasm::CommandNodeRegistration::Kind::Argument)
       plugin_argument_shape(node.argument, &parser, &properties);
-    const uint32_t index =
-        node.kind == mc::wasm::CommandNodeRegistration::Kind::Literal
-            ? tree.literal(parent, node.name.c_str(), node.executable)
-            : tree.argument(parent, node.name.c_str(), parser, std::move(properties),
-                            node.executable);
+    const uint32_t index = node.kind == mc::wasm::CommandNodeRegistration::Kind::Literal
+                               ? tree.literal(parent, node.name.c_str(), node.executable)
+                               : tree.argument(parent, node.name.c_str(), parser,
+                                               std::move(properties), node.executable);
     append_plugin_nodes(tree, index, node.children);
   }
 }
@@ -14842,8 +14840,7 @@ void append_plugin_commands(CommandTree& tree, const std::vector<std::string>& n
       continue;
     // The primary root is one node of its own, so a command costs one more than
     // the subtree it carries.
-    if (tree.nodes.size() + 1 + PluginNodeCounter::count(registration.nodes) >
-        kMaxPluginNodes)
+    if (tree.nodes.size() + 1 + PluginNodeCounter::count(registration.nodes) > kMaxPluginNodes)
       continue;
     if (!plugin_nodes_supported(registration.nodes))
       continue;
@@ -14869,8 +14866,9 @@ void append_plugin_commands(CommandTree& tree, const std::vector<std::string>& n
     if (normalized.empty() || !taken.insert(normalized).second ||
         tree.nodes.size() + 1 > kMaxPluginNodes)
       continue;
-    const auto found = std::find_if(native_trees.begin(), native_trees.end(),
-        [&](const auto& registration) { return registration.name == normalized; });
+    const auto found =
+        std::find_if(native_trees.begin(), native_trees.end(),
+                     [&](const auto& registration) { return registration.name == normalized; });
     if (found == native_trees.end()) {
       tree.literal(0, normalized.c_str(), true);
       continue;
@@ -14891,34 +14889,35 @@ void append_plugin_commands(CommandTree& tree, const std::vector<std::string>& n
       CommandParser parser = CommandParser::kBool;
       std::vector<uint8_t> properties;
       switch (node.type) {
-        case PMC_COMMAND_INT32:
-          parser = CommandParser::kInteger;
-          properties = integer_properties(min, static_cast<int32_t>(node.min_integer),
-                                          max, static_cast<int32_t>(node.max_integer));
-          break;
-        case PMC_COMMAND_INT64:
-          parser = CommandParser::kLong;
-          properties = long_properties(min, node.min_integer, max, node.max_integer);
-          break;
-        case PMC_COMMAND_FLOAT:
-          parser = CommandParser::kFloat;
-          properties = float_properties(min, static_cast<float>(node.min_decimal),
-                                        max, static_cast<float>(node.max_decimal));
-          break;
-        case PMC_COMMAND_DOUBLE:
-          parser = CommandParser::kDouble;
-          properties = double_properties(min, node.min_decimal, max, node.max_decimal);
-          break;
-        case PMC_COMMAND_WORD:
-        case PMC_COMMAND_QUOTED:
-        case PMC_COMMAND_GREEDY:
-          parser = CommandParser::kString;
-          properties = string_properties(node.type - PMC_COMMAND_WORD);
-          break;
-        default: break;
+      case PMC_COMMAND_INT32:
+        parser = CommandParser::kInteger;
+        properties = integer_properties(min, static_cast<int32_t>(node.min_integer), max,
+                                        static_cast<int32_t>(node.max_integer));
+        break;
+      case PMC_COMMAND_INT64:
+        parser = CommandParser::kLong;
+        properties = long_properties(min, node.min_integer, max, node.max_integer);
+        break;
+      case PMC_COMMAND_FLOAT:
+        parser = CommandParser::kFloat;
+        properties = float_properties(min, static_cast<float>(node.min_decimal), max,
+                                      static_cast<float>(node.max_decimal));
+        break;
+      case PMC_COMMAND_DOUBLE:
+        parser = CommandParser::kDouble;
+        properties = double_properties(min, node.min_decimal, max, node.max_decimal);
+        break;
+      case PMC_COMMAND_WORD:
+      case PMC_COMMAND_QUOTED:
+      case PMC_COMMAND_GREEDY:
+        parser = CommandParser::kString;
+        properties = string_properties(node.type - PMC_COMMAND_WORD);
+        break;
+      default:
+        break;
       }
-      indices.push_back(tree.argument(parent, node.name.c_str(), parser,
-                                      std::move(properties), executable));
+      indices.push_back(
+          tree.argument(parent, node.name.c_str(), parser, std::move(properties), executable));
       tree.nodes.back().server_suggestions = found->server_suggestions;
     }
   }
@@ -14934,14 +14933,15 @@ void append_plugin_commands(CommandTree& tree, const std::vector<std::string>& n
         !taken.insert(normalized).second)
       continue;
     const uint32_t root = tree.literal(0, normalized.c_str(), true);
-    const uint32_t args = tree.argument(root, "args", CommandParser::kString,
-                                        string_properties(2), true);
+    const uint32_t args =
+        tree.argument(root, "args", CommandParser::kString, string_properties(2), true);
     tree.nodes[args].server_suggestions = true;
   }
 }
 
 std::vector<std::string> extra_command_names(const SessionSettings& settings) {
-  if (!settings.plugin_command_names) return {};
+  if (!settings.plugin_command_names)
+    return {};
   return settings.plugin_command_names();
 }
 
@@ -14992,9 +14992,10 @@ void write_command_tree(mc::net::Writer& writer, const CommandTree& tree) {
 // Cache the command body by registration generation and the permitted native
 // roots. Players with different access cannot share an unfiltered packet; the
 // bounded single snapshot still reuses encoded data for identical access sets.
-std::shared_ptr<const std::vector<uint8_t>> command_tree_body(
-    bool with_plugins, std::string_view player, bool commands_allowed,
-    const SessionSettings& settings) {
+std::shared_ptr<const std::vector<uint8_t>> command_tree_body(bool with_plugins,
+                                                              std::string_view player,
+                                                              bool commands_allowed,
+                                                              const SessionSettings& settings) {
   static std::mutex mutex;
   static std::shared_ptr<const std::vector<uint8_t>> builtin_body;
   static std::shared_ptr<const std::vector<uint8_t>> plugin_body;
@@ -15006,11 +15007,10 @@ std::shared_ptr<const std::vector<uint8_t>> command_tree_body(
   // Permission and Paper command providers may call into host code, so
   // evaluate outside the cache mutex as well as outside the host mutex.
   const auto native_names = with_plugins && commands_allowed
-      ? mc::plugins::host().command_names_for_player(player)
-      : std::vector<std::string>{};
-  const auto extra_names = with_plugins && commands_allowed
-      ? extra_command_names(settings)
-      : std::vector<std::string>{};
+                                ? mc::plugins::host().command_names_for_player(player)
+                                : std::vector<std::string>{};
+  const auto extra_names =
+      with_plugins && commands_allowed ? extra_command_names(settings) : std::vector<std::string>{};
   std::lock_guard<std::mutex> lock(mutex);
   if (!commands_allowed) {
     if (!empty_body) {
@@ -15047,9 +15047,9 @@ std::shared_ptr<const std::vector<uint8_t>> command_tree_body(
 
 // Translated connections request built-ins only, matching their dispatch path.
 std::vector<uint8_t> make_command_tree_packet(int packet_id, const SessionSettings& settings,
-                                             bool with_plugins = true,
-                                             std::string_view player = {},
-                                             bool commands_allowed = true) {
+                                              bool with_plugins = true,
+                                              std::string_view player = {},
+                                              bool commands_allowed = true) {
   const std::shared_ptr<const std::vector<uint8_t>> body =
       command_tree_body(with_plugins, player, commands_allowed, settings);
   mc::net::Writer writer;
@@ -15183,8 +15183,8 @@ void do_teleport(PlayState& st, double x, double y, double z, float yaw, float p
         // the canonical player tracking set. This is the same absolute stance
         // packet the movement relay sends, and it also applies any range
         // transitions caused by the new position.
-        notify_legacy_canonical_position_locked(
-            pl, st.settings->player_tracking_range, st.settings->player_tracking_drop_range);
+        notify_legacy_canonical_position_locked(pl, st.settings->player_tracking_range,
+                                                st.settings->player_tracking_drop_range);
         break;
       }
     }
@@ -16315,21 +16315,21 @@ std::uint32_t player_locale_index(std::string_view code) {
       c = '-';
   }
   static constexpr const char* kLocales[] = {
-      "af-za", "ar-sa", "ast-es", "az-az", "ba-ru", "bar", "be-by", "bg-bg", "br-fr",
-      "brb", "bs-ba", "ca-es", "cs-cz", "cy-gb", "da-dk", "de-at", "de-ch", "de-de",
-      "el-gr", "en-au", "en-ca", "en-gb", "en-nz", "en-pt", "en-ud", "en-us", "enp",
-      "enws", "eo-uy", "es-ar", "es-cl", "es-ec", "es-es", "es-mx", "es-uy", "es-ve",
-      "esan", "et-ee", "eu-es", "fa-ir", "fi-fi", "fil-ph", "fo-fo", "fr-ca", "fr-fr",
-      "fra-de", "fur-it", "fy-nl", "ga-ie", "gd-gb", "gl-es", "haw-us", "he-il",
-      "hi-in", "hr-hr", "hu-hu", "hy-am", "id-id", "ig-ng", "io-en", "is-is", "isv",
-      "it-it", "ja-jp", "jbo-en", "ka-ge", "kk-kz", "kn-in", "ko-kr", "ksh", "kw-gb",
-      "la-la", "lb-lu", "li-li", "lmo", "lo-la", "lol-us", "lt-lt", "lv-lv", "lzh",
-      "mk-mk", "mn-mn", "ms-my", "mt-mt", "nah", "nds-de", "nl-be", "nl-nl", "nn-no",
-      "no-no", "oc-fr", "ovd", "pl-pl", "pt-br", "pt-pt", "qya-aa", "ro-ro", "rpr",
-      "ru-ru", "ry-ua", "sah-sah", "se-no", "sk-sk", "sl-si", "so-so", "sq-al", "sr-cs",
-      "sr-sp", "sv-se", "sxu", "szl", "ta-in", "th-th", "tl-ph", "tlh-aa", "tok",
-      "tr-tr", "tt-ru", "uk-ua", "val-es", "vec-it", "vi-vn", "yi-de", "yo-ng", "zh-cn",
-      "zh-hk", "zh-tw", "zlm-arab",
+      "af-za",  "ar-sa",    "ast-es", "az-az",  "ba-ru",  "bar",    "be-by",  "bg-bg", "br-fr",
+      "brb",    "bs-ba",    "ca-es",  "cs-cz",  "cy-gb",  "da-dk",  "de-at",  "de-ch", "de-de",
+      "el-gr",  "en-au",    "en-ca",  "en-gb",  "en-nz",  "en-pt",  "en-ud",  "en-us", "enp",
+      "enws",   "eo-uy",    "es-ar",  "es-cl",  "es-ec",  "es-es",  "es-mx",  "es-uy", "es-ve",
+      "esan",   "et-ee",    "eu-es",  "fa-ir",  "fi-fi",  "fil-ph", "fo-fo",  "fr-ca", "fr-fr",
+      "fra-de", "fur-it",   "fy-nl",  "ga-ie",  "gd-gb",  "gl-es",  "haw-us", "he-il", "hi-in",
+      "hr-hr",  "hu-hu",    "hy-am",  "id-id",  "ig-ng",  "io-en",  "is-is",  "isv",   "it-it",
+      "ja-jp",  "jbo-en",   "ka-ge",  "kk-kz",  "kn-in",  "ko-kr",  "ksh",    "kw-gb", "la-la",
+      "lb-lu",  "li-li",    "lmo",    "lo-la",  "lol-us", "lt-lt",  "lv-lv",  "lzh",   "mk-mk",
+      "mn-mn",  "ms-my",    "mt-mt",  "nah",    "nds-de", "nl-be",  "nl-nl",  "nn-no", "no-no",
+      "oc-fr",  "ovd",      "pl-pl",  "pt-br",  "pt-pt",  "qya-aa", "ro-ro",  "rpr",   "ru-ru",
+      "ry-ua",  "sah-sah",  "se-no",  "sk-sk",  "sl-si",  "so-so",  "sq-al",  "sr-cs", "sr-sp",
+      "sv-se",  "sxu",      "szl",    "ta-in",  "th-th",  "tl-ph",  "tlh-aa", "tok",   "tr-tr",
+      "tt-ru",  "uk-ua",    "val-es", "vec-it", "vi-vn",  "yi-de",  "yo-ng",  "zh-cn", "zh-hk",
+      "zh-tw",  "zlm-arab",
   };
   for (std::uint32_t i = 0; i < sizeof(kLocales) / sizeof(kLocales[0]); ++i) {
     if (normalized == kLocales[i])
@@ -16957,8 +16957,7 @@ bool wither_effect_instance(int32_t ticks, int32_t amplifier,
                             mc::world::MobEffectInstance* instance) {
   if (ticks <= 0)
     return false;
-  const mc::world::GeneratedMobEffect* wither =
-      mc::world::mob_effect_by_name("minecraft:wither");
+  const mc::world::GeneratedMobEffect* wither = mc::world::mob_effect_by_name("minecraft:wither");
   if (wither == nullptr)
     return false;
   instance->effect = mc::world::mob_effect_id_of(*wither);
@@ -17176,8 +17175,7 @@ void drain_projectile_hits(PlayState& st) {
     // Whether the hit killed is known only here, on the player's own tick, so
     // the heal is applied here — under the mobs' lock, which is the one order
     // this file allows (`g_mobs_mutex` -> `g_orbs_mutex`, never the reverse).
-    if (!st.survival.is_alive() && hit.damage_type == "wither_skull" &&
-        hit.owner_entity_id >= 0) {
+    if (!st.survival.is_alive() && hit.damage_type == "wither_skull" && hit.owner_entity_id >= 0) {
       std::lock_guard<std::mutex> lock(g_mobs_mutex);
       heal_skull_owner_locked(hit.owner_entity_id);
     }
@@ -19427,8 +19425,7 @@ void drain_advancement_completions(PlayState& st) {
 // One player's dirty advancement rows as a packet, or empty when nothing moved.
 // Called under the registry lock: the progress pointers point into the model, so
 // the bytes are serialized before the lock drops.
-std::vector<uint8_t> advancement_update_packet(Player& p,
-                                               mc::server::AdvancementLayout layout) {
+std::vector<uint8_t> advancement_update_packet(Player& p, mc::server::AdvancementLayout layout) {
   mc::world::PlayerAdvancements::Update update = p.advancements.flush(true);
   if (update.empty())
     return {};
@@ -19441,9 +19438,9 @@ std::vector<uint8_t> advancement_update_packet(Player& p,
 void flush_advancements(PlayState& st) {
   // 26.3 carries the coordinates in a PositionedAdvancement wrapper; a
   // translated 26.1/26.2 connection still reads them inside DisplayInfo.
-  const mc::server::AdvancementLayout layout =
-      st.translated_protocol != 0 ? mc::server::AdvancementLayout::Legacy
-                                  : mc::server::AdvancementLayout::Positioned;
+  const mc::server::AdvancementLayout layout = st.translated_protocol != 0
+                                                   ? mc::server::AdvancementLayout::Legacy
+                                                   : mc::server::AdvancementLayout::Positioned;
   std::vector<uint8_t> packet;
   with_me(st, [&](Player& p) { packet = advancement_update_packet(p, layout); });
   if (!packet.empty())
@@ -19951,18 +19948,18 @@ bool handle_scoreboard_command(PlayState& st, const std::vector<std::string>& to
 // the record. The reply travels back the same way, so no session ever touches
 // another session's `PlayState`.
 enum class PlayerActionKind : uint8_t {
-  kTeleport,  // `/tp <player> <x> <y> <z> [yaw pitch]`
-  kKill,      // `/kill <player>`
-  kDamage,    // `/damage <player> <amount> [type]`
-  kGamemode,  // `/gamemode <mode> <player>`
-  kGive,      // `/give <player> <item> [count]`
-  kItemSet,   // a plugin's `inventory_set`: slot, item_id, item_count
+  kTeleport,     // `/tp <player> <x> <y> <z> [yaw pitch]`
+  kKill,         // `/kill <player>`
+  kDamage,       // `/damage <player> <amount> [type]`
+  kGamemode,     // `/gamemode <mode> <player>`
+  kGive,         // `/give <player> <item> [count]`
+  kItemSet,      // a plugin's `inventory_set`: slot, item_id, item_count
   kStackReplace, // revision-checked native stack components
-  kXp,        // `/xp <add|set|query> <player> <amount> [points|levels]`
-  kEffect,    // `/effect clear|give <player> …`
-  kEnchant,   // `/enchant <player> <enchantment> [level]`
-  kSetHealth, // a plugin's `player_set_health`
-  kSetFood,   // a plugin's `player_set_food`
+  kXp,           // `/xp <add|set|query> <player> <amount> [points|levels]`
+  kEffect,       // `/effect clear|give <player> …`
+  kEnchant,      // `/enchant <player> <enchantment> [level]`
+  kSetHealth,    // a plugin's `player_set_health`
+  kSetFood,      // a plugin's `player_set_food`
 };
 
 struct PendingPlayerAction {
@@ -20073,8 +20070,7 @@ std::string tpa_timeout_text() {
     const long long seconds = milliseconds / 1000;
     return std::to_string(seconds) + (seconds == 1 ? " second" : " seconds");
   }
-  return std::to_string(milliseconds) +
-         (milliseconds == 1 ? " millisecond" : " milliseconds");
+  return std::to_string(milliseconds) + (milliseconds == 1 ? " millisecond" : " milliseconds");
 }
 
 std::string lower_name(std::string_view name) {
@@ -20109,8 +20105,7 @@ std::optional<PendingTeleportRequest> take_tpa_request(const std::string& target
   const auto found = g_tpa_requests.find(lower_name(target));
   if (found == g_tpa_requests.end())
     return std::nullopt;
-  if (!requester.empty() &&
-      !mc::server::cmd::name_equals_ci(found->second.requester, requester))
+  if (!requester.empty() && !mc::server::cmd::name_equals_ci(found->second.requester, requester))
     return std::nullopt;
   const PendingTeleportRequest request = found->second;
   g_tpa_requests.erase(found);
@@ -20293,8 +20288,7 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
         publish_inventory_snapshot(st);
         if (action.stack_receipt)
           receipt_lock = std::unique_lock<std::mutex>(action.stack_receipt->mutex);
-        if (!action.stack_receipt ||
-            action.stack_receipt->status.load() != PMC_STACK_PENDING)
+        if (!action.stack_receipt || action.stack_receipt->status.load() != PMC_STACK_PENDING)
           break;
         uint64_t revision = 0;
         {
@@ -20318,17 +20312,17 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
           next.clear();
         st.inventory.set(action.slot, next);
       } else {
-      // A plugin's write, applied here — on the inventory's own thread — so it
-      // is exactly a menu mutation: the stack moves, the revision advances, and
-      // the client is sent the slot under whichever menu it is looking at. The
-      // revision is bumped even when the open menu does not show the slot (the
-      // armour slots are absent from a crafting table's menu), because the one
-      // counter is shared by the player menu and the open one.
-      if (action.item_id == mc::world::kAirItemId || action.item_count <= 0)
-        st.inventory.set_empty(action.slot);
-      else
-        st.inventory.set(action.slot,
-                         mc::world::ItemStack::of_id(action.item_id, action.item_count));
+        // A plugin's write, applied here — on the inventory's own thread — so it
+        // is exactly a menu mutation: the stack moves, the revision advances, and
+        // the client is sent the slot under whichever menu it is looking at. The
+        // revision is bumped even when the open menu does not show the slot (the
+        // armour slots are absent from a crafting table's menu), because the one
+        // counter is shared by the player menu and the open one.
+        if (action.item_id == mc::world::kAirItemId || action.item_count <= 0)
+          st.inventory.set_empty(action.slot);
+        else
+          st.inventory.set(action.slot,
+                           mc::world::ItemStack::of_id(action.item_id, action.item_count));
       }
       bump_state_id(st);
       const int menu_slot = menu_slot_of_inventory(st, action.slot);
@@ -20487,8 +20481,8 @@ mc::server::WasmCommandSender wasm_command_sender(PlayState& st) {
   mc::server::WasmCommandSender sender;
   sender.name = st.name;
   sender.player_name = st.name;
-  sender.permission_level = static_cast<std::int32_t>(
-      player_permission_level(*st.settings, st.name));
+  sender.permission_level =
+      static_cast<std::int32_t>(player_permission_level(*st.settings, st.name));
   sender.locale = st.locale;
   player_position(st, &sender.x, &sender.y, &sender.z);
   sender.has_position = true;
@@ -20744,8 +20738,7 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     remember_tpa_request(st.name, target);
     send_feedback(st, "Teleport request sent to " + target + ".");
     mc::server::plugin_player_message(
-        target, st.name +
-                    " has requested to teleport to you. Use /tpaccept or /tpdeny within " +
+        target, st.name + " has requested to teleport to you. Use /tpaccept or /tpdeny within " +
                     tpa_timeout_text() + ".");
     log::info(st.name, " tpa -> ", target);
     return true;
@@ -20758,9 +20751,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     const std::string requester = toks.size() == 2 ? toks[1] : std::string();
     const auto request = take_tpa_request(st.name, requester);
     if (!request) {
-      send_feedback(st, requester.empty()
-                            ? "No pending teleport request"
-                            : "No pending teleport request from " + requester);
+      send_feedback(st, requester.empty() ? "No pending teleport request"
+                                          : "No pending teleport request from " + requester);
       return true;
     }
     if (!other_player_connected(request->requester)) {
@@ -20801,9 +20793,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     const std::string requester = toks.size() == 2 ? toks[1] : std::string();
     const auto request = take_tpa_request(st.name, requester);
     if (!request) {
-      send_feedback(st, requester.empty()
-                            ? "No pending teleport request"
-                            : "No pending teleport request from " + requester);
+      send_feedback(st, requester.empty() ? "No pending teleport request"
+                                          : "No pending teleport request from " + requester);
       return true;
     }
     send_feedback(st, "Denied " + request->requester + "'s teleport request");
@@ -20889,10 +20880,10 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     const std::vector<std::string> online = online_player_entries(false);
     std::vector<std::string> targets;
     for (const std::string& requested : requested_targets) {
-      const auto found = std::find_if(online.begin(), online.end(),
-                                      [&requested](const std::string& name) {
-                                        return mc::server::cmd::name_equals_ci(name, requested);
-                                      });
+      const auto found =
+          std::find_if(online.begin(), online.end(), [&requested](const std::string& name) {
+            return mc::server::cmd::name_equals_ci(name, requested);
+          });
       if (found == online.end()) {
         send_feedback(st, "Player '" + requested + "' not found");
         return true;
@@ -20913,8 +20904,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       target_list += targets[i];
     }
     for (const std::string& target : targets) {
-      const mc::server::MessageResult result = mc::server::plugin_player_message(
-          target, st.name + " whispers to you: " + message);
+      const mc::server::MessageResult result =
+          mc::server::plugin_player_message(target, st.name + " whispers to you: " + message);
       if (result != mc::server::MessageResult::Ok) {
         send_feedback(st, "Player '" + target + "' is no longer online");
         return true;
@@ -20943,8 +20934,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       message += ' ';
       message += toks[i];
     }
-    const mc::server::MessageResult result = mc::server::plugin_player_message(
-        target, st.name + " whispers to you: " + message);
+    const mc::server::MessageResult result =
+        mc::server::plugin_player_message(target, st.name + " whispers to you: " + message);
     if (result != mc::server::MessageResult::Ok) {
       send_feedback(st, "Player '" + target + "' is no longer online");
       return true;
@@ -22118,9 +22109,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   }
   // Native plugins are offered only the lines no built-in accepted, so a
   // plugin can add commands but cannot shadow the engine's own (PLUGIN_API.md).
-  if (mc::plugins::dispatch_command(st.name, toks,
-                                    [&st](const std::string& text) { send_feedback(st, text); },
-                                    line))
+  if (mc::plugins::dispatch_command(
+          st.name, toks, [&st](const std::string& text) { send_feedback(st, text); }, line))
     return true;
   // The Paper bridge gets the lines no built-in or native plugin accepted. An
   // unmodified Paper plugin runs the command on Paper's server thread, and its
@@ -22128,9 +22118,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   // not know has already sent its own unknown-command reply, so the observer
   // returns true when it produced output; a line with no output returns false
   // and the server reports it as unknown.
-  if (mc::plugins::fire_player_command(
-          st.name, line,
-          [&st](const std::string& text) { send_feedback(st, text); }))
+  if (mc::plugins::fire_player_command(st.name, line,
+                                       [&st](const std::string& text) { send_feedback(st, text); }))
     return true;
   send_feedback(st, "Unknown command '/" + cmd + "'");
   return true;
@@ -22244,14 +22233,14 @@ bool argument_accepts_token(const CommandTreeNode& node, std::string_view token)
   if (token.empty())
     return false;
   switch (node.parser) {
-    case CommandParser::kEntity:
-      return token[0] == '@' || !coordinate_token(token);
-    case CommandParser::kVec3:
-    case CommandParser::kBlockPos:
-    case CommandParser::kColumnPos:
-      return coordinate_token(token);
-    default:
-      return false;
+  case CommandParser::kEntity:
+    return token[0] == '@' || !coordinate_token(token);
+  case CommandParser::kVec3:
+  case CommandParser::kBlockPos:
+  case CommandParser::kColumnPos:
+    return coordinate_token(token);
+  default:
+    return false;
   }
 }
 
@@ -22317,15 +22306,15 @@ const BlockPropertyTable& block_property_table() {
     BlockPropertyTable out;
     out.blocks.reserve(grouped.size());
     for (auto& [name, values] : grouped)
-      out.blocks.emplace(name, std::vector<std::pair<std::string, std::string>>(
-                                  values.begin(), values.end()));
+      out.blocks.emplace(
+          name, std::vector<std::pair<std::string, std::string>>(values.begin(), values.end()));
     return out;
   }();
   return table;
 }
 
-const std::vector<std::pair<std::string, std::string>>& block_property_values(
-    std::string_view block) {
+const std::vector<std::pair<std::string, std::string>>&
+block_property_values(std::string_view block) {
   static const std::vector<std::pair<std::string, std::string>> empty;
   const auto& blocks = block_property_table().blocks;
   const auto found = blocks.find(block);
@@ -22335,8 +22324,7 @@ const std::vector<std::pair<std::string, std::string>>& block_property_values(
 // Completes one block-state property after a block id, keeping the properties
 // already entered and closing the bracket. Returns false when the token has no
 // property bracket (so the caller can offer block ids instead).
-bool add_block_property_completions(std::string_view token,
-                                    std::vector<std::string>* values) {
+bool add_block_property_completions(std::string_view token, std::vector<std::string>* values) {
   const std::size_t bracket = token.find('[');
   if (bracket == std::string_view::npos)
     return false;
@@ -22360,9 +22348,8 @@ bool add_block_property_completions(std::string_view token,
     std::size_t start = 0;
     while (start < earlier.size()) {
       const std::size_t end = earlier.find(',', start);
-      const std::string_view entry =
-          earlier.substr(start, end == std::string_view::npos ? earlier.size() - start
-                                                              : end - start);
+      const std::string_view entry = earlier.substr(
+          start, end == std::string_view::npos ? earlier.size() - start : end - start);
       const std::size_t eq = entry.find('=');
       if (eq != std::string_view::npos && entry.substr(0, eq) == name)
         return true;
@@ -22457,54 +22444,54 @@ void add_argument_completions(const CommandTreeNode& node, std::string_view pref
       values->emplace_back(value);
   };
   switch (node.parser) {
-    case CommandParser::kBool:
-      add("true");
-      add("false");
+  case CommandParser::kBool:
+    add("true");
+    add("false");
+    break;
+  case CommandParser::kGamemode:
+    add("survival");
+    add("creative");
+    add("adventure");
+    add("spectator");
+    break;
+  case CommandParser::kTime:
+    add("day");
+    add("noon");
+    add("night");
+    add("midnight");
+    break;
+  case CommandParser::kEntity:
+    add_entity_completions(node, prefix, values);
+    break;
+  case CommandParser::kItemStack:
+    for (const mc::world::GeneratedItem& item : mc::world::kItems)
+      if (prefix_ci(item.name, prefix))
+        values->emplace_back(item.name);
+    break;
+  case CommandParser::kBlockState:
+    if (add_block_property_completions(prefix, values))
       break;
-    case CommandParser::kGamemode:
-      add("survival");
-      add("creative");
-      add("adventure");
-      add("spectator");
-      break;
-    case CommandParser::kTime:
-      add("day");
-      add("noon");
-      add("night");
-      add("midnight");
-      break;
-    case CommandParser::kEntity:
-      add_entity_completions(node, prefix, values);
-      break;
-    case CommandParser::kItemStack:
-      for (const mc::world::GeneratedItem& item : mc::world::kItems)
-        if (prefix_ci(item.name, prefix))
-          values->emplace_back(item.name);
-      break;
-    case CommandParser::kBlockState:
-      if (add_block_property_completions(prefix, values))
-        break;
-      for (const std::string_view name : block_completion_names())
-        if (prefix_ci(name, prefix))
-          values->emplace_back(name);
-      break;
-    case CommandParser::kResource:
-      add_resource_completions(node.resource_registry, prefix, values);
-      break;
-    case CommandParser::kResourceOrTag:
-      add_resource_completions(node.resource_registry, prefix, values);
-      add_tag_completions(node.resource_registry, prefix, values);
-      break;
-    case CommandParser::kResourceOrTagKey:
-      add_tag_completions(node.resource_registry, prefix, values);
-      break;
-    case CommandParser::kVec3:
-    case CommandParser::kBlockPos:
-    case CommandParser::kColumnPos:
-      add("~");
-      break;
-    default:
-      break;
+    for (const std::string_view name : block_completion_names())
+      if (prefix_ci(name, prefix))
+        values->emplace_back(name);
+    break;
+  case CommandParser::kResource:
+    add_resource_completions(node.resource_registry, prefix, values);
+    break;
+  case CommandParser::kResourceOrTag:
+    add_resource_completions(node.resource_registry, prefix, values);
+    add_tag_completions(node.resource_registry, prefix, values);
+    break;
+  case CommandParser::kResourceOrTagKey:
+    add_tag_completions(node.resource_registry, prefix, values);
+    break;
+  case CommandParser::kVec3:
+  case CommandParser::kBlockPos:
+  case CommandParser::kColumnPos:
+    add("~");
+    break;
+  default:
+    break;
   }
 }
 
@@ -22684,8 +22671,8 @@ void handle_tab_complete(PlayState& st, mc::net::Reader& r) {
   }
   mc::plugins::NativeCommandSuggestion native_suggestion;
   if (mc::plugins::host().suggest_command(st.name, command, cursor, &native_suggestion)) {
-    send_command_suggestions(st, transaction, native_suggestion.start,
-                             native_suggestion.length, native_suggestion.values);
+    send_command_suggestions(st, transaction, native_suggestion.start, native_suggestion.length,
+                             native_suggestion.values);
     return;
   }
   BuiltinCompletion completion;
@@ -22723,8 +22710,7 @@ void handle_tab_complete(PlayState& st, mc::net::Reader& r) {
           start = space == std::string::npos ? 0 : space + 1;
         }
         const std::string partial = text.substr(start);
-        send_command_suggestions(st, transaction,
-                                 static_cast<std::uint32_t>(start) + slash,
+        send_command_suggestions(st, transaction, static_cast<std::uint32_t>(start) + slash,
                                  static_cast<std::uint32_t>(partial.size()), values);
         return;
       }
@@ -22887,8 +22873,8 @@ void relay_stance(PlayState& st) {
   const uint8_t pitch_b = angle_to_byte(me->pitch);
   const bool rot_changed = yaw_b != me->relay_yaw || pitch_b != me->relay_pitch;
   if (pos_changed || rot_changed)
-    notify_legacy_canonical_position_locked(
-        *me, st.settings->player_tracking_range, st.settings->player_tracking_drop_range);
+    notify_legacy_canonical_position_locked(*me, st.settings->player_tracking_range,
+                                            st.settings->player_tracking_drop_range);
 
   std::vector<uint8_t> payload;
   if (me->relay_absolute_next) {
@@ -23275,8 +23261,8 @@ void capture_legacy_player_state(const PlayState& st, LegacyPeer& peer) {
   peer.health = st.survival.health;
   peer.absorption = st.survival.absorption;
   peer.effects = mc::world::effect_particles(st.survival.effects);
-  peer.effect_ambience = !st.survival.effects.empty() &&
-                         mc::world::effects_all_ambient(st.survival.effects);
+  peer.effect_ambience =
+      !st.survival.effects.empty() && mc::world::effects_all_ambient(st.survival.effects);
   peer.mainhand = st.inventory.get(st.held_slot);
   peer.offhand = st.inventory.get(mc::world::kOffhandSlot);
   for (int i = 0; i < mc::world::kArmorSlots; ++i)
@@ -23433,8 +23419,7 @@ std::vector<uint8_t> make_legacy_set_experience(int protocol, float progress, in
 }
 
 std::vector<uint8_t> make_legacy_open_screen(int protocol, int window_id, int menu_id,
-                                             const std::string& title,
-                                             bool translatable = false) {
+                                             const std::string& title, bool translatable = false) {
   const int id = static_cast<int>(
       translated_clientbound_id(protocol, mc::protocol::State::Play, "open_screen"));
   if (id < 0)
@@ -23577,9 +23562,10 @@ std::vector<uint8_t> make_legacy_container_data(int protocol, int window_id, int
 // A cost item absent from the target release is written as air rather than
 // dropping the offer, because dropping it would renumber every later offer and
 // desynchronise ServerboundSelectTradePacket's index.
-std::vector<uint8_t> make_legacy_merchant_offers(
-    int protocol, int window_id, const std::vector<mc::world::MerchantOffer>& offers,
-    int villager_level, int villager_xp, bool show_progress, bool can_restock) {
+std::vector<uint8_t>
+make_legacy_merchant_offers(int protocol, int window_id,
+                            const std::vector<mc::world::MerchantOffer>& offers, int villager_level,
+                            int villager_xp, bool show_progress, bool can_restock) {
   const int id = static_cast<int>(
       translated_clientbound_id(protocol, mc::protocol::State::Play, "merchant_offers"));
   if (id < 0)
@@ -23626,9 +23612,9 @@ std::vector<uint8_t> make_legacy_merchant_offers(
 // 123/124 — through `translation/particle_ids.h`. If a particle cannot be
 // represented on that release the whole word is dropped: a list with an entry
 // missing is a different value, not a shorter one.
-std::vector<uint8_t> make_legacy_effect_data(
-    int protocol, int32_t entity_id, const std::vector<mc::world::EffectParticle>& particles,
-    bool ambience) {
+std::vector<uint8_t>
+make_legacy_effect_data(int protocol, int32_t entity_id,
+                        const std::vector<mc::world::EffectParticle>& particles, bool ambience) {
   const int id = static_cast<int>(
       translated_clientbound_id(protocol, mc::protocol::State::Play, "set_entity_data"));
   if (id < 0)
@@ -23763,8 +23749,8 @@ std::vector<uint8_t> make_legacy_entity_spawn(int protocol, int32_t entity_id,
 // 3). The layout and the animation numbers are the same on 1.20.5, 26.1/26.2
 // and 26.3, so only the packet id comes from the target table.
 std::vector<uint8_t> make_legacy_animate(int protocol, int32_t entity_id, uint8_t animation) {
-  const int id = static_cast<int>(
-      translated_clientbound_id(protocol, mc::protocol::State::Play, "animate"));
+  const int id =
+      static_cast<int>(translated_clientbound_id(protocol, mc::protocol::State::Play, "animate"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -23925,12 +23911,9 @@ std::vector<uint8_t> make_legacy_player_equipment(int protocol, const Player& p,
     const mc::world::ItemStack* stack;
   };
   const Slot slots[] = {
-      {kEquipmentMainHand, &p.mainhand},
-      {kEquipmentOffHand, &p.offhand},
-      {kEquipmentFeet, &p.armor[0]},
-      {kEquipmentLegs, &p.armor[1]},
-      {kEquipmentChest, &p.armor[2]},
-      {kEquipmentHead, &p.armor[3]},
+      {kEquipmentMainHand, &p.mainhand}, {kEquipmentOffHand, &p.offhand},
+      {kEquipmentFeet, &p.armor[0]},     {kEquipmentLegs, &p.armor[1]},
+      {kEquipmentChest, &p.armor[2]},    {kEquipmentHead, &p.armor[3]},
   };
   std::vector<const Slot*> entries;
   for (const Slot& slot : slots)
@@ -24064,8 +24047,8 @@ void send_legacy_canonical_info(LegacyPeer& peer, const Player& player) {
     return;
   if (!peer.canonical_info.insert(player.entity_id).second)
     return;
-  const std::vector<uint8_t> info = make_legacy_player_info_add(
-      peer.protocol, player.uuid, player.name, player.properties);
+  const std::vector<uint8_t> info =
+      make_legacy_player_info_add(peer.protocol, player.uuid, player.name, player.properties);
   if (!info.empty())
     write(*peer.io, peer.threshold, info);
 }
@@ -24078,13 +24061,12 @@ void send_legacy_canonical_proxy(LegacyPeer& peer, const Player& player) {
     return;
   if (!peer.canonical_players.insert(player.entity_id).second)
     return;
-  const int32_t type = translated_entity_type_id(
-      peer.protocol, mc::protocol::kPlayerEntityTypeId);
+  const int32_t type = translated_entity_type_id(peer.protocol, mc::protocol::kPlayerEntityTypeId);
   if (type < 0)
     return;
-  const std::vector<uint8_t> spawn = make_legacy_entity_spawn(
-      peer.protocol, player.entity_id, player.uuid, type, player.x, player.y, player.z,
-      player.yaw, player.pitch);
+  const std::vector<uint8_t> spawn =
+      make_legacy_entity_spawn(peer.protocol, player.entity_id, player.uuid, type, player.x,
+                               player.y, player.z, player.yaw, player.pitch);
   if (!spawn.empty())
     write(*peer.io, peer.threshold, spawn);
   const std::vector<uint8_t> data = make_legacy_player_entity_data(peer.protocol, player);
@@ -24096,8 +24078,7 @@ void send_legacy_canonical_proxy(LegacyPeer& peer, const Player& player) {
     write(*peer.io, peer.threshold, equipment);
 }
 
-bool within_translated_tracking_range(const Player& viewer, const LegacyPeer& peer,
-                                      double range) {
+bool within_translated_tracking_range(const Player& viewer, const LegacyPeer& peer, double range) {
   const double dx = viewer.x - peer.x;
   const double dy = viewer.y - peer.y;
   const double dz = viewer.z - peer.z;
@@ -24138,12 +24119,9 @@ std::vector<uint8_t> make_canonical_translated_entity_data(const LegacyPeer& pee
 // empty ones, so a stack removed on the T0 side actually clears on the client.
 std::vector<uint8_t> make_canonical_translated_equipment(const LegacyPeer& peer) {
   std::vector<EquipmentEntry> entries = {
-      {kEquipmentMainHand, peer.mainhand},
-      {kEquipmentOffHand, peer.offhand},
-      {kEquipmentFeet, peer.armor[0]},
-      {kEquipmentLegs, peer.armor[1]},
-      {kEquipmentChest, peer.armor[2]},
-      {kEquipmentHead, peer.armor[3]},
+      {kEquipmentMainHand, peer.mainhand}, {kEquipmentOffHand, peer.offhand},
+      {kEquipmentFeet, peer.armor[0]},     {kEquipmentLegs, peer.armor[1]},
+      {kEquipmentChest, peer.armor[2]},    {kEquipmentHead, peer.armor[3]},
   };
   return make_set_equipment(peer.entity_id, std::move(entries));
 }
@@ -24156,8 +24134,8 @@ void send_translated_player_info_to_canonical(Player& viewer, const LegacyPeer& 
     return;
   if (!viewer.translated_info.insert(peer.entity_id).second)
     return;
-  const std::vector<uint8_t> info = make_player_info_add_fields(
-      peer.uuid, peer.name, peer.properties, peer.gamemode);
+  const std::vector<uint8_t> info =
+      make_player_info_add_fields(peer.uuid, peer.name, peer.properties, peer.gamemode);
   if (!info.empty())
     write(*viewer.io, viewer.threshold, info);
 }
@@ -24169,8 +24147,8 @@ void send_translated_player_proxy_to_canonical(Player& viewer, const LegacyPeer&
     return;
   if (!viewer.translated_peers.insert(peer.entity_id).second)
     return;
-  const std::vector<uint8_t> spawn = make_player_spawn_fields(
-      peer.uuid, peer.entity_id, peer.x, peer.y, peer.z, peer.yaw, peer.pitch);
+  const std::vector<uint8_t> spawn = make_player_spawn_fields(peer.uuid, peer.entity_id, peer.x,
+                                                              peer.y, peer.z, peer.yaw, peer.pitch);
   if (!spawn.empty())
     write(*viewer.io, viewer.threshold, spawn);
   const std::vector<uint8_t> data = make_canonical_translated_entity_data(peer);
@@ -24251,8 +24229,7 @@ void notify_legacy_canonical_leave_locked(const Player& p) {
         write(*peer.io, peer.threshold, despawn);
     }
     if (had_info) {
-      const std::vector<uint8_t> remove =
-          make_legacy_player_info_remove(peer.protocol, p.uuid);
+      const std::vector<uint8_t> remove = make_legacy_player_info_remove(peer.protocol, p.uuid);
       if (!remove.empty())
         write(*peer.io, peer.threshold, remove);
     }
@@ -24265,8 +24242,8 @@ void notify_legacy_canonical_leave_locked(const Player& p) {
 void sync_translated_player_ranges_locked(Player& viewer, LegacyPeer& peer, double range,
                                           double drop_range) {
   const bool reverse_paired = viewer.translated_peers.count(peer.entity_id) != 0;
-  const bool reverse_visible = within_translated_tracking_range(
-      viewer, peer, reverse_paired ? drop_range : range);
+  const bool reverse_visible =
+      within_translated_tracking_range(viewer, peer, reverse_paired ? drop_range : range);
   if (reverse_visible && !reverse_paired) {
     send_translated_player_proxy_to_canonical(viewer, peer);
   } else if (!reverse_visible && reverse_paired) {
@@ -24277,8 +24254,8 @@ void sync_translated_player_ranges_locked(Player& viewer, LegacyPeer& peer, doub
   }
 
   const bool forward_paired = peer.canonical_players.count(viewer.entity_id) != 0;
-  const bool forward_visible = within_translated_tracking_range(
-      viewer, peer, forward_paired ? drop_range : range);
+  const bool forward_visible =
+      within_translated_tracking_range(viewer, peer, forward_paired ? drop_range : range);
   if (forward_visible && !forward_paired) {
     send_legacy_canonical_proxy(peer, viewer);
   } else if (!forward_visible && forward_paired) {
@@ -24380,8 +24357,7 @@ std::vector<uint8_t> make_legacy_take_item(int protocol, int32_t item_eid, int32
 
 bool write_legacy_ground_item(mc::net::Stream& io, int threshold, int protocol,
                               const LegacyGroundItem& item) {
-  const int32_t type =
-      translated_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
+  const int32_t type = translated_entity_type_id(protocol, mc::protocol::kItemEntityTypeId);
   if (type < 0)
     return true; // this release has no minecraft:item entity
   const std::vector<uint8_t> spawn =
@@ -24509,8 +24485,8 @@ std::vector<uint8_t> make_legacy_system_chat(int protocol, const std::string& re
 // `broadcast_set_time` writes, so this shape is gated on the release that has
 // it rather than guessed for the whole tier.
 std::vector<uint8_t> make_legacy_set_time(int protocol, int64_t total_ticks) {
-  const int id = static_cast<int>(
-      translated_clientbound_id(protocol, mc::protocol::State::Play, "set_time"));
+  const int id =
+      static_cast<int>(translated_clientbound_id(protocol, mc::protocol::State::Play, "set_time"));
   if (id < 0)
     return {};
   mc::net::Writer w;
@@ -24598,9 +24574,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   const int center_id = play_id("set_chunk_cache_center");
   const int position_id = play_id("player_position");
   const int keepalive_id = play_id("keep_alive");
-  if (join_id < 0 || commands_id < 0 || game_event_id < 0 || chunk_id < 0 ||
-      batch_start_id < 0 || batch_finished_id < 0 || center_id < 0 || position_id < 0 ||
-      keepalive_id < 0)
+  if (join_id < 0 || commands_id < 0 || game_event_id < 0 || chunk_id < 0 || batch_start_id < 0 ||
+      batch_finished_id < 0 || center_id < 0 || position_id < 0 || keepalive_id < 0)
     return false;
 
   // A translated client starts at spawn, not at chunk (0, 0): the cache center and the
@@ -24697,8 +24672,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     const std::string command = mc::server::cmd::lower_ascii(toks[0]);
     if (command == "gamemode" || command == "gm") {
       if (toks.size() < 2) {
-        send_feedback(legacy_state,
-                      "Usage: /gamemode <survival|creative|adventure|spectator>");
+        send_feedback(legacy_state, "Usage: /gamemode <survival|creative|adventure|spectator>");
         return;
       }
       const int gm = mc::server::cmd::parse_gamemode_token(toks[1]);
@@ -24707,9 +24681,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         return;
       }
       if (toks.size() >= 3 && !mc::server::cmd::name_equals_ci(toks[2], name)) {
-        send_feedback(legacy_state,
-                      "Targeted game mode changes are not available on a translated "
-                      "connection yet.");
+        send_feedback(legacy_state, "Targeted game mode changes are not available on a translated "
+                                    "connection yet.");
         return;
       }
       if (!apply_legacy_gamemode(static_cast<uint8_t>(gm))) {
@@ -24721,14 +24694,13 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       log::info("translated <", name, "> gamemode -> ", gm);
       return;
     }
-    if (command == "time" || command == "weather" || command == "say" ||
-        command == "seed" || command == "msg" || command == "tell" || command == "w" ||
-        command == "reply" || command == "r") {
+    if (command == "time" || command == "weather" || command == "say" || command == "seed" ||
+        command == "msg" || command == "tell" || command == "w" || command == "reply" ||
+        command == "r") {
       handle_command(legacy_state, "/" + line);
       return;
     }
-    send_feedback(legacy_state,
-                  "That command is not available on a translated connection yet.");
+    send_feedback(legacy_state, "That command is not available on a translated connection yet.");
   };
   auto& legacy_inventory = legacy_state.inventory;
   int& held_slot = legacy_state.held_slot;
@@ -24824,8 +24796,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       legacy_inventory.set(16, stack);
     if (auto stack = starter_stack("minecraft:stonecutter"); !stack.empty())
       legacy_inventory.set(17, stack);
-    if (auto stack = starter_stack("minecraft:netherite_upgrade_smithing_template");
-        !stack.empty())
+    if (auto stack = starter_stack("minecraft:netherite_upgrade_smithing_template"); !stack.empty())
       legacy_inventory.set(18, stack);
     if (auto stack = starter_stack("minecraft:netherite_ingot"); !stack.empty())
       legacy_inventory.set(19, stack);
@@ -24919,9 +24890,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if (!legacy_state.survival.health_packet_due())
       return true;
     legacy_state.survival.mark_health_sent();
-    const std::vector<uint8_t> payload = make_legacy_set_health(
-        client_protocol, legacy_state.survival.health, legacy_state.survival.food,
-        legacy_state.survival.saturation);
+    const std::vector<uint8_t> payload =
+        make_legacy_set_health(client_protocol, legacy_state.survival.health,
+                               legacy_state.survival.food, legacy_state.survival.saturation);
     return payload.empty() || write(io, threshold, payload);
   };
 
@@ -25040,8 +25011,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     legacy_state.open.z = z;
     ++inventory_state;
     const std::vector<uint8_t> open_payload = make_legacy_open_screen(
-        client_protocol, legacy_state.open.id, translated_menu_id(client_protocol, menu_id),
-        title, translatable_title);
+        client_protocol, legacy_state.open.id, translated_menu_id(client_protocol, menu_id), title,
+        translatable_title);
     if (!open_payload.empty() && !write(io, threshold, open_payload))
       return false;
     // Derive after open_screen: the stonecutter's reset can push a data slot,
@@ -25225,8 +25196,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // A translated client names target item ids in its HashedStack. Translate
     // the cursor back before comparing it with the canonical menu's stack.
     if (!carried.empty()) {
-      const int32_t canonical =
-          translated_canonical_item_id(client_protocol, carried.item);
+      const int32_t canonical = translated_canonical_item_id(client_protocol, carried.item);
       if (canonical >= 0)
         carried.item = canonical;
     }
@@ -25319,9 +25289,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     legacy_state.stonecutter_selected = index;
     recompute_stonecutter_result(legacy_state);
     ++inventory_state;
-    const std::vector<uint8_t> data = make_legacy_container_data(
-        client_protocol, current_window_id(legacy_state),
-        mc::world::kStonecutterSelectedRecipeDataSlot, index);
+    const std::vector<uint8_t> data =
+        make_legacy_container_data(client_protocol, current_window_id(legacy_state),
+                                   mc::world::kStonecutterSelectedRecipeDataSlot, index);
     if (!data.empty())
       write(io, threshold, data);
     send_slot_update(mc::world::kStonecutterResultSlot);
@@ -25391,11 +25361,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     if ((!t0_play && !t1_play) || count <= 0)
       return -1;
     const auto item = mc::world::ItemRegistry::instance().id_of(item_name);
-    if (!item || *item == mc::world::kAirItemId ||
-        translated_item_id(client_protocol, *item) < 0)
+    if (!item || *item == mc::world::kAirItemId || translated_item_id(client_protocol, *item) < 0)
       return -1;
-    if (translated_entity_type_id(client_protocol,
-                                                   mc::protocol::kItemEntityTypeId) < 0)
+    if (translated_entity_type_id(client_protocol, mc::protocol::kItemEntityTypeId) < 0)
       return -1;
     // One world item for both populations: the drop is a canonical ItemEntity,
     // so it falls, merges, expires and can be taken by a canonical player as
@@ -25411,8 +25379,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // pre-slice legacy drop did too. Canonical block drops keep their delay
     // (`drain_item_pickups` runs on the player tick), so the default path is
     // unchanged.
-    return spawn_stack_drop(x, y, z, mc::world::ItemStack::of_id(*item, count), 0, 0.0, 0.2,
-                            0.0);
+    return spawn_stack_drop(x, y, z, mc::world::ItemStack::of_id(*item, count), 0, 0.0, 0.2, 0.0);
   };
 
   // The same pickup Player.aiStep performs, for a translated connection: walk
@@ -25530,10 +25497,21 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         const double dz = mob.z - position_z;
         if (dx * dx + dy * dy + dz * dz > 48.0 * 48.0)
           continue;
-        View view{mob.entity_id, mob.type->entity_type_id, mob.x, mob.y, mob.z, mob.yaw,
-                  mob.on_ground, mob.health, mob.baby(), /*villager=*/false,
-                  /*villager_type=*/0, /*villager_profession=*/0, /*villager_level=*/1,
-                  /*effect_particles=*/{}, /*effects_ambient=*/false};
+        View view{mob.entity_id,
+                  mob.type->entity_type_id,
+                  mob.x,
+                  mob.y,
+                  mob.z,
+                  mob.yaw,
+                  mob.on_ground,
+                  mob.health,
+                  mob.baby(),
+                  /*villager=*/false,
+                  /*villager_type=*/0,
+                  /*villager_profession=*/0,
+                  /*villager_level=*/1,
+                  /*effect_particles=*/{},
+                  /*effects_ambient=*/false};
         if (mob.is_villager()) {
           view.villager = true;
           view.villager_type = mob.villager.type;
@@ -25553,8 +25531,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     }
     std::unordered_set<int32_t> seen;
     for (const View& view : views) {
-      const int32_t target_type =
-          translated_entity_type_id(client_protocol, view.type_id);
+      const int32_t target_type = translated_entity_type_id(client_protocol, view.type_id);
       if (target_type < 0)
         continue;
       seen.insert(view.entity_id);
@@ -25574,9 +25551,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           // health and baby words beside it, this is the pairing burst only: a
           // career rise is a canonical fan-out and a translated peer keeps the
           // level it was paired with.
-          const std::vector<uint8_t> data = make_legacy_villager_data(
-              client_protocol, view.entity_id, view.villager_type, view.villager_profession,
-              view.villager_level);
+          const std::vector<uint8_t> data =
+              make_legacy_villager_data(client_protocol, view.entity_id, view.villager_type,
+                                        view.villager_profession, view.villager_level);
           if (!data.empty())
             write(io, threshold, data);
         }
@@ -25740,8 +25717,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // This client predicted both, so the cell's existing state and the
     // inventory go back out before the acknowledgement.
     const mc::world::BlockStateKey previous_here = world_block_at(settings, px, py, pz);
-    const std::optional<int32_t> previous_id =
-        mc::world::full_block_states().lookup(previous_here);
+    const std::optional<int32_t> previous_id = mc::world::full_block_states().lookup(previous_here);
     {
       auto tell = [&](const std::string& text) {
         const std::vector<uint8_t> payload = make_legacy_system_chat(client_protocol, text);
@@ -26001,10 +25977,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   // 1.21.11, 26.1 and 26.2 all use wire id 0x10 for the same command-tree
   // shape; the translated table supplies the id for this client.
-  if (!write(io, threshold, make_command_tree_packet(
-          commands_id, settings, false, name,
-          !settings.require_op_for_commands ||
-              mc::server::list_contains_name(settings.ops, name))))
+  if (!write(io, threshold,
+             make_command_tree_packet(commands_id, settings, false, name,
+                                      !settings.require_op_for_commands ||
+                                          mc::server::list_contains_name(settings.ops, name))))
     return false;
 
   // Center the client's cache on spawn and tell it its radius before the
@@ -26042,8 +26018,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   // players see the real time, and a client joining into a storm must be told
   // before its first chunk so the sky renders wet from the first frame.
   if (mc::translation::t1::can_login(client_protocol)) {
-    const std::vector<uint8_t> clock =
-        make_legacy_set_time(client_protocol, g_world_time.load());
+    const std::vector<uint8_t> clock = make_legacy_set_time(client_protocol, g_world_time.load());
     if (!clock.empty() && !write(io, threshold, clock))
       return false;
   }
@@ -26128,8 +26103,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   // about 30 s after joining, even though the client is healthy. Frames are
   // serialized by the stream, so this can write alongside the play loop and
   // the canonical broadcasts. The joiner below stops and joins on every return.
-  const int keepalive_interval_ms =
-      settings.keep_alive_ms > 0 ? settings.keep_alive_ms : 10000;
+  const int keepalive_interval_ms = settings.keep_alive_ms > 0 ? settings.keep_alive_ms : 10000;
   std::atomic<bool> keepalive_stop{false};
   std::thread keepalive_thread([&io, threshold, keepalive_id, keepalive_interval_ms,
                                 &keepalive_stop] {
@@ -26139,8 +26113,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         if (keepalive_stop.load(std::memory_order_relaxed))
           return;
         const int remaining = keepalive_interval_ms - waited;
-        std::this_thread::sleep_for(
-            std::chrono::milliseconds(remaining < 100 ? remaining : 100));
+        std::this_thread::sleep_for(std::chrono::milliseconds(remaining < 100 ? remaining : 100));
       }
       if (keepalive_stop.load(std::memory_order_relaxed))
         return;
@@ -26201,23 +26174,21 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     std::lock_guard<std::mutex> players_lock(g_players_mutex);
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
     if (t0_play || t1_play) {
-      const int32_t player_type = translated_entity_type_id(
-          client_protocol, mc::protocol::kPlayerEntityTypeId);
+      const int32_t player_type =
+          translated_entity_type_id(client_protocol, mc::protocol::kPlayerEntityTypeId);
       for (const LegacyPeer& peer : g_legacy_peers) {
         if (!supports_translated_login(peer.protocol))
           continue;
-        const int32_t peer_type = translated_entity_type_id(
-            peer.protocol, mc::protocol::kPlayerEntityTypeId);
-        const std::vector<uint8_t> self_info =
-            make_legacy_player_info_add(peer.protocol, self);
-        const std::vector<uint8_t> self_spawn = make_legacy_entity_spawn(
-            peer.protocol, entity_id, self.uuid, peer_type, position_x, position_y, position_z,
-            position_yaw, position_pitch);
-        const std::vector<uint8_t> peer_info =
-            make_legacy_player_info_add(client_protocol, peer);
-        const std::vector<uint8_t> peer_spawn = make_legacy_entity_spawn(
-            client_protocol, peer.entity_id, peer.uuid, player_type, peer.x, peer.y, peer.z,
-            peer.yaw, peer.pitch);
+        const int32_t peer_type =
+            translated_entity_type_id(peer.protocol, mc::protocol::kPlayerEntityTypeId);
+        const std::vector<uint8_t> self_info = make_legacy_player_info_add(peer.protocol, self);
+        const std::vector<uint8_t> self_spawn =
+            make_legacy_entity_spawn(peer.protocol, entity_id, self.uuid, peer_type, position_x,
+                                     position_y, position_z, position_yaw, position_pitch);
+        const std::vector<uint8_t> peer_info = make_legacy_player_info_add(client_protocol, peer);
+        const std::vector<uint8_t> peer_spawn =
+            make_legacy_entity_spawn(client_protocol, peer.entity_id, peer.uuid, player_type,
+                                     peer.x, peer.y, peer.z, peer.yaw, peer.pitch);
         if (!self_info.empty())
           write(*peer.io, peer.threshold, self_info);
         if (!self_spawn.empty())
@@ -26235,8 +26206,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         if (within_translated_tracking_range(canonical, self, settings.player_tracking_range))
           send_legacy_canonical_proxy(self, canonical);
       }
-      const std::vector<uint8_t> self_info =
-          make_legacy_player_info_add(client_protocol, self);
+      const std::vector<uint8_t> self_info = make_legacy_player_info_add(client_protocol, self);
       if (!self_info.empty())
         write(io, threshold, self_info);
       // The other direction: canonical clients already in play get this T0
@@ -26261,7 +26231,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   // instead of queueing into a box nobody will drain.
   struct OutboxCloser {
     OutboundMailbox& box;
-    ~OutboxCloser() { box.close(); }
+    ~OutboxCloser() {
+      box.close();
+    }
   } outbox_closer{*outbox};
 
   auto broadcast_legacy_player_position = [&]() {
@@ -26280,9 +26252,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         peer.pitch = position_pitch;
         peer.on_ground = position_ground;
         for (Player& viewer : g_players)
-          sync_translated_player_ranges_locked(
-              viewer, peer, settings.player_tracking_range,
-              settings.player_tracking_drop_range);
+          sync_translated_player_ranges_locked(viewer, peer, settings.player_tracking_range,
+                                               settings.player_tracking_drop_range);
         notify_canonical_translated_position_locked(peer);
         continue;
       }
@@ -26319,8 +26290,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   double test_visibility_back_x = 0.0;
   double test_visibility_back_y = 0.0;
   double test_visibility_back_z = 0.0;
-  auto translated_visibility = [&](int* canonical, int* canonical_sees_t0,
-                                   int* t0_sees_canonical) {
+  auto translated_visibility = [&](int* canonical, int* canonical_sees_t0, int* t0_sees_canonical) {
     std::lock_guard<std::mutex> players_lock(g_players_mutex);
     std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
     *canonical = 0;
@@ -26342,8 +26312,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     int canonical = 0, canonical_sees_t0 = 0, t0_sees_canonical = 0;
     translated_visibility(&canonical, &canonical_sees_t0, &t0_sees_canonical);
     log::info("t0 visibility: ", phase, " canonical=", canonical,
-              " canonical_sees_t0=", canonical_sees_t0,
-              " t0_sees_canonical=", t0_sees_canonical);
+              " canonical_sees_t0=", canonical_sees_t0, " t0_sees_canonical=", t0_sees_canonical);
   };
   auto send_translated_player_position = [&](double x, double y, double z) {
     mc::net::Writer p;
@@ -26413,8 +26382,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       // the T0 tiers have no measured effect layout, so a drink that would grant
       // one is refused whole there rather than applied halfway.
       const bool effects_served = client_protocol == mc::translation::t1::kProtocol;
-      if (!effects_served && (!outcome.added.empty() || !outcome.updated.empty() ||
-                              !outcome.removed.empty())) {
+      if (!effects_served &&
+          (!outcome.added.empty() || !outcome.updated.empty() || !outcome.removed.empty())) {
         log::debug("translated <", name, "> ", info->name,
                    " grants a lasting effect this wire does not serve yet");
         return true;
@@ -26437,25 +26406,23 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       // in that order and only to this player — another client learns about an
       // effect from the entity data's particle list, not from this packet.
       for (int32_t effect : outcome.added) {
-        const mc::world::MobEffectInstance* instance =
-            legacy_state.survival.effects.get(effect);
+        const mc::world::MobEffectInstance* instance = legacy_state.survival.effects.get(effect);
         if (instance == nullptr || !instance->def())
           continue;
         const std::vector<uint8_t> payload = make_legacy_update_mob_effect(
-            client_protocol, entity_id, instance->effect, instance->amplifier,
-            instance->duration, instance->ambient, instance->visible, instance->show_icon,
+            client_protocol, entity_id, instance->effect, instance->amplifier, instance->duration,
+            instance->ambient, instance->visible, instance->show_icon,
             /*blend=*/true);
         if (!payload.empty() && !write(io, threshold, payload))
           return false;
       }
       for (int32_t effect : outcome.updated) {
-        const mc::world::MobEffectInstance* instance =
-            legacy_state.survival.effects.get(effect);
+        const mc::world::MobEffectInstance* instance = legacy_state.survival.effects.get(effect);
         if (instance == nullptr || !instance->def())
           continue;
         const std::vector<uint8_t> payload = make_legacy_update_mob_effect(
-            client_protocol, entity_id, instance->effect, instance->amplifier,
-            instance->duration, instance->ambient, instance->visible, instance->show_icon,
+            client_protocol, entity_id, instance->effect, instance->amplifier, instance->duration,
+            instance->ambient, instance->visible, instance->show_icon,
             /*blend=*/false);
         if (!payload.empty() && !write(io, threshold, payload))
           return false;
@@ -26543,8 +26510,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         if (test_visibility_stage == 1) {
           int canonical = 0, canonical_sees_t0 = 0, t0_sees_canonical = 0;
           translated_visibility(&canonical, &canonical_sees_t0, &t0_sees_canonical);
-          if (canonical == 0 || canonical_sees_t0 != canonical ||
-              t0_sees_canonical != canonical) {
+          if (canonical == 0 || canonical_sees_t0 != canonical || t0_sees_canonical != canonical) {
             // Wait until the canonical join has completed its pairing burst.
             test_visibility_at_ms = now + 500;
           } else {
@@ -26686,8 +26652,8 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       uint32_t hand = 0;
       if (!r.varint(&hand) || hand > 1)
         continue;
-      const uint8_t animation = hand == 0 ? mc::protocol::kAnimateSwingMainHand
-                                          : mc::protocol::kAnimateSwingOffHand;
+      const uint8_t animation =
+          hand == 0 ? mc::protocol::kAnimateSwingMainHand : mc::protocol::kAnimateSwingOffHand;
       const std::vector<uint8_t> canonical_packet = mc::server::make_animate(entity_id, animation);
       {
         std::lock_guard<std::mutex> lock(g_players_mutex);
@@ -26824,8 +26790,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
           info->name == std::string_view("minecraft:bow") ||
           mc::world::throwable_potion_kind(info->name) ||
           mc::world::thrown_projectile_kind(info->name)) {
-        log::debug("translated <", name, "> ", info->name,
-                   " is not served on this wire yet");
+        log::debug("translated <", name, "> ", info->name, " is not served on this wire yet");
         continue;
       }
       if (info->consume_ticks == 0)
@@ -26833,10 +26798,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
       if (legacy_state.cooldowns.is_on_cooldown(mc::world::cooldown_group_of(*info)))
         continue;
       if ((info->flags & mc::world::kItemIsFood) != 0 &&
-          !mc::world::can_eat(legacy_state.survival,
-                              (info->flags & mc::world::kItemCanAlwaysEat) != 0,
-                              current_gamemode(legacy_state) == 1 ||
-                              current_gamemode(legacy_state) == 3))
+          !mc::world::can_eat(
+              legacy_state.survival, (info->flags & mc::world::kItemCanAlwaysEat) != 0,
+              current_gamemode(legacy_state) == 1 || current_gamemode(legacy_state) == 3))
         continue; // `Player.canEat`: full and not always-edible
       legacy_state.use_ticks_left = info->consume_ticks;
       legacy_state.use_item_id = held.item;
@@ -26997,10 +26961,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // after Login and before the chunk burst; the client accepts it anywhere in
   // Play, but sending it here means the input is already highlighted when the
   // loading screen drops.
-  if (!write(io, threshold, make_command_tree_packet(
-          kPlayCommandsId, settings, true, name,
-          !settings.require_op_for_commands ||
-              mc::server::list_contains_name(settings.ops, name))))
+  if (!write(io, threshold,
+             make_command_tree_packet(kPlayCommandsId, settings, true, name,
+                                      !settings.require_op_for_commands ||
+                                          mc::server::list_contains_name(settings.ops, name))))
     return false;
 
   // Set Default Spawn Position. 776 schema (RespawnData): global position
@@ -27461,7 +27425,8 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.inventory_mirror = inventory_mirror;
   {
     std::lock_guard<std::mutex> lock(inventory_mirror->mutex);
-    if (inventory_mirror->snapshot) st.inventory.slots() = *inventory_mirror->snapshot;
+    if (inventory_mirror->snapshot)
+      st.inventory.slots() = *inventory_mirror->snapshot;
   }
   st.ka_last_rx_ms = monotonic_ms();
   st.ka_last_sent_ms = monotonic_ms();
@@ -29216,8 +29181,7 @@ InventoryResult plugin_inventory_set(const std::string& player, int slot, const 
   return InventoryResult::Ok;
 }
 
-int plugin_inventory_stack_get(const std::string& player, int slot,
-                               mc::plugins::StackView* out) {
+int plugin_inventory_stack_get(const std::string& player, int slot, mc::plugins::StackView* out) {
   if (!out || slot < 0 || slot >= mc::world::kPlayerInventorySize)
     return PMC_STACK_INVALID;
   std::shared_ptr<InventoryMirror> mirror;
@@ -29242,7 +29206,8 @@ int plugin_inventory_stack_get(const std::string& player, int slot,
   out->count = stack.empty() ? 0 : stack.count;
   out->damage = stack.empty() ? 0 : stack.damage;
   out->max_stack_size = stack.empty() ? 0 : stack.max_stack_size();
-  out->name = stack.empty() ? "" : std::string(mc::world::ItemRegistry::instance().name_of(stack.item));
+  out->name =
+      stack.empty() ? "" : std::string(mc::world::ItemRegistry::instance().name_of(stack.item));
   out->variant_id = stack.variant_id;
   out->enchantments.clear();
   for (const auto& enchantment : stack.enchantments) {
@@ -29254,11 +29219,11 @@ int plugin_inventory_stack_get(const std::string& player, int slot,
   return PMC_STACK_APPLIED;
 }
 
-int plugin_inventory_stack_replace(
-    const std::string& player, int slot, const mc::plugins::StackView& value,
-    const std::shared_ptr<mc::plugins::StackReceipt>& receipt) {
-  if (!receipt || slot < 0 || slot >= mc::world::kPlayerInventorySize ||
-      value.count < 0 || value.damage < 0 || value.revision == 0 ||
+int plugin_inventory_stack_replace(const std::string& player, int slot,
+                                   const mc::plugins::StackView& value,
+                                   const std::shared_ptr<mc::plugins::StackReceipt>& receipt) {
+  if (!receipt || slot < 0 || slot >= mc::world::kPlayerInventorySize || value.count < 0 ||
+      value.damage < 0 || value.revision == 0 ||
       value.enchantments.size() > mc::world::kMaxEnchantmentsPerStack)
     return PMC_STACK_INVALID;
   mc::world::ItemStack stack;
@@ -29282,8 +29247,7 @@ int plugin_inventory_stack_replace(
     for (const auto& enchantment : value.enchantments) {
       const auto* entry = mc::world::enchantment_by_name(enchantment.name);
       if (!entry || enchantment.name != entry->name || enchantment.level < 1 ||
-          enchantment.level > 255 ||
-          !seen.insert(mc::world::enchantment_id_of(*entry)).second)
+          enchantment.level > 255 || !seen.insert(mc::world::enchantment_id_of(*entry)).second)
         return PMC_STACK_INVALID;
       stack.set_enchantment(mc::world::enchantment_id_of(*entry), enchantment.level);
     }
@@ -29490,17 +29454,21 @@ bool save_inventory_state(const std::filesystem::path& world_dir) {
   mc::world::InventoryState state;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
-    for (const auto& player : g_players) store_player_inventory(player);
-    for (const auto& [uuid, row] : g_inventory_store) state.players.push_back(row);
+    for (const auto& player : g_players)
+      store_player_inventory(player);
+    for (const auto& [uuid, row] : g_inventory_store)
+      state.players.push_back(row);
   }
   return mc::world::write_inventory_state(world_dir, state);
 }
 bool load_inventory_state(const std::filesystem::path& world_dir) {
   mc::world::InventoryState state;
-  if (!mc::world::read_inventory_state(world_dir, &state)) return false;
+  if (!mc::world::read_inventory_state(world_dir, &state))
+    return false;
   std::lock_guard<std::mutex> lock(g_players_mutex);
   g_inventory_store.clear();
-  for (auto& row : state.players) g_inventory_store.emplace(row.uuid, std::move(row));
+  for (auto& row : state.players)
+    g_inventory_store.emplace(row.uuid, std::move(row));
   return true;
 }
 

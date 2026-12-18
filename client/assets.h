@@ -8,8 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "png.h"
 #include "asset_cache.h"
+#include "png.h"
 
 namespace mc::client {
 
@@ -64,8 +64,8 @@ struct MenuAssets {
   // multiplier on the drift; 1.0 is vanilla's default.
   float panorama_speed = 1.0f;
 
-  Image wordmark;  // textures/gui/title/minecraft.png
-  Image edition;   // textures/gui/title/edition.png
+  Image wordmark; // textures/gui/title/minecraft.png
+  Image edition;  // textures/gui/title/edition.png
   Image panorama[6];
   Image button;
   Image button_highlighted;
@@ -115,8 +115,7 @@ struct MenuAssets {
 };
 
 // Read installed resources and create a metadata-only index on first use.
-bool load_menu_assets(const std::string& where, const std::string& cache_root,
-                      MenuAssets* out);
+bool load_menu_assets(const std::string& where, const std::string& cache_root, MenuAssets* out);
 
 // Load the game's installed languages (names and regions) from its asset
 // index. The files are read and verified in memory; nothing is copied.

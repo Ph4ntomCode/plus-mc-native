@@ -63,8 +63,7 @@ void draw_image_region(std::uint32_t* pixels, int width, int height, int x, int 
 // alpha so the real greyscale grass/foliage/water textures are coloured like
 // the world.
 bool draw_slot_stack(std::uint32_t* pixels, int width, int height, int left, int top,
-                     const ItemStack& stack, const BlockAtlas& atlas,
-                     long long* pixels_written, int scale = 1,
-                     const ItemIconAtlas* icons = nullptr);
+                     const ItemStack& stack, const BlockAtlas& atlas, long long* pixels_written,
+                     int scale = 1, const ItemIconAtlas* icons = nullptr);
 
 } // namespace mc::client

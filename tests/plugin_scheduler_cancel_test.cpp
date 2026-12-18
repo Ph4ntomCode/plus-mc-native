@@ -69,8 +69,7 @@ int main(int argc, char** argv) {
           "callback could not cancel other tasks due in the same tick");
   require(!std::filesystem::exists(data / "same-tick-ran.txt"),
           "task canceled by an earlier callback in the same tick still ran");
-  require(read_text(data / "self-cancel.txt") == "0",
-          "repeating callback could not cancel itself");
+  require(read_text(data / "self-cancel.txt") == "0", "repeating callback could not cancel itself");
   require(read_text(data / "self-runs.txt") == "1", "self-canceling task did not run once");
   require(read_text(data / "control-runs.txt") == "1", "uncanceled one-shot task did not run");
   host.tick(3);
@@ -82,6 +81,7 @@ int main(int argc, char** argv) {
   host.unload_all();
   std::filesystem::remove_all(run_dir, ec);
   require(!ec, "could not clean the isolated scheduler-cancel run directory");
-  std::cout << "PASS: native cancellation suppresses queued and same-tick tasks; self-cancel works\n";
+  std::cout
+      << "PASS: native cancellation suppresses queued and same-tick tasks; self-cancel works\n";
   return 0;
 }

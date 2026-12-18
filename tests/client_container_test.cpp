@@ -35,10 +35,10 @@
 namespace {
 
 using mc::client::BlockAtlas;
-using mc::client::ContainerScreenStats;
-using mc::client::ContainerWindow;
 using mc::client::container_screen_panel_origin;
 using mc::client::container_screen_slot_at_frame;
+using mc::client::ContainerScreenStats;
+using mc::client::ContainerWindow;
 using mc::client::draw_container_screen;
 using mc::client::GuiTextures;
 using mc::client::ItemStack;
@@ -150,8 +150,8 @@ BlockAtlas make_atlas(const std::vector<std::string>& tiles) {
   atlas.rows = 1;
   atlas.image.width = static_cast<int>(tiles.size()) * BlockAtlas::kTileSize;
   atlas.image.height = BlockAtlas::kTileSize;
-  atlas.image.rgba.assign(
-      static_cast<std::size_t>(atlas.image.width) * BlockAtlas::kTileSize * 4, 0);
+  atlas.image.rgba.assign(static_cast<std::size_t>(atlas.image.width) * BlockAtlas::kTileSize * 4,
+                          0);
   for (int y = 0; y < BlockAtlas::kTileSize; ++y) {
     for (int x = 0; x < atlas.image.width; ++x) {
       const std::size_t i = (static_cast<std::size_t>(y) * atlas.image.width + x) * 4;
@@ -162,8 +162,8 @@ BlockAtlas make_atlas(const std::vector<std::string>& tiles) {
     }
   }
   for (std::size_t tile = 0; tile < tiles.size(); ++tile) {
-    atlas.tiles.push_back({std::string("assets/minecraft/textures/block/x.png") + tiles[tile],
-                           tiles[tile]});
+    atlas.tiles.push_back(
+        {std::string("assets/minecraft/textures/block/x.png") + tiles[tile], tiles[tile]});
   }
   return atlas;
 }
@@ -190,8 +190,7 @@ void test_open_screen() {
         "a known translate key is rendered as its label, not left as the key");
   check(read_open_screen(open_screen_translate(5, 9, "some.unknown.key"), &furnace, &error),
         "an unknown translate key still decodes");
-  check(furnace.title == "some.unknown.key",
-        "an unknown translate key is shown as itself");
+  check(furnace.title == "some.unknown.key", "an unknown translate key is shown as itself");
 
   window = ContainerWindow{};
   error.clear();
@@ -209,8 +208,7 @@ void test_container_close() {
     w.varint(3); // another window's id
     check(read_container_close(std::move(w).take(), &window, &error),
           "container_close for another window decodes");
-    check(window.open() && window.window == 7,
-          "another window's close does not end the open one");
+    check(window.open() && window.window == 7, "another window's close does not end the open one");
   }
   {
     Writer w;
@@ -254,8 +252,7 @@ void test_content_and_slots() {
   check(window.slots[54].item == dirt && window.slots[54].count == 2,
         "the player's hotbar starts at slot 54 of a chest window");
   check(window.state_id == 9, "the window keeps the content packet's state id");
-  check(inventory.non_empty() == 0,
-        "a chest's content does not touch the player menu's slots");
+  check(inventory.non_empty() == 0, "a chest's content does not touch the player menu's slots");
 
   // The player menu's own content still goes to its own store, and does not
   // disturb the open window.
@@ -277,8 +274,7 @@ void test_content_and_slots() {
           "another content packet for the open chest decodes");
     check(inventory.slots_reported == 46,
           "a chest's content leaves the player menu's reported slot count at 46");
-    check(inventory.state_id == 10,
-          "a chest's content leaves the player menu's state id at 10");
+    check(inventory.state_id == 10, "a chest's content leaves the player menu's state id at 10");
     check(window.state_id == 14, "the chest keeps the state id of its own content");
     check(window.slots.size() == 63, "the chest takes its own content again");
   }
@@ -299,12 +295,10 @@ void test_content_and_slots() {
   check(window.slots[5].item == dirt && window.slots[5].count == 7,
         "the slot update rewrites that window slot");
   check(window.state_id == 12 && window.updates == 1, "the update is counted with its state");
-  check(inventory.state_id == 10,
-        "a chest's slot update leaves the player menu's state id at 10");
+  check(inventory.state_id == 10, "a chest's slot update leaves the player menu's state id at 10");
   {
     error.clear();
-    check(!read_container_slot(slot_body(1, 13, 63, Slot{stone, 1}), &inventory, &error,
-                               &window),
+    check(!read_container_slot(slot_body(1, 13, 63, Slot{stone, 1}), &inventory, &error, &window),
           "a slot outside the open window is refused");
   }
 }
@@ -318,8 +312,8 @@ void test_click_body() {
   carried.item = stone;
   carried.count = 3;
 
-  const std::vector<std::uint8_t> body = mc::client::write_container_click(
-      1, 12, 57, 0, 0 /*PICKUP*/, carried, {{57, ItemStack{}}});
+  const std::vector<std::uint8_t> body =
+      mc::client::write_container_click(1, 12, 57, 0, 0 /*PICKUP*/, carried, {{57, ItemStack{}}});
   mc::net::Reader reader(body);
   std::uint32_t window = 0, state = 0, click_type = 0, changed = 0;
   std::uint16_t slot = 0;
@@ -341,8 +335,8 @@ void test_click_body() {
   {
     std::uint8_t present = 0;
     std::uint32_t item_id = 0, count = 0, added = 0, removed = 0;
-    check(reader.u8(&present) && present == 1 && reader.varint(&item_id) &&
-              reader.varint(&count) && reader.varint(&added) && reader.varint(&removed),
+    check(reader.u8(&present) && present == 1 && reader.varint(&item_id) && reader.varint(&count) &&
+              reader.varint(&added) && reader.varint(&removed),
           "the cursor travels as a hashed stack");
     check(item_id == static_cast<std::uint32_t>(stone) && count == 3,
           "the cursor keeps its item and count");
@@ -362,8 +356,7 @@ void test_click_body() {
     check(r.varint(&w) && r.varint(&s) && r.u16(&raw_slot) && r.u8(&b) && r.varint(&t) &&
               r.varint(&c),
           "a click outside the window parses too");
-    check(static_cast<std::int16_t>(raw_slot) == -1,
-          "a click outside the window is menu slot -1");
+    check(static_cast<std::int16_t>(raw_slot) == -1, "a click outside the window is menu slot -1");
     check(w == 4 && s == 2 && b == 1 && t == 1 && c == 0,
           "the outside click keeps its window, state, button and type");
     check(r.u8(&present) && present == 0 && r.position() == outside.size(),
@@ -392,8 +385,7 @@ void test_drag_and_gather_body() {
   // The drag's start: no slot on the wire, the left kind, nothing predicted.
   {
     const std::vector<std::uint8_t> body = mc::client::write_container_click(
-        1, 4, -999,
-        mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragStart),
+        1, 4, -999, mc::client::drag_button(mc::client::kDragLeft, mc::client::kDragStart),
         5 /*QUICK_CRAFT*/, carried, {});
     mc::net::Reader r(body);
     std::uint32_t w = 0, s = 0, t = 0, changed = 0;
@@ -436,8 +428,8 @@ void test_drag_and_gather_body() {
 
   // The gather: PICKUP_ALL on a slot, the left button, and the cursor whole.
   {
-    const std::vector<std::uint8_t> body = mc::client::write_container_click(
-        1, 9, 0, 0, 6 /*PICKUP_ALL*/, carried, {});
+    const std::vector<std::uint8_t> body =
+        mc::client::write_container_click(1, 9, 0, 0, 6 /*PICKUP_ALL*/, carried, {});
     mc::net::Reader r(body);
     std::uint32_t w = 0, s = 0, t = 0, changed = 0;
     std::uint16_t slot = 0;
@@ -493,8 +485,8 @@ void test_cursor_item() {
     ItemStack carried;
     carried.item = stone;
     carried.count = 7;
-    const std::vector<std::uint8_t> body = mc::client::write_container_click(
-        1, 3, 57, 0, 0 /*PICKUP*/, carried, {{57, carried}});
+    const std::vector<std::uint8_t> body =
+        mc::client::write_container_click(1, 3, 57, 0, 0 /*PICKUP*/, carried, {{57, carried}});
     mc::net::Reader r(body);
     std::uint32_t w = 0, s = 0, t = 0, c = 0;
     std::uint16_t slot = 0;
@@ -635,17 +627,17 @@ void test_real_hit_test() {
   check(container_screen_panel_origin(window, &gui, width, height, 1, &panel_left, &panel_top) &&
             panel_left == 232 && panel_top == 96,
         "the real chest panel origin is centred");
-  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 18 + 1, width, height,
-                                       1) == 0,
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 18 + 1, width, height, 1) ==
+            0,
         "the real hit-test finds chest slot 0");
-  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 8 * 18 + 1, 96 + 18 + 1,
-                                       width, height, 1) == 8,
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 8 * 18 + 1, 96 + 18 + 1, width,
+                                       height, 1) == 8,
         "the real hit-test finds chest slot 8");
-  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 85 + 1, width, height,
-                                       1) == 27,
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 85 + 1, width, height, 1) ==
+            27,
         "the real hit-test finds player main slot 27");
-  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 143 + 1, width, height,
-                                       1) == 54,
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 143 + 1, width, height, 1) ==
+            54,
         "the real hit-test finds hotbar slot 54");
   check(container_screen_slot_at_frame(window, &gui, 232 + 2, 96 + 8 + 1, width, height, 1) == -1,
         "the real hit-test misses the title band");
@@ -655,8 +647,8 @@ void test_real_hit_test() {
   check(container_screen_panel_origin(window, &gui, w2, h2, 2, &panel_left, &panel_top) &&
             panel_left == 250 && panel_top == 72,
         "the real chest panel origin scales");
-  check(container_screen_slot_at_frame(window, &gui, 250 + 8 * 2 + 1, 72 + 18 * 2 + 1, w2,
-                                       h2, 2) == 0,
+  check(container_screen_slot_at_frame(window, &gui, 250 + 8 * 2 + 1, 72 + 18 * 2 + 1, w2, h2, 2) ==
+            0,
         "the real hit-test uses the scaled slot grid");
   window.clear();
   check(container_screen_slot_at_frame(window, &gui, 240, 114, width, height, 1) == -1,
@@ -736,13 +728,14 @@ void test_screen() {
   check(container_screen_panel_origin(window, nullptr, width, height, 1, &panel_left, &panel_top) &&
             panel_left == panel_x && panel_top == panel_y,
         "the screen helper reports the fallback panel origin");
-  check(container_screen_slot_at_frame(window, nullptr, left + 1, body_top + 1, width, height, 1) == 0,
+  check(container_screen_slot_at_frame(window, nullptr, left + 1, body_top + 1, width, height, 1) ==
+            0,
         "the hit-test finds the first chest slot");
   check(container_screen_slot_at_frame(window, nullptr, left + 8 * 20 + 1, body_top + 2 * 20 + 1,
                                        width, height, 1) == 26,
         "the hit-test finds the last chest slot");
-  check(container_screen_slot_at_frame(window, nullptr, left + 1, player_top + 1, width, height, 1) ==
-            27,
+  check(container_screen_slot_at_frame(window, nullptr, left + 1, player_top + 1, width, height,
+                                       1) == 27,
         "the hit-test finds the first player main slot");
   check(container_screen_slot_at_frame(window, nullptr, left + 8 * 20 + 1, hotbar_top + 1, width,
                                        height, 1) == 62,
@@ -757,8 +750,8 @@ void test_screen() {
   // A hovered slot gets a visible outline in the fallback and is reported.
   std::fill(frame.begin(), frame.end(), 0u);
   ContainerScreenStats hovered;
-  draw_container_screen(frame.data(), width, height, window, atlas, &hovered,
-                        nullptr, 1, {}, 27, -1, -1, nullptr);
+  draw_container_screen(frame.data(), width, height, window, atlas, &hovered, nullptr, 1, {}, 27,
+                        -1, -1, nullptr);
   check(hovered.hovered_slot == 27, "the fallback screen reports its hovered slot");
   check(pixel_at(frame, width, left, player_top) == 0xFFFFFFFFu,
         "the fallback screen draws the hover outline");
@@ -768,8 +761,7 @@ void test_screen() {
   std::vector<std::uint32_t> blank(static_cast<std::size_t>(width) * height, 0);
   ContainerScreenStats none;
   draw_container_screen(blank.data(), width, height, window, atlas, &none);
-  check(!none.drawn && none.slots == 0 && none.pixels == 0,
-        "a closed window draws no screen");
+  check(!none.drawn && none.slots == 0 && none.pixels == 0, "a closed window draws no screen");
 }
 
 void test_real_panels() {

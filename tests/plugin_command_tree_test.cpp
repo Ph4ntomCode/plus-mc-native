@@ -6,7 +6,10 @@
 #include <iostream>
 
 void require(bool value, const std::string& why) {
-  if (!value) { std::cerr << "FAIL: " << why << '\n'; std::exit(1); }
+  if (!value) {
+    std::cerr << "FAIL: " << why << '\n';
+    std::exit(1);
+  }
 }
 int main(int argc, char** argv) {
   require(argc == 3, "module/run directory arguments");
@@ -16,7 +19,8 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(dir);
   const std::filesystem::path module(argv[1]);
   std::filesystem::copy_file(module, dir / module.filename());
-  std::ofstream(dir / "+mc-plugin.toml") << "name=\"command-tree\"\nversion=\"1\"\napi=1\nlibrary=\"command-tree\"\n";
+  std::ofstream(dir / "+mc-plugin.toml")
+      << "name=\"command-tree\"\nversion=\"1\"\napi=1\nlibrary=\"command-tree\"\n";
   mc::plugins::Host host;
   host.set_op_levels([](const std::string& name) { return name == "Admin" ? 4 : 0; });
   std::string error;
@@ -28,7 +32,8 @@ int main(int argc, char** argv) {
   const auto run = [&](const std::vector<std::string>& tokens, std::string_view raw,
                        const std::string& expected, const std::string& player = "Tester") {
     std::string result;
-    require(host.dispatch_command(player, tokens, [&](const auto& text) { result = text; }, raw),
+    require(host.dispatch_command(
+                player, tokens, [&](const auto& text) { result = text; }, raw),
             "command recognized");
     require(result == expected, std::string(raw) + " => " + result + "; expected " + expected);
   };
@@ -46,11 +51,11 @@ int main(int argc, char** argv) {
   run({"ntree"}, "ntree bool 'false'", "tree:ntree|bool|false");
   run({"ntree"}, "ntree ordinary", "tree:ntree|ordinary");
   for (const auto* invalid : {"ntree", "ntree int 6", "ntree int 1.2", "ntree bool True",
-      "ntree long 9223372036854775808", "ntree float nan", "ntree double 3",
-      "ntree quote \"unfinished", "ntree bool true extra", "ntree word a:b",
-      "ntree nested \"hello world\"", "ntree double 1e0", "ntree reserved",
-      "ntree  word value", "ntree word  value", "ntree word value ",
-      "ntree nested ", "ntree greedy ", "ntree quote \"hello world\" "})
+                              "ntree long 9223372036854775808", "ntree float nan", "ntree double 3",
+                              "ntree quote \"unfinished", "ntree bool true extra", "ntree word a:b",
+                              "ntree nested \"hello world\"", "ntree double 1e0", "ntree reserved",
+                              "ntree  word value", "ntree word  value", "ntree word value ",
+                              "ntree nested ", "ntree greedy ", "ntree quote \"hello world\" "})
     run({"ntree"}, invalid, "Invalid arguments for /ntree.");
   run({"ntsecret"}, "ntsecret int 2",
       "You do not have permission to use /ntsecret (requires tree.secret).");
@@ -59,13 +64,15 @@ int main(int argc, char** argv) {
   run({"ntop"}, "ntop bool true", "tree:ntop|bool|true", "Admin");
   mc::plugins::NativeCommandSuggestion suggestion;
   require(host.suggest_command("Tester", "nt bool t", 9, &suggestion) &&
-          suggestion.values == std::vector<std::string>{"true"}, "alias bool suggestions");
+              suggestion.values == std::vector<std::string>{"true"},
+          "alias bool suggestions");
   const std::string quoted = "ntree nested \"hello world\" f";
   require(host.suggest_command("Tester", quoted, quoted.size(), &suggestion) &&
-          suggestion.values == std::vector<std::string>{"false"}, "quoted prefix traversal");
+              suggestion.values == std::vector<std::string>{"false"},
+          "quoted prefix traversal");
   const std::string dynamic = "nt nested \"hello world\" dyn";
   require(host.suggest_command("Tester", dynamic, dynamic.size(), &suggestion) &&
-          suggestion.values == std::vector<std::string>{"dyn_quoted"},
+              suggestion.values == std::vector<std::string>{"dyn_quoted"},
           "alias dynamic suggestions receive decoded completed arguments");
   require(host.command_trees().size() == 5, "copied snapshots include aliases");
   const auto generation = host.command_generation();
@@ -75,7 +82,7 @@ int main(int argc, char** argv) {
           "same-name trees stage and replace atomically");
   run({"nt"}, "nt bool true", "tree:nt|bool|true");
   require(host.suggest_command("Tester", dynamic, dynamic.size(), &suggestion) &&
-          suggestion.values == std::vector<std::string>{"dyn_quoted"},
+              suggestion.values == std::vector<std::string>{"dyn_quoted"},
           "dynamic alias suggestions survive reload");
   host.unload_all();
   require(host.command_trees().empty() && host.command_names().empty(), "unload purges trees");

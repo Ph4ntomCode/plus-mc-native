@@ -58,7 +58,6 @@ extern "C" {
 
 /* Public functions */
 
-
 /**
  * Set the SDL error message for the current thread.
  *
@@ -155,7 +154,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_OutOfMemory(void);
  * \sa SDL_ClearError
  * \sa SDL_SetError
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetError(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetError(void);
 
 /**
  * Clear any previous error message for this thread.
@@ -189,7 +188,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ClearError(void);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_Unsupported()               SDL_SetError("That operation is not supported")
+#define SDL_Unsupported() SDL_SetError("That operation is not supported")
 
 /**
  * A macro to standardize error reporting on unsupported operations.
@@ -213,9 +212,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ClearError(void);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_InvalidParamError(param)    SDL_SetError("Parameter '%s' is invalid", (param))
+#define SDL_InvalidParamError(param) SDL_SetError("Parameter '%s' is invalid", (param))
 
-/* @} *//* Internal error functions */
+/* @} */ /* Internal error functions */
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

@@ -23,14 +23,14 @@
 #define __SDL_QNX_H__
 
 #include "../SDL_sysvideo.h"
-#include <screen/screen.h>
 #include <EGL/egl.h>
+#include <screen/screen.h>
 
 typedef struct
 {
     screen_window_t window;
-    EGLSurface      surface;
-    EGLConfig       conf;
+    EGLSurface surface;
+    EGLConfig conf;
 } window_impl_t;
 
 extern void handleKeyboardEvent(screen_event_t event);
@@ -41,7 +41,7 @@ extern SDL_FunctionPointer glGetProcAddress(SDL_VideoDevice *_this, const char *
 extern SDL_GLContext glCreateContext(SDL_VideoDevice *_this, SDL_Window *window);
 extern bool glSetSwapInterval(SDL_VideoDevice *_this, int interval);
 extern bool glSwapWindow(SDL_VideoDevice *_this, SDL_Window *window);
-extern bool glMakeCurrent(SDL_VideoDevice *_this, SDL_Window * window, SDL_GLContext context);
+extern bool glMakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context);
 extern void glDeleteContext(SDL_VideoDevice *_this, SDL_GLContext context);
 extern void glUnloadLibrary(SDL_VideoDevice *_this);
 

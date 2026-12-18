@@ -971,8 +971,7 @@ bool tick_wither_skull(Projectile& projectile, const ProjectileEnvironment& env,
     // it is resolved after the hit above (`super.onHit` dispatches to
     // `onHitEntity`/`onHitBlock` first, the explosion second).
     impact.explosion_power = kWitherSkullExplosionPower;
-    impact.explosion_resistance_cap =
-        projectile.charged ? kWitherSkullChargedResistance : -1.0f;
+    impact.explosion_resistance_cap = projectile.charged ? kWitherSkullChargedResistance : -1.0f;
     if (block.hit)
       fill_block_half(&impact, block, hit_x, hit_y, hit_z);
     if (entity.hit) {

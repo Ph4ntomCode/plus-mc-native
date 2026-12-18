@@ -234,9 +234,9 @@ public:
       : name_(std::move(name)), data_folder_(config_path.parent_path() / config_path.stem()),
         config_(name_, std::move(config_path)), motd_(settings.motd),
         max_players_(settings.max_players), view_distance_(settings.view_distance),
-        simulation_distance_(settings.simulation_distance),
-        default_gamemode_(settings.gamemode), difficulty_(settings.difficulty),
-        online_mode_(settings.online_mode), whitelist_enabled_(settings.whitelist_enabled) {}
+        simulation_distance_(settings.simulation_distance), default_gamemode_(settings.gamemode),
+        difficulty_(settings.difficulty), online_mode_(settings.online_mode),
+        whitelist_enabled_(settings.whitelist_enabled) {}
 
   void log(std::string_view text) override {
     mc::log::info("wasm: [", name_, "] ", text);
@@ -406,8 +406,7 @@ public:
     return true;
   }
 
-  bool player_uuid(std::string_view name, std::uint64_t* high,
-                   std::uint64_t* low) override {
+  bool player_uuid(std::string_view name, std::uint64_t* high, std::uint64_t* low) override {
     if (high == nullptr || low == nullptr)
       return false;
     PlayerSnapshot snapshot;
@@ -946,8 +945,8 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
       continue;
 
     outcome->handled = true;
-    if (!route->plugin->host->command_permission_allowed(
-            registration.permission, sender.permission_level)) {
+    if (!route->plugin->host->command_permission_allowed(registration.permission,
+                                                         sender.permission_level)) {
       outcome->ok = false;
       outcome->error = "You do not have permission to use /" + registration.name;
       return true;
@@ -974,24 +973,21 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
         const std::string& token = args[index];
         const auto parse_i32 = [&token]() -> std::optional<std::int32_t> {
           std::int32_t parsed = 0;
-          const auto result =
-              std::from_chars(token.data(), token.data() + token.size(), parsed);
+          const auto result = std::from_chars(token.data(), token.data() + token.size(), parsed);
           if (result.ec != std::errc() || result.ptr != token.data() + token.size())
             return std::nullopt;
           return parsed;
         };
         const auto parse_i64 = [&token]() -> std::optional<std::int64_t> {
           std::int64_t parsed = 0;
-          const auto result =
-              std::from_chars(token.data(), token.data() + token.size(), parsed);
+          const auto result = std::from_chars(token.data(), token.data() + token.size(), parsed);
           if (result.ec != std::errc() || result.ptr != token.data() + token.size())
             return std::nullopt;
           return parsed;
         };
         if (type == "integer") {
           const auto parsed = parse_i32();
-          return parsed &&
-                 (!node.argument.min_integer || *parsed >= *node.argument.min_integer) &&
+          return parsed && (!node.argument.min_integer || *parsed >= *node.argument.min_integer) &&
                  (!node.argument.max_integer || *parsed <= *node.argument.max_integer);
         }
         if (type == "long") {
@@ -1051,10 +1047,9 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
       return true;
     }
 
-    const std::uint32_t handler =
-        selected != nullptr && selected->execute_handler_id
-            ? *selected->execute_handler_id
-            : registration.handler_id;
+    const std::uint32_t handler = selected != nullptr && selected->execute_handler_id
+                                      ? *selected->execute_handler_id
+                                      : registration.handler_id;
     mc::wasm::CommandArgs values;
     for (const auto& [node, value] : consumed) {
       mc::wasm::CommandArg arg;
@@ -1099,8 +1094,7 @@ bool WasmPlugins::run_command(std::string_view name, const std::vector<std::stri
 }
 
 bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
-                          const WasmCommandSender& sender,
-                          WasmCommandSuggestion* suggestion) {
+                          const WasmCommandSender& sender, WasmCommandSuggestion* suggestion) {
   if (suggestion == nullptr)
     return false;
   *suggestion = WasmCommandSuggestion{};
@@ -1141,8 +1135,8 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
         matches = lower(alias) == lower(tokens[0].text);
     if (!matches)
       continue;
-    if (!route->plugin->host->command_permission_allowed(
-            registration.permission, sender.permission_level))
+    if (!route->plugin->host->command_permission_allowed(registration.permission,
+                                                         sender.permission_level))
       return true;
 
     // The packet sends the text up to the cursor. A trailing space means the
@@ -1202,8 +1196,8 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
     mc::wasm::CommandSuggestions result;
     std::string error;
     suggestion->handled = true;
-    if (!route->plugin->instance->suggest(*selected->suggest_handler_id, runtime_sender,
-                                          request, &result, &error)) {
+    if (!route->plugin->instance->suggest(*selected->suggest_handler_id, runtime_sender, request,
+                                          &result, &error)) {
       suggestion->error = error.empty() ? "plugin command suggestion failed" : error;
       return true;
     }
@@ -1211,8 +1205,7 @@ bool WasmPlugins::suggest(std::string_view input, std::uint32_t cursor,
     suggestion->length = result.length;
     suggestion->values = std::move(result.values);
     suggestion->tooltips = std::move(result.tooltips);
-    if (suggestion->start > text.size() ||
-        suggestion->length > text.size() - suggestion->start) {
+    if (suggestion->start > text.size() || suggestion->length > text.size() - suggestion->start) {
       suggestion->error = "plugin command suggestion returned an invalid replacement range";
       suggestion->values.clear();
     }

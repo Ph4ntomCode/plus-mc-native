@@ -149,8 +149,7 @@ bool dependency_section(const std::string& path, std::string* section) {
   return false;
 }
 
-bool nested_dependency(const std::string& path, std::string* section,
-                       std::string* name) {
+bool nested_dependency(const std::string& path, std::string* section, std::string* name) {
   static const char* kServer = "dependencies.server.";
   static const char* kBootstrap = "dependencies.bootstrap.";
   for (const char* prefix : {kServer, kBootstrap}) {
@@ -164,8 +163,7 @@ bool nested_dependency(const std::string& path, std::string* section,
   return false;
 }
 
-PendingDependency* find_pending(std::vector<PendingDependency>& pending,
-                                const std::string& section,
+PendingDependency* find_pending(std::vector<PendingDependency>& pending, const std::string& section,
                                 const std::string& name) {
   const std::string lowered = lower_ascii(name);
   for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
@@ -232,8 +230,7 @@ bool is_reflection_class(const std::string& name) {
   // `LambdaMetafactory` or `StringConcatFactory`. That is not reflection, and
   // counting it as such made almost every modern plugin score red.
   return name == "java/lang/invoke/MethodHandles" || name == "java/lang/invoke/MethodHandle" ||
-         name == "java/lang/invoke/MethodHandles$Lookup" ||
-         name == "java/lang/invoke/VarHandle";
+         name == "java/lang/invoke/MethodHandles$Lookup" || name == "java/lang/invoke/VarHandle";
 }
 
 bool is_platform(const std::string& name) {
@@ -402,8 +399,7 @@ bool parse_manifest(const std::string& text, PluginManifest* out, std::string* e
     }
     const std::string content = trim(line.substr(indent));
     if (content == "---" || content == "...") {
-      *error =
-          "line " + std::to_string(line_number) + ": multiple YAML documents are not accepted";
+      *error = "line " + std::to_string(line_number) + ": multiple YAML documents are not accepted";
       return false;
     }
     if (content.front() == '&' || content.front() == '*' || content.front() == '!') {
@@ -438,8 +434,7 @@ bool parse_manifest(const std::string& text, PluginManifest* out, std::string* e
         // on the following, more-indented lines.
         std::string name = item;
         const std::size_t colon = item.find(':');
-        if (colon != std::string::npos &&
-            lower_ascii(trim(item.substr(0, colon))) == "name")
+        if (colon != std::string::npos && lower_ascii(trim(item.substr(0, colon))) == "name")
           name = unquote(trim(item.substr(colon + 1)));
         if (!name.empty())
           pending.push_back(PendingDependency{section, name, true, true});
@@ -495,8 +490,7 @@ bool parse_manifest(const std::string& text, PluginManifest* out, std::string* e
       continue;
     }
     if (dependency_section(path, &dep_section) && !value.empty()) {
-      if (!pending.empty() && pending.back().section == dep_section &&
-          pending.back().list_item) {
+      if (!pending.empty() && pending.back().section == dep_section && pending.back().list_item) {
         if (lowered == "required")
           pending.back().required = lower_ascii(unquote(value)) != "false";
       }
@@ -716,8 +710,8 @@ Analysis analyze_jar(const std::filesystem::path& path) {
   if (!analysis.has_manifest) {
     analysis.score = Score::Red;
     analysis.reason = "no plugin manifest, so this is not a Bukkit plugin";
-  } else if (!analysis.usage.nms.empty() && (!analysis.usage.reflection.empty() ||
-                                           !analysis.usage.reflection_members.empty())) {
+  } else if (!analysis.usage.nms.empty() &&
+             (!analysis.usage.reflection.empty() || !analysis.usage.reflection_members.empty())) {
     analysis.score = Score::Red;
     analysis.reason = "uses " + count_text(analysis.usage.nms.size(), "server-internal class") +
                       " and reflection";

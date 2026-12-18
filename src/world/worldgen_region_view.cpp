@@ -30,7 +30,8 @@ int chunk_min_y(const Chunk& chunk) {
 bool column_predicate(const BlockStateKey& state, int mode) {
   const std::string_view name = state.name;
   if (mode == 0)
-    return !(name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air");
+    return !(name == "minecraft:air" || name == "minecraft:cave_air" ||
+             name == "minecraft:void_air");
   if (!block_blocks_motion(name))
     return false;
   if (mode == 1)

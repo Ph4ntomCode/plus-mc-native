@@ -18,7 +18,6 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
-#include <set>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +28,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -36,16 +36,16 @@
 
 #include "content/hash.h"
 #include "json.hpp"
+#include "login_stream.h"
 #include "modapi/mod_package.h"
 #include "modapi/package_install.h"
-#include "servers.h"
-#include "login_stream.h"
 #include "net/byte_buffer.h"
 #include "net/socket_compat.h"
 #include "net/tcp_server.h"
 #include "protocol/framing.h"
 #include "protocol/packet_ids.h"
 #include "server/mods_advert.h"
+#include "servers.h"
 
 #if defined(HAVE_LIBCURL)
 #include <curl/curl.h>
@@ -53,6 +53,7 @@
 
 #if defined(_WIN32)
 #include <process.h>
+#include <windows.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
@@ -112,8 +113,7 @@ bool receive_packet(Stream& io, int threshold, Packet* packet, std::string* erro
   return true;
 }
 
-template <typename Body>
-bool send_packet(Stream& io, int threshold, int id, Body&& body) {
+template <typename Body> bool send_packet(Stream& io, int threshold, int id, Body&& body) {
   Writer packet;
   packet.varint(static_cast<uint32_t>(id));
   body(packet);
@@ -144,8 +144,8 @@ std::unique_ptr<Connection> connect_to(const std::string& host, uint16_t port, i
       last_error = mc::net::last_socket_error();
       continue;
     }
-    if (::connect(fd, address->ai_addr,
-                  static_cast<mc::net::socket_len_t>(address->ai_addrlen)) == 0)
+    if (::connect(fd, address->ai_addr, static_cast<mc::net::socket_len_t>(address->ai_addrlen)) ==
+        0)
       break;
     last_error = mc::net::last_socket_error();
     mc::net::close_socket(fd);
@@ -207,8 +207,7 @@ bool parse_manifest(std::string_view text, Manifest* out, std::string* error) {
     return false;
   }
   const pj::J* version = member(doc, "version");
-  if (version == nullptr || version->type() != pj::J::Type::Number ||
-      version->as_number() != 1.0) {
+  if (version == nullptr || version->type() != pj::J::Type::Number || version->as_number() != 1.0) {
     *error = "the server's manifest is not version 1";
     return false;
   }
@@ -227,7 +226,8 @@ bool parse_manifest(std::string_view text, Manifest* out, std::string* error) {
   const pj::J* required = member(doc, "required");
   const pj::J* channel = member(doc, "channel");
   if (!required || required->type() != pj::J::Type::Bool || !channel ||
-      channel->type() != pj::J::Type::String || channel->as_string() != mc::server::mods::kChannel) {
+      channel->type() != pj::J::Type::String ||
+      channel->as_string() != mc::server::mods::kChannel) {
     *error = "the server's manifest has an invalid channel or required flag";
     return false;
   }
@@ -268,7 +268,8 @@ bool parse_manifest(std::string_view text, Manifest* out, std::string* error) {
       return false;
     }
     const double bytes = size->as_number();
-    if (!(bytes > 0.0) || std::floor(bytes) != bytes || bytes > static_cast<double>(kMaxDownloadBytes)) {
+    if (!(bytes > 0.0) || std::floor(bytes) != bytes ||
+        bytes > static_cast<double>(kMaxDownloadBytes)) {
       *error = "the server's manifest declares an empty or oversized pack";
       return false;
     }
@@ -609,8 +610,7 @@ bool mark_pending(const fs::path& profile, const std::string& hash, std::string*
   return false;
 }
 
-std::optional<std::string> previous_revision(const fs::path& profile,
-                                             const std::string& current) {
+std::optional<std::string> previous_revision(const fs::path& profile, const std::string& current) {
   const auto revisions = installed_revisions(profile);
   for (std::size_t index = 0; index < revisions.size(); ++index) {
     if (revisions[index].sha256 != current)
@@ -625,8 +625,7 @@ std::optional<std::string> previous_revision(const fs::path& profile,
   return std::nullopt;
 }
 
-std::optional<std::string> fallback_revision(const fs::path& profile,
-                                             const std::string& removed) {
+std::optional<std::string> fallback_revision(const fs::path& profile, const std::string& removed) {
   const auto revisions = installed_revisions(profile);
   for (auto it = revisions.rbegin(); it != revisions.rend(); ++it)
     if (it->sha256 != removed && eligible_revision(profile, it->sha256))
@@ -643,7 +642,9 @@ fs::path vanilla_profile(const fs::path& profile) {
   return ec ? fs::path{} : path;
 }
 
-std::string short_hash(const std::string& sha256) { return sha256.substr(0, 12); }
+std::string short_hash(const std::string& sha256) {
+  return sha256.substr(0, 12);
+}
 
 bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs::path& profile,
                   const mc::modapi::VerifyOptions& options, InstallResult* result,
@@ -669,8 +670,8 @@ bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs
              std::to_string(pack.size);
     return false;
   }
-  const std::string digest = mc::content::sha256_hex(
-      std::vector<uint8_t>(body.begin(), body.end()));
+  const std::string digest =
+      mc::content::sha256_hex(std::vector<uint8_t>(body.begin(), body.end()));
   if (digest != pack.sha256) {
     *error = "the download does not match the manifest's sha256 (got " + digest + ")";
     return false;
@@ -765,8 +766,7 @@ bool install_pack_set(const Manifest& manifest, const fs::path& profile,
     if (!install_pack(manifest, pack, set_staging / "packages", options, &member, error))
       return false;
   }
-  std::ofstream manifest_file(set_staging / "manifest.json",
-                              std::ios::binary | std::ios::trunc);
+  std::ofstream manifest_file(set_staging / "manifest.json", std::ios::binary | std::ios::trunc);
   if (!manifest_file) {
     *error = "cannot write the package-set manifest";
     return false;
@@ -783,8 +783,7 @@ bool install_pack_set(const Manifest& manifest, const fs::path& profile,
     *error = "cannot finish writing the package-set manifest";
     return false;
   }
-  std::ofstream marker(set_staging / ".plusmc-installed",
-                       std::ios::binary | std::ios::trunc);
+  std::ofstream marker(set_staging / ".plusmc-installed", std::ios::binary | std::ios::trunc);
   marker << result->sha256 << "\n";
   if (!marker) {
     *error = "cannot write the package-set marker";
@@ -807,35 +806,36 @@ bool install_pack_set(const Manifest& manifest, const fs::path& profile,
 // ---- CLI ----------------------------------------------------------------------
 
 void usage(const char* program) {
-  std::cout << "Usage: " << program << " --host <host> [options]\n"
-            << "       " << program << " --host <host> --rollback|--remove [--cache DIR]\n"
-            << "       " << program << " --clear-cache [--cache DIR]\n"
-            << "\n"
-            << "Probe a +MC server's content pack, prompt for it, launch the native\n"
-            << "client, and manage one isolated profile per host:port.\n"
-            << "\n"
-            << "Join options:\n"
-            << "  --host <host>         Server address (required)\n"
-            << "  --port <port>         Server port (default 25565)\n"
-            << "  --name <name>         Login name used for the probe (default ModLauncher)\n"
-            << "  --cache <dir>         Profile store (default ~/.plusmc/packs)\n"
-            << "  --catalog FILE --catalog-key ROOT.pem   Enforce signed package policy\n"
-            << "  --key <pem>           Trusted author key for the package (repeatable)\n"
-            << "  --accept              Install without a prompt (for scripts)\n"
-            << "  --inspect             Show even required offers without accepting or downloading\n"
-            << "  --expect-revision SHA Install only the reviewed revision with --accept\n"
-            << "  --vanilla             Launch without optional packs or downloads\n"
-            << "  --prompt              Ask install / play without mods / cancel\n"
-            << "  --launch <client>     Client executable to start after the choice\n"
-            << "  --launch-arg <arg>    Extra client argument (repeatable, before --host)\n"
-            << "  --json                Print one machine-readable report\n"
-            << "  --timeout <ms>        Socket receive timeout, 1000..120000 (default 15000)\n"
-            << "\n"
-            << "Profile actions (no server connection):\n"
-            << "  --rollback            Activate the previous verified revision\n"
-            << "  --remove              Remove the active revision and fall back\n"
-            << "  --clear-cache         Remove every downloaded/installed profile\n"
-            << "  --help                Show this help\n";
+  std::cout
+      << "Usage: " << program << " --host <host> [options]\n"
+      << "       " << program << " --host <host> --rollback|--remove [--cache DIR]\n"
+      << "       " << program << " --clear-cache [--cache DIR]\n"
+      << "\n"
+      << "Probe a +MC server's content pack, prompt for it, launch the native\n"
+      << "client, and manage one isolated profile per host:port.\n"
+      << "\n"
+      << "Join options:\n"
+      << "  --host <host>         Server address (required)\n"
+      << "  --port <port>         Server port (default 25565)\n"
+      << "  --name <name>         Login name used for the probe (default ModLauncher)\n"
+      << "  --cache <dir>         Profile store (default ~/.plusmc/packs)\n"
+      << "  --catalog FILE --catalog-key ROOT.pem   Enforce signed package policy\n"
+      << "  --key <pem>           Trusted author key for the package (repeatable)\n"
+      << "  --accept              Install without a prompt (for scripts)\n"
+      << "  --inspect             Show even required offers without accepting or downloading\n"
+      << "  --expect-revision SHA Install only the reviewed revision with --accept\n"
+      << "  --vanilla             Launch without optional packs or downloads\n"
+      << "  --prompt              Ask install / play without mods / cancel\n"
+      << "  --launch <client>     Client executable to start after the choice\n"
+      << "  --launch-arg <arg>    Extra client argument (repeatable, before --host)\n"
+      << "  --json                Print one machine-readable report\n"
+      << "  --timeout <ms>        Socket receive timeout, 1000..120000 (default 15000)\n"
+      << "\n"
+      << "Profile actions (no server connection):\n"
+      << "  --rollback            Activate the previous verified revision\n"
+      << "  --remove              Remove the active revision and fall back\n"
+      << "  --clear-cache         Remove every downloaded/installed profile\n"
+      << "  --help                Show this help\n";
 }
 
 struct Options {
@@ -878,16 +878,26 @@ std::string json_string(std::string_view text) {
   std::string out = "\"";
   for (const char c : text) {
     switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20)
-          out += ' ';
-        else
-          out += c;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(c) < 0x20)
+        out += ' ';
+      else
+        out += c;
     }
   }
   out += '"';
@@ -905,11 +915,10 @@ void print_offer(const Manifest& manifest) {
   std::cout << "This server offers " << manifest.packs.size() << " pack(s)"
             << (manifest.required ? " (required)" : " (optional)") << ":\n";
   for (const AdvertisedPack& pack : manifest.packs)
-    std::cout << "  " << pack.id << " " << pack.version << ": " << pack.size
-              << " bytes, sha256 " << pack.sha256 << ", host "
-              << (pack.host.empty() ? "(unspecified)" : pack.host) << ", engine "
-              << (pack.engine.empty() ? "(unspecified)" : pack.engine) << ", signature "
-              << (pack.signature.empty() ? "unsigned" : pack.signature) << "\n";
+    std::cout << "  " << pack.id << " " << pack.version << ": " << pack.size << " bytes, sha256 "
+              << pack.sha256 << ", host " << (pack.host.empty() ? "(unspecified)" : pack.host)
+              << ", engine " << (pack.engine.empty() ? "(unspecified)" : pack.engine)
+              << ", signature " << (pack.signature.empty() ? "unsigned" : pack.signature) << "\n";
   std::cout << "  download: " << manifest.url << "\n";
 }
 
@@ -934,9 +943,8 @@ PromptChoice ask_choice(const Manifest& manifest) {
     if (line == "i" || line == "install" || line == "install and play" || line == "y" ||
         line == "yes")
       return PromptChoice::Install;
-    if (!manifest.required &&
-        (line == "p" || line == "play" || line == "play without mods" || line == "n" ||
-         line == "no"))
+    if (!manifest.required && (line == "p" || line == "play" || line == "play without mods" ||
+                               line == "n" || line == "no"))
       return PromptChoice::Vanilla;
     if (line == "c" || line == "cancel" || line == "q" || line == "quit")
       return PromptChoice::Cancel;
@@ -950,6 +958,48 @@ struct LaunchOutcome {
   int exit_code = 1;
   std::string error;
 };
+
+#if defined(_WIN32)
+std::wstring widen_windows_argument(const std::string& text) {
+  if (text.empty())
+    return {};
+  const int size =
+      MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  if (size <= 0)
+    return {};
+  std::wstring out(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+  return out;
+}
+
+// Windows CreateProcess parses one command line, not an argv array. Quote each
+// argument with the CRT rules so values containing spaces (such as a cache path
+// under "player's cache") stay one argument in the client.
+std::wstring quote_windows_argument(const std::wstring& argument) {
+  if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring::npos)
+    return argument;
+  std::wstring out = L"\"";
+  std::size_t backslashes = 0;
+  for (const wchar_t c : argument) {
+    if (c == L'\\') {
+      ++backslashes;
+      continue;
+    }
+    if (c == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out += L'"';
+      backslashes = 0;
+      continue;
+    }
+    out.append(backslashes, L'\\');
+    backslashes = 0;
+    out += c;
+  }
+  out.append(backslashes * 2, L'\\');
+  out += L'"';
+  return out;
+}
+#endif
 
 LaunchOutcome start_client(const Options& options, const fs::path& profile,
                            const std::string& pack_sha256) {
@@ -992,13 +1042,29 @@ LaunchOutcome start_client(const Options& options, const fs::path& profile,
   _putenv_s("PLUSMC_PROFILE", profile_text.c_str());
   _putenv_s("PLUSMC_SERVER", server.c_str());
   _putenv_s("PLUSMC_PACK_SHA256", pack_sha256.c_str());
-  const intptr_t code = _spawnvp(_P_WAIT, argv[0], argv.data());
-  if (code < 0) {
-    outcome.error = std::string("cannot start ") + options.launch + ": " + std::strerror(errno);
+  std::wstring command_line;
+  for (std::size_t i = 0; i < arguments.size(); ++i) {
+    if (i != 0)
+      command_line += L' ';
+    command_line += quote_windows_argument(widen_windows_argument(arguments[i]));
+  }
+  std::wstring executable = widen_windows_argument(arguments[0]);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION child{};
+  if (!CreateProcessW(executable.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                      nullptr, &startup, &child)) {
+    outcome.error = std::string("cannot start ") + options.launch + ": Windows error " +
+                    std::to_string(GetLastError());
     return outcome;
   }
+  WaitForSingleObject(child.hProcess, INFINITE);
+  DWORD exit_code = 1;
+  GetExitCodeProcess(child.hProcess, &exit_code);
+  CloseHandle(child.hThread);
+  CloseHandle(child.hProcess);
   outcome.started = true;
-  outcome.exit_code = static_cast<int>(code);
+  outcome.exit_code = static_cast<int>(exit_code);
   return outcome;
 #else
   const pid_t pid = ::fork();
@@ -1015,8 +1081,7 @@ LaunchOutcome start_client(const Options& options, const fs::path& profile,
     else
       ::setenv("PLUSMC_PACK_SHA256", pack_sha256.c_str(), 1);
     ::execvp(argv[0], argv.data());
-    std::fprintf(stderr, "plusmc-launch: cannot execute %s: %s\n", argv[0],
-                 std::strerror(errno));
+    std::fprintf(stderr, "plusmc-launch: cannot execute %s: %s\n", argv[0], std::strerror(errno));
     _exit(127);
   }
   int status = 0;
@@ -1041,8 +1106,8 @@ int rollback_profile(const Options& options, std::string* error) {
   const fs::path profile = profile_path(options.cache, options.host, options.port);
   const auto current = read_active(profile);
   if (!current) {
-    *error = "no verified pack is installed for " + options.host + ":" +
-             std::to_string(options.port);
+    *error =
+        "no verified pack is installed for " + options.host + ":" + std::to_string(options.port);
     return 1;
   }
   const auto previous = previous_revision(profile, *current);
@@ -1051,7 +1116,8 @@ int rollback_profile(const Options& options, std::string* error) {
     return 1;
   }
   std::vector<mc::modapi::VerifyReport> checked;
-  if (!mc::modapi::verify_profile(profile / *previous, *previous, options.verify, &checked, error) ||
+  if (!mc::modapi::verify_profile(profile / *previous, *previous, options.verify, &checked,
+                                  error) ||
       !write_active(profile, *previous, error))
     return 1;
   if (options.json) {
@@ -1082,8 +1148,8 @@ int remove_profile(const Options& options, std::string* error) {
   }
   auto previous = was_active ? fallback_revision(profile, *current) : std::nullopt;
   std::vector<mc::modapi::VerifyReport> checked;
-  if (previous && !mc::modapi::verify_profile(profile / *previous, *previous, options.verify,
-                                              &checked, error))
+  if (previous &&
+      !mc::modapi::verify_profile(profile / *previous, *previous, options.verify, &checked, error))
     previous.reset();
   std::error_code ec;
   const auto source = profile / *current;
@@ -1124,8 +1190,9 @@ int remove_profile(const Options& options, std::string* error) {
   }
   if (options.json) {
     std::cout << "{\"ok\":true,\"action\":\"remove\",\"removed\":true,\"sha256\":"
-              << json_string(*current) << ",\"active\":"
-              << (previous ? json_string(*previous) : std::string("null")) << "}\n";
+              << json_string(*current)
+              << ",\"active\":" << (previous ? json_string(*previous) : std::string("null"))
+              << "}\n";
   } else {
     std::cout << "Removed " << short_hash(*current) << " for " << options.host << ":"
               << options.port;
@@ -1172,7 +1239,17 @@ int clear_cache(const Options& options, std::string* error) {
     *error = "cannot inspect cache path " + absolute.string() + ": " + ec.message();
     return 1;
   }
-  if (!ec && fs::is_symlink(selected)) {
+  bool linked = !ec && fs::is_symlink(selected);
+#if defined(_WIN32)
+  // A directory symlink or junction can arrive as a reparse point that
+  // MinGW's symlink_status does not classify as a symlink.
+  if (!linked) {
+    const DWORD attributes = GetFileAttributesW(absolute.wstring().c_str());
+    linked =
+        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+  }
+#endif
+  if (linked) {
     *error = "refusing to clear a cache path that is a symbolic link";
     return 1;
   }
@@ -1192,22 +1269,20 @@ int clear_cache(const Options& options, std::string* error) {
     return 1;
   }
   if (options.json)
-    std::cout << "{\"ok\":true,\"action\":\"clear-cache\",\"removed\":" << removed
-              << "}\n";
+    std::cout << "{\"ok\":true,\"action\":\"clear-cache\",\"removed\":" << removed << "}\n";
   else
     std::cout << "Cleared " << removed << " cache item(s) under " << options.cache.string()
               << ".\n";
   return 0;
 }
 
-void report_launch(const Options& options, const LaunchOutcome& launched,
-                   const fs::path& profile, const std::optional<std::string>& active,
-                   const std::string& note) {
+void report_launch(const Options& options, const LaunchOutcome& launched, const fs::path& profile,
+                   const std::optional<std::string>& active, const std::string& note) {
   if (options.json) {
     std::cout << "{\"ok\":" << (launched.exit_code == 0 ? "true" : "false")
               << ",\"launched\":true,\"exit_code\":" << launched.exit_code
-              << ",\"profile\":" << json_string(profile.string()) << ",\"active\":"
-              << (active ? json_string(*active) : std::string("null"));
+              << ",\"profile\":" << json_string(profile.string())
+              << ",\"active\":" << (active ? json_string(*active) : std::string("null"));
     if (!note.empty())
       std::cout << ",\"note\":" << json_string(note);
     std::cout << "}\n";
@@ -1216,8 +1291,8 @@ void report_launch(const Options& options, const LaunchOutcome& launched,
   if (launched.exit_code == 0)
     std::cout << "Launched the client with profile " << profile.string() << "\n";
   else
-    std::cout << "The client exited " << launched.exit_code << " with profile "
-              << profile.string() << "\n";
+    std::cout << "The client exited " << launched.exit_code << " with profile " << profile.string()
+              << "\n";
   if (!note.empty())
     std::cout << note << "\n";
 }
@@ -1408,7 +1483,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!options.expected_revision.empty() &&
-      (!probe_result.offered || revision_hash(probe_result.manifest) != options.expected_revision)) {
+      (!probe_result.offered ||
+       revision_hash(probe_result.manifest) != options.expected_revision)) {
     error = "The server offer changed. Check the content again before installing.";
     if (options.json)
       std::cout << "{\"ok\":false,\"error\":" << json_string(error) << "}\n";
@@ -1437,9 +1513,11 @@ int main(int argc, char** argv) {
           std::cerr << "plusmc-launch: " << error << "\n";
         return 1;
       }
-      report_launch(options, launched, vanilla, std::nullopt,
-                    probe_result.offered ? "The client used the vanilla profile."
-                                         : "This server publishes no content pack. The client used the vanilla profile.");
+      report_launch(
+          options, launched, vanilla, std::nullopt,
+          probe_result.offered
+              ? "The client used the vanilla profile."
+              : "This server publishes no content pack. The client used the vanilla profile.");
       return launched.exit_code;
     }
     if (options.json)
@@ -1485,25 +1563,26 @@ int main(int argc, char** argv) {
   }
   if (!install) {
     if (options.json) {
-      std::cout << "{\"ok\":true,\"offered\":true,\"required\":" << (manifest.required ? "true" : "false")
+      std::cout << "{\"ok\":true,\"offered\":true,\"required\":"
+                << (manifest.required ? "true" : "false")
                 << ",\"revision\":" << json_string(revision_hash(manifest))
                 << ",\"url\":" << json_string(manifest.url) << ",\"packs\":[";
       for (std::size_t i = 0; i < manifest.packs.size(); ++i) {
         if (i != 0)
           std::cout << ',';
-        std::cout << "{\"id\":" << json_string(manifest.packs[i].id) << ",\"version\":"
-                  << json_string(manifest.packs[i].version) << ",\"sha256\":"
-                  << json_string(manifest.packs[i].sha256) << ",\"size\":"
-                  << manifest.packs[i].size << "}";
+        std::cout << "{\"id\":" << json_string(manifest.packs[i].id)
+                  << ",\"version\":" << json_string(manifest.packs[i].version)
+                  << ",\"sha256\":" << json_string(manifest.packs[i].sha256)
+                  << ",\"size\":" << manifest.packs[i].size << "}";
       }
       std::cout << "]}\n";
     } else {
       std::cout << "This server offers " << manifest.packs.size() << " pack(s)"
                 << (manifest.required ? " (required)" : " (optional)") << ":\n";
       for (const auto& advertised : manifest.packs)
-        std::cout << "  " << advertised.id << " " << advertised.version << "  "
-                  << advertised.size << " bytes  " << advertised.sha256.substr(0, 12) << "…  "
-                  << advertised.signature << "\n";
+        std::cout << "  " << advertised.id << " " << advertised.version << "  " << advertised.size
+                  << " bytes  " << advertised.sha256.substr(0, 12) << "…  " << advertised.signature
+                  << "\n";
       std::cout << "Download: " << manifest.url << "\n"
                 << "Nothing installed. Pass --accept to install.\n";
     }
@@ -1524,8 +1603,9 @@ int main(int argc, char** argv) {
   const auto& installed_hash = installed.sha256;
   const bool already = installed.already;
   std::vector<mc::modapi::VerifyReport> checked;
-  if (!mc::modapi::verify_profile(installed_destination, installed_hash, options.verify,
-                                  &checked, &error) || checked.size() != manifest.packs.size()) {
+  if (!mc::modapi::verify_profile(installed_destination, installed_hash, options.verify, &checked,
+                                  &error) ||
+      checked.size() != manifest.packs.size()) {
     std::cerr << "plusmc-launch: profile verification failed: " << error << "\n";
     return 1;
   }
@@ -1540,9 +1620,8 @@ int main(int argc, char** argv) {
   std::optional<std::string> active;
   if (!options.launch.empty()) {
     if (!options.json)
-      std::cout << (already ? "Already installed: " : "Installed ")
-                << manifest.packs.size() << " pack(s) for " << options.host << ":"
-                << options.port << "\n";
+      std::cout << (already ? "Already installed: " : "Installed ") << manifest.packs.size()
+                << " pack(s) for " << options.host << ":" << options.port << "\n";
     const LaunchOutcome launched = start_client(options, installed_destination, installed_hash);
     if (!launched.started) {
       error = launched.error;
@@ -1593,9 +1672,9 @@ int main(int argc, char** argv) {
               << ",\"dir\":" << json_string(installed_destination.string())
               << ",\"active\":" << json_string(installed_hash) << "}\n";
   } else {
-    std::cout << (already ? "Already installed: " : "Installed ")
-              << manifest.packs.size() << " pack(s) for " << options.host << ":"
-              << options.port << "\n  " << installed_destination.string() << "\n";
+    std::cout << (already ? "Already installed: " : "Installed ") << manifest.packs.size()
+              << " pack(s) for " << options.host << ":" << options.port << "\n  "
+              << installed_destination.string() << "\n";
     if (options.prompt)
       std::cout << "No --launch client is configured; the pack is ready.\n";
   }

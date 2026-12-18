@@ -42,15 +42,15 @@ struct Result {
   // fields on every call site.
   Result(bool ok_value, std::string value_text, std::string error_text,
          std::vector<PluginStatus> plugin_rows)
-      : ok(ok_value),
-        value(std::move(value_text)),
-        error(std::move(error_text)),
+      : ok(ok_value), value(std::move(value_text)), error(std::move(error_text)),
         plugins(std::move(plugin_rows)) {}
 };
 
 bool deliver(Result result, std::string* reply, std::string* error) {
-  if (reply) *reply = std::move(result.value);
-  if (error) *error = std::move(result.error);
+  if (reply)
+    *reply = std::move(result.value);
+  if (error)
+    *error = std::move(result.error);
   return result.ok;
 }
 
@@ -61,7 +61,8 @@ bool process_jvm_created = false;
 // Clear a pending Java exception before making further JNI calls, preserving
 // the exception's type/message without printing an unsolicited Java stack.
 bool exception(JNIEnv* env, const char* operation, std::string* error) {
-  if (!env->ExceptionCheck()) return false;
+  if (!env->ExceptionCheck())
+    return false;
   jthrowable thrown = env->ExceptionOccurred();
   env->ExceptionClear();
   *error = std::string(operation) + ": Java exception";
@@ -79,8 +80,10 @@ bool exception(JNIEnv* env, const char* operation, std::string* error) {
     }
   }
   env->ExceptionClear();
-  if (type) env->DeleteLocalRef(type);
-  if (thrown) env->DeleteLocalRef(thrown);
+  if (type)
+    env->DeleteLocalRef(type);
+  if (thrown)
+    env->DeleteLocalRef(thrown);
   return true;
 }
 
@@ -107,46 +110,50 @@ struct JavaRuntime {
   jmethodID string_from_bytes = nullptr;
   jmethodID string_bytes = nullptr;
 
-  jstring make_string(const std::string& value, std::string* error,
-                      const char* operation) {
+  jstring make_string(const std::string& value, std::string* error, const char* operation) {
     if (value.size() > static_cast<std::size_t>(std::numeric_limits<jsize>::max())) {
       *error = std::string(operation) + " exceeds Java string limit";
       return nullptr;
     }
     auto bytes = env->NewByteArray(static_cast<jsize>(value.size()));
-    if (exception(env, operation, error) || !bytes) return nullptr;
+    if (exception(env, operation, error) || !bytes)
+      return nullptr;
     env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(value.size()),
                             reinterpret_cast<const jbyte*>(value.data()));
-    if (exception(env, operation, error)) return nullptr;
-    auto result = static_cast<jstring>(env->NewObject(string_class, string_from_bytes,
-                                                      bytes, utf8));
-    if (exception(env, operation, error) || !result) return nullptr;
+    if (exception(env, operation, error))
+      return nullptr;
+    auto result =
+        static_cast<jstring>(env->NewObject(string_class, string_from_bytes, bytes, utf8));
+    if (exception(env, operation, error) || !result)
+      return nullptr;
     env->DeleteLocalRef(bytes);
     return result;
   }
 
-  bool read_string(jstring value, std::string* output, std::string* error,
-                   const char* operation) {
+  bool read_string(jstring value, std::string* output, std::string* error, const char* operation) {
     if (!value) {
       *error = std::string(operation) + " returned a null string";
       return false;
     }
     auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value, string_bytes, utf8));
-    if (exception(env, operation, error) || !bytes) return false;
+    if (exception(env, operation, error) || !bytes)
+      return false;
     const jsize length = env->GetArrayLength(bytes);
-    if (exception(env, operation, error)) return false;
+    if (exception(env, operation, error))
+      return false;
     output->resize(static_cast<std::size_t>(length));
     env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte*>(output->data()));
-    if (exception(env, operation, error)) return false;
+    if (exception(env, operation, error))
+      return false;
     env->DeleteLocalRef(bytes);
     return true;
   }
 
-  bool read_string_array(jobjectArray rows, std::vector<std::string>* values,
-                         std::string* error, const char* operation, jsize max_count,
-                         const char* too_many_error) {
+  bool read_string_array(jobjectArray rows, std::vector<std::string>* values, std::string* error,
+                         const char* operation, jsize max_count, const char* too_many_error) {
     const jsize count = env->GetArrayLength(rows);
-    if (exception(env, operation, error)) return false;
+    if (exception(env, operation, error))
+      return false;
     if (count < 0 || count > max_count) {
       *error = too_many_error;
       return false;
@@ -157,11 +164,13 @@ struct JavaRuntime {
       jobject row = env->GetObjectArrayElement(rows, index);
       std::string text;
       const bool is_string = row != nullptr && env->IsInstanceOf(row, string_class);
-      const bool ok = is_string
-          ? read_string(static_cast<jstring>(row), &text, error, operation)
-          : ((*error = std::string(operation) + " contains a non-string entry"), false);
-      if (row) env->DeleteLocalRef(row);
-      if (!ok) return false;
+      const bool ok =
+          is_string ? read_string(static_cast<jstring>(row), &text, error, operation)
+                    : ((*error = std::string(operation) + " contains a non-string entry"), false);
+      if (row)
+        env->DeleteLocalRef(row);
+      if (!ok)
+        return false;
       values->push_back(std::move(text));
     }
     return true;
@@ -188,7 +197,8 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "bridge ping local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate bridge ping local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate bridge ping local frame";
       return result;
     }
     // String(byte[], UTF-8) and getBytes(UTF-8) preserve standard UTF-8,
@@ -196,13 +206,14 @@ struct JavaRuntime {
     auto bytes = env->NewByteArray(static_cast<jsize>(input.size()));
     if (!exception(env, "bridge ping input", &result.error) && bytes) {
       env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(input.size()),
-                             reinterpret_cast<const jbyte*>(input.data()));
+                              reinterpret_cast<const jbyte*>(input.data()));
       if (!exception(env, "bridge ping input", &result.error)) {
         jobject argument = env->NewObject(string_class, string_from_bytes, bytes, utf8);
         if (!exception(env, "bridge ping string", &result.error) && argument) {
           jobject response = env->CallStaticObjectMethod(bootstrap, ping, argument);
           if (!exception(env, "bridge Bootstrap.ping", &result.error) && response) {
-            auto output = static_cast<jbyteArray>(env->CallObjectMethod(response, string_bytes, utf8));
+            auto output =
+                static_cast<jbyteArray>(env->CallObjectMethod(response, string_bytes, utf8));
             if (!exception(env, "bridge ping response", &result.error) && output) {
               const jsize length = env->GetArrayLength(output);
               result.value.resize(static_cast<std::size_t>(length));
@@ -215,7 +226,8 @@ struct JavaRuntime {
       }
     }
     env->PopLocalFrame(nullptr);
-    if (!result.ok && result.error.empty()) result.error = "bridge Bootstrap.ping returned null";
+    if (!result.ok && result.error.empty())
+      result.error = "bridge Bootstrap.ping returned null";
     return result;
   }
 
@@ -227,7 +239,8 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(16) < 0) {
       exception(env, "bridge plugin plan local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate bridge plugin plan local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate bridge plugin plan local frame";
       return result;
     }
     const auto count = static_cast<jsize>(plugins.size());
@@ -236,8 +249,8 @@ struct JavaRuntime {
     auto mains = env->NewObjectArray(count, string_class, nullptr);
     auto jars = env->NewObjectArray(count, string_class, nullptr);
     auto kinds = env->NewBooleanArray(count);
-    bool ready = !exception(env, "allocate bridge plugin plan arrays", &result.error)
-                 && names && versions && mains && jars && kinds;
+    bool ready = !exception(env, "allocate bridge plugin plan arrays", &result.error) && names &&
+                 versions && mains && jars && kinds;
     if (ready) {
       for (jsize index = 0; index < count && ready; ++index) {
         const auto& plugin = plugins[static_cast<std::size_t>(index)];
@@ -249,7 +262,8 @@ struct JavaRuntime {
             make_string(jar, &result.error, "bridge plugin JAR path")};
         if (!fields[0] || !fields[1] || !fields[2] || !fields[3]) {
           for (jstring field : fields)
-            if (field) env->DeleteLocalRef(field);
+            if (field)
+              env->DeleteLocalRef(field);
           ready = false;
           break;
         }
@@ -259,8 +273,10 @@ struct JavaRuntime {
         env->SetObjectArrayElement(jars, index, fields[3]);
         const jboolean paper = plugin.paper ? JNI_TRUE : JNI_FALSE;
         env->SetBooleanArrayRegion(kinds, index, 1, &paper);
-        for (jstring field : fields) env->DeleteLocalRef(field);
-        if (exception(env, "marshal bridge plugin plan", &result.error)) ready = false;
+        for (jstring field : fields)
+          env->DeleteLocalRef(field);
+        if (exception(env, "marshal bridge plugin plan", &result.error))
+          ready = false;
       }
     }
     if (ready) {
@@ -268,27 +284,32 @@ struct JavaRuntime {
           bootstrap, plan_plugins, names, versions, mains, jars, kinds));
       if (!exception(env, "bridge Bootstrap.planPlugins", &result.error) && rows) {
         const jsize row_count = env->GetArrayLength(rows);
-        if (!exception(env, "read bridge plugin plan result", &result.error)
-            && row_count == count * 3) {
+        if (!exception(env, "read bridge plugin plan result", &result.error) &&
+            row_count == count * 3) {
           result.plugins.reserve(plugins.size());
           for (jsize index = 0; index < count; ++index) {
             PluginStatus status;
             jstring name = static_cast<jstring>(env->GetObjectArrayElement(rows, index * 3));
             jstring state = static_cast<jstring>(env->GetObjectArrayElement(rows, index * 3 + 1));
             jstring reason = static_cast<jstring>(env->GetObjectArrayElement(rows, index * 3 + 2));
-            const bool decoded = !exception(env, "read bridge plugin result row", &result.error)
-                && read_string(name, &status.name, &result.error, "decode bridge plugin name")
-                && read_string(state, &status.state, &result.error, "decode bridge plugin state")
-                && read_string(reason, &status.reason, &result.error, "decode bridge plugin reason");
-            if (name) env->DeleteLocalRef(name);
-            if (state) env->DeleteLocalRef(state);
-            if (reason) env->DeleteLocalRef(reason);
-            if (!decoded) break;
+            const bool decoded =
+                !exception(env, "read bridge plugin result row", &result.error) &&
+                read_string(name, &status.name, &result.error, "decode bridge plugin name") &&
+                read_string(state, &status.state, &result.error, "decode bridge plugin state") &&
+                read_string(reason, &status.reason, &result.error, "decode bridge plugin reason");
+            if (name)
+              env->DeleteLocalRef(name);
+            if (state)
+              env->DeleteLocalRef(state);
+            if (reason)
+              env->DeleteLocalRef(reason);
+            if (!decoded)
+              break;
             const auto& expected = plugins[static_cast<std::size_t>(index)];
-            if (status.name != expected.name
-                || (status.state != "NOT_ENABLED" && status.state != "FAILED"
-                && status.state != "ENABLED")
-                || status.reason.empty()) {
+            if (status.name != expected.name ||
+                (status.state != "NOT_ENABLED" && status.state != "FAILED" &&
+                 status.state != "ENABLED") ||
+                status.reason.empty()) {
               result.error = "bridge Bootstrap.planPlugins returned an invalid result row";
               break;
             }
@@ -298,7 +319,8 @@ struct JavaRuntime {
         } else if (result.error.empty()) {
           result.error = "bridge Bootstrap.planPlugins returned an invalid result length";
         }
-        if (rows) env->DeleteLocalRef(rows);
+        if (rows)
+          env->DeleteLocalRef(rows);
       } else if (result.error.empty()) {
         result.error = "bridge Bootstrap.planPlugins returned null";
       }
@@ -318,7 +340,8 @@ struct JavaRuntime {
     paper_booted = true;
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "Paper boot local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper boot local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper boot local frame";
       return result;
     }
     jstring fields[5] = {
@@ -329,9 +352,8 @@ struct JavaRuntime {
         make_string(options.data_dir.string(), &result.error, "Paper data path")};
     bool ready = fields[0] && fields[1] && fields[2] && fields[3] && fields[4];
     if (ready) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, boot_paper_method, fields[0], fields[1], fields[2], fields[3],
-          fields[4]);
+      jobject response = env->CallStaticObjectMethod(bootstrap, boot_paper_method, fields[0],
+                                                     fields[1], fields[2], fields[3], fields[4]);
       if (!exception(env, "bridge Bootstrap.bootPaper", &result.error) && response) {
         ready = read_string(static_cast<jstring>(response), &result.value, &result.error,
                             "decode Paper boot status");
@@ -346,7 +368,8 @@ struct JavaRuntime {
       }
     }
     for (jstring field : fields)
-      if (field) env->DeleteLocalRef(field);
+      if (field)
+        env->DeleteLocalRef(field);
     if (!result.ok && result.error.empty())
       result.error = "bridge Bootstrap.bootPaper returned null";
     env->PopLocalFrame(nullptr);
@@ -362,29 +385,31 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "Paper ping local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper ping local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper ping local frame";
       return result;
     }
     jstring motd_string = make_string(motd, &result.error, "Paper ping MOTD");
     jstring version_string = make_string(version, &result.error, "Paper ping version");
     if (motd_string && version_string) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, ping_paper_method, motd_string, online, max, protocol, version_string);
+      jobject response = env->CallStaticObjectMethod(bootstrap, ping_paper_method, motd_string,
+                                                     online, max, protocol, version_string);
       if (!exception(env, "bridge Bootstrap.pingPaper", &result.error) && response) {
         result.ok = read_string(static_cast<jstring>(response), &result.value, &result.error,
                                 "decode Paper ping MOTD");
       }
     }
-    if (motd_string) env->DeleteLocalRef(motd_string);
-    if (version_string) env->DeleteLocalRef(version_string);
+    if (motd_string)
+      env->DeleteLocalRef(motd_string);
+    if (version_string)
+      env->DeleteLocalRef(version_string);
     if (!result.ok && result.error.empty())
       result.error = "bridge Bootstrap.pingPaper returned null";
     env->PopLocalFrame(nullptr);
     return result;
   }
 
-  Result command_paper(const std::string& name, const std::string& uuid,
-                       const std::string& line) {
+  Result command_paper(const std::string& name, const std::string& uuid, const std::string& line) {
     Result result;
     if (!command_paper_method) {
       result.error = "bridge runtime has no Paper command support; rebuild the bridge JAR";
@@ -396,15 +421,16 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(16) < 0) {
       exception(env, "Paper command local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper command local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper command local frame";
       return result;
     }
     jstring name_string = make_string(name, &result.error, "Paper command player name");
     jstring uuid_string = make_string(uuid, &result.error, "Paper command player UUID");
     jstring line_string = make_string(line, &result.error, "Paper command line");
     if (name_string && uuid_string && line_string) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, command_paper_method, name_string, uuid_string, line_string);
+      jobject response = env->CallStaticObjectMethod(bootstrap, command_paper_method, name_string,
+                                                     uuid_string, line_string);
       if (!exception(env, "bridge Bootstrap.commandPaper", &result.error) && response) {
         auto rows = static_cast<jobjectArray>(response);
         const jsize count = env->GetArrayLength(rows);
@@ -417,15 +443,16 @@ struct JavaRuntime {
         } else {
           std::string status;
           jobject first_row = env->GetObjectArrayElement(rows, 0);
-          const bool first_is_string = first_row != nullptr
-              && env->IsInstanceOf(first_row, string_class);
+          const bool first_is_string =
+              first_row != nullptr && env->IsInstanceOf(first_row, string_class);
           jstring first = first_is_string ? static_cast<jstring>(first_row) : nullptr;
-          const bool status_ok = !exception(env, "read Paper command status", &result.error)
-              && (first_is_string
-                      ? read_string(first, &status, &result.error,
-                                    "decode Paper command status")
-                      : (result.error = "Paper command status line is not a string", false));
-          if (first_row) env->DeleteLocalRef(first_row);
+          const bool status_ok =
+              !exception(env, "read Paper command status", &result.error) &&
+              (first_is_string
+                   ? read_string(first, &status, &result.error, "decode Paper command status")
+                   : (result.error = "Paper command status line is not a string", false));
+          if (first_row)
+            env->DeleteLocalRef(first_row);
           if (status_ok) {
             constexpr std::string_view kPrefix = "paper:COMMAND handled=";
             if (status.rfind(kPrefix, 0) != 0) {
@@ -442,19 +469,19 @@ struct JavaRuntime {
                 for (jsize index = 1; index < count && result.ok; ++index) {
                   jobject row_object = env->GetObjectArrayElement(rows, index);
                   std::string text;
-                  if (row_object != nullptr && env->IsInstanceOf(row_object, string_class)
-                      && read_string(static_cast<jstring>(row_object), &text,
-                                     &result.error,
-                                     "decode Paper command output line")) {
+                  if (row_object != nullptr && env->IsInstanceOf(row_object, string_class) &&
+                      read_string(static_cast<jstring>(row_object), &text, &result.error,
+                                  "decode Paper command output line")) {
                     result.output.push_back(std::move(text));
                   } else {
                     result.ok = false;
                     if (result.error.empty())
                       result.error = row_object == nullptr
-                          ? "Paper command output contains a null line"
-                          : "Paper command output line is not a string";
+                                         ? "Paper command output contains a null line"
+                                         : "Paper command output line is not a string";
                   }
-                  if (row_object) env->DeleteLocalRef(row_object);
+                  if (row_object)
+                    env->DeleteLocalRef(row_object);
                 }
               }
             }
@@ -465,9 +492,12 @@ struct JavaRuntime {
         result.error = "bridge Bootstrap.commandPaper returned null";
       }
     }
-    if (name_string) env->DeleteLocalRef(name_string);
-    if (uuid_string) env->DeleteLocalRef(uuid_string);
-    if (line_string) env->DeleteLocalRef(line_string);
+    if (name_string)
+      env->DeleteLocalRef(name_string);
+    if (uuid_string)
+      env->DeleteLocalRef(uuid_string);
+    if (line_string)
+      env->DeleteLocalRef(line_string);
     env->PopLocalFrame(nullptr);
     return result;
   }
@@ -480,14 +510,15 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "Paper join local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper join local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper join local frame";
       return result;
     }
     jstring name_string = make_string(name, &result.error, "Paper join player name");
     jstring uuid_string = make_string(uuid, &result.error, "Paper join player UUID");
     if (name_string && uuid_string) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, join_paper_method, name_string, uuid_string);
+      jobject response =
+          env->CallStaticObjectMethod(bootstrap, join_paper_method, name_string, uuid_string);
       if (!exception(env, "bridge Bootstrap.joinPaper", &result.error) && response) {
         result.ok = read_string(static_cast<jstring>(response), &result.value, &result.error,
                                 "decode Paper join status");
@@ -497,8 +528,10 @@ struct JavaRuntime {
         }
       }
     }
-    if (name_string) env->DeleteLocalRef(name_string);
-    if (uuid_string) env->DeleteLocalRef(uuid_string);
+    if (name_string)
+      env->DeleteLocalRef(name_string);
+    if (uuid_string)
+      env->DeleteLocalRef(uuid_string);
     if (!result.ok && result.error.empty())
       result.error = "bridge Bootstrap.joinPaper returned null";
     env->PopLocalFrame(nullptr);
@@ -513,14 +546,15 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "Paper quit local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper quit local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper quit local frame";
       return result;
     }
     jstring name_string = make_string(name, &result.error, "Paper quit player name");
     jstring uuid_string = make_string(uuid, &result.error, "Paper quit player UUID");
     if (name_string && uuid_string) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, leave_paper_method, name_string, uuid_string);
+      jobject response =
+          env->CallStaticObjectMethod(bootstrap, leave_paper_method, name_string, uuid_string);
       if (!exception(env, "bridge Bootstrap.leavePaper", &result.error) && response) {
         result.ok = read_string(static_cast<jstring>(response), &result.value, &result.error,
                                 "decode Paper quit status");
@@ -530,8 +564,10 @@ struct JavaRuntime {
         }
       }
     }
-    if (name_string) env->DeleteLocalRef(name_string);
-    if (uuid_string) env->DeleteLocalRef(uuid_string);
+    if (name_string)
+      env->DeleteLocalRef(name_string);
+    if (uuid_string)
+      env->DeleteLocalRef(uuid_string);
     if (!result.ok && result.error.empty())
       result.error = "bridge Bootstrap.leavePaper returned null";
     env->PopLocalFrame(nullptr);
@@ -546,7 +582,8 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(8) < 0) {
       exception(env, "Paper command-list local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper command-list local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper command-list local frame";
       return result;
     }
     jobject response = env->CallStaticObjectMethod(bootstrap, commands_paper_method);
@@ -561,8 +598,7 @@ struct JavaRuntime {
     return result;
   }
 
-  Result suggest_paper(const std::string& name, const std::string& uuid,
-                       const std::string& line) {
+  Result suggest_paper(const std::string& name, const std::string& uuid, const std::string& line) {
     Result result;
     if (!suggest_paper_method) {
       result.error = "bridge runtime has no Paper suggestion support; rebuild the bridge JAR";
@@ -574,15 +610,16 @@ struct JavaRuntime {
     }
     if (env->PushLocalFrame(16) < 0) {
       exception(env, "Paper suggestion local frame", &result.error);
-      if (result.error.empty()) result.error = "cannot allocate Paper suggestion local frame";
+      if (result.error.empty())
+        result.error = "cannot allocate Paper suggestion local frame";
       return result;
     }
     jstring name_string = make_string(name, &result.error, "Paper suggestion player name");
     jstring uuid_string = make_string(uuid, &result.error, "Paper suggestion player UUID");
     jstring line_string = make_string(line, &result.error, "Paper suggestion line");
     if (name_string && uuid_string && line_string) {
-      jobject response = env->CallStaticObjectMethod(
-          bootstrap, suggest_paper_method, name_string, uuid_string, line_string);
+      jobject response = env->CallStaticObjectMethod(bootstrap, suggest_paper_method, name_string,
+                                                     uuid_string, line_string);
       if (!exception(env, "bridge Bootstrap.suggestPaper", &result.error) && response) {
         result.ok = read_string_array(static_cast<jobjectArray>(response), &result.rows,
                                       &result.error, "decode Paper suggestion", 128,
@@ -591,9 +628,12 @@ struct JavaRuntime {
         result.error = "bridge Bootstrap.suggestPaper returned null";
       }
     }
-    if (name_string) env->DeleteLocalRef(name_string);
-    if (uuid_string) env->DeleteLocalRef(uuid_string);
-    if (line_string) env->DeleteLocalRef(line_string);
+    if (name_string)
+      env->DeleteLocalRef(name_string);
+    if (uuid_string)
+      env->DeleteLocalRef(uuid_string);
+    if (line_string)
+      env->DeleteLocalRef(line_string);
     env->PopLocalFrame(nullptr);
     return result;
   }
@@ -606,7 +646,8 @@ struct JavaRuntime {
     }
     jobject response = env->CallStaticObjectMethod(bootstrap, stop_paper_method);
     if (exception(env, "bridge Bootstrap.stopPaper", &result.error) || !response) {
-      if (result.error.empty()) result.error = "bridge Bootstrap.stopPaper returned null";
+      if (result.error.empty())
+        result.error = "bridge Bootstrap.stopPaper returned null";
       return result;
     }
     if (read_string(static_cast<jstring>(response), &result.value, &result.error,
@@ -646,22 +687,26 @@ struct JavaRuntime {
     }
     std::lock_guard process_lock(process_jvm_mutex);
     if (process_jvm_created) {
-      result.error = "a JVM has already been created in this process; restart the server to start another";
+      result.error =
+          "a JVM has already been created in this process; restart the server to start another";
       return result;
     }
 #ifdef _WIN32
     library = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     auto create = library ? reinterpret_cast<jint(JNICALL*)(JavaVM**, void**, void*)>(
-                               GetProcAddress(library, "JNI_CreateJavaVM")) : nullptr;
+                                GetProcAddress(library, "JNI_CreateJavaVM"))
+                          : nullptr;
 #else
     library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     auto create = library ? reinterpret_cast<jint(JNICALL*)(JavaVM**, void**, void*)>(
-                               dlsym(library, "JNI_CreateJavaVM")) : nullptr;
+                                dlsym(library, "JNI_CreateJavaVM"))
+                          : nullptr;
 #endif
     if (!create) {
       result.error = "cannot load JNI_CreateJavaVM from " + path.string();
 #ifndef _WIN32
-      if (const char* detail = dlerror()) result.error += ": " + std::string(detail);
+      if (const char* detail = dlerror())
+        result.error += ": " + std::string(detail);
 #endif
       return result;
     }
@@ -672,8 +717,8 @@ struct JavaRuntime {
     if (!options.paper_boot_jar.empty()) {
       const auto paper = std::filesystem::absolute(options.paper_boot_jar, ec);
       if (ec || !std::filesystem::is_regular_file(paper, ec)) {
-        result.error = "bridge Paper boot JAR is not a regular file: "
-                       + options.paper_boot_jar.string();
+        result.error =
+            "bridge Paper boot JAR is not a regular file: " + options.paper_boot_jar.string();
         return result;
       }
       paper_boot_property = "-Dplusmc.bridge.paper-boot=" + paper.string();
@@ -682,8 +727,8 @@ struct JavaRuntime {
     if (!options.paper_data_dir.empty()) {
       const auto data = std::filesystem::absolute(options.paper_data_dir, ec);
       if (ec) {
-        result.error = "cannot resolve the Paper data directory: "
-                       + options.paper_data_dir.string();
+        result.error =
+            "cannot resolve the Paper data directory: " + options.paper_data_dir.string();
         return result;
       }
       std::filesystem::create_directories(data, ec);
@@ -694,8 +739,10 @@ struct JavaRuntime {
       user_dir_property = "-Duser.dir=" + data.string();
     }
     std::vector<std::string> option_storage{classpath, reduced_signals};
-    if (!paper_boot_property.empty()) option_storage.push_back(paper_boot_property);
-    if (!user_dir_property.empty()) option_storage.push_back(user_dir_property);
+    if (!paper_boot_property.empty())
+      option_storage.push_back(paper_boot_property);
+    if (!user_dir_property.empty())
+      option_storage.push_back(user_dir_property);
     std::vector<JavaVMOption> vm_options(option_storage.size());
     for (std::size_t index = 0; index < option_storage.size(); ++index)
       vm_options[index].optionString = option_storage[index].data();
@@ -712,17 +759,22 @@ struct JavaRuntime {
     process_jvm_created = true;
     created = true;
     bootstrap = env->FindClass("org/plusmc/bridge/Bootstrap");
-    if (exception(env, "load bridge Bootstrap", &result.error) || !bootstrap) return result;
+    if (exception(env, "load bridge Bootstrap", &result.error) || !bootstrap)
+      return result;
     const auto start = env->GetStaticMethodID(bootstrap, "start", "()V");
-    if (exception(env, "find bridge Bootstrap.start", &result.error) || !start) return result;
+    if (exception(env, "find bridge Bootstrap.start", &result.error) || !start)
+      return result;
     ping = env->GetStaticMethodID(bootstrap, "ping", "(Ljava/lang/String;)Ljava/lang/String;");
-    if (exception(env, "find bridge Bootstrap.ping", &result.error) || !ping) return result;
-    plan_plugins = env->GetStaticMethodID(
-        bootstrap, "planPlugins",
-        "([Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Z)[Ljava/lang/String;");
-    if (exception(env, "find bridge Bootstrap.planPlugins", &result.error) || !plan_plugins) return result;
+    if (exception(env, "find bridge Bootstrap.ping", &result.error) || !ping)
+      return result;
+    plan_plugins = env->GetStaticMethodID(bootstrap, "planPlugins",
+                                          "([Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/"
+                                          "String;[Ljava/lang/String;[Z)[Ljava/lang/String;");
+    if (exception(env, "find bridge Bootstrap.planPlugins", &result.error) || !plan_plugins)
+      return result;
     shutdown = env->GetStaticMethodID(bootstrap, "shutdown", "()V");
-    if (exception(env, "find bridge Bootstrap.shutdown", &result.error) || !shutdown) return result;
+    if (exception(env, "find bridge Bootstrap.shutdown", &result.error) || !shutdown)
+      return result;
     boot_paper_method = env->GetStaticMethodID(
         bootstrap, "bootPaper",
         "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
@@ -737,22 +789,19 @@ struct JavaRuntime {
       stop_paper_method = nullptr;
     }
     ping_paper_method = env->GetStaticMethodID(
-        bootstrap, "pingPaper",
-        "(Ljava/lang/String;IIILjava/lang/String;)Ljava/lang/String;");
+        bootstrap, "pingPaper", "(Ljava/lang/String;IIILjava/lang/String;)Ljava/lang/String;");
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
       ping_paper_method = nullptr;
     }
     join_paper_method = env->GetStaticMethodID(
-        bootstrap, "joinPaper",
-        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+        bootstrap, "joinPaper", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
       join_paper_method = nullptr;
     }
     leave_paper_method = env->GetStaticMethodID(
-        bootstrap, "leavePaper",
-        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+        bootstrap, "leavePaper", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
       leave_paper_method = nullptr;
@@ -766,8 +815,8 @@ struct JavaRuntime {
       env->ExceptionClear();
       command_paper_method = nullptr;
     }
-    commands_paper_method = env->GetStaticMethodID(
-        bootstrap, "commandsPaper", "()[Ljava/lang/String;");
+    commands_paper_method =
+        env->GetStaticMethodID(bootstrap, "commandsPaper", "()[Ljava/lang/String;");
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
       commands_paper_method = nullptr;
@@ -780,17 +829,22 @@ struct JavaRuntime {
       suggest_paper_method = nullptr;
     }
     string_class = env->FindClass("java/lang/String");
-    if (exception(env, "find Java String", &result.error) || !string_class) return result;
+    if (exception(env, "find Java String", &result.error) || !string_class)
+      return result;
     string_from_bytes = env->GetMethodID(string_class, "<init>", "([BLjava/lang/String;)V");
-    if (exception(env, "find Java String constructor", &result.error) || !string_from_bytes) return result;
+    if (exception(env, "find Java String constructor", &result.error) || !string_from_bytes)
+      return result;
     string_bytes = env->GetMethodID(string_class, "getBytes", "(Ljava/lang/String;)[B");
-    if (exception(env, "find Java String.getBytes", &result.error) || !string_bytes) return result;
+    if (exception(env, "find Java String.getBytes", &result.error) || !string_bytes)
+      return result;
     utf8 = env->NewStringUTF("UTF-8");
-    if (exception(env, "create Java UTF-8 charset", &result.error) || !utf8) return result;
+    if (exception(env, "create Java UTF-8 charset", &result.error) || !utf8)
+      return result;
     // shutdown must also run if start partially initializes and then throws.
     started = true;
     env->CallStaticVoidMethod(bootstrap, start);
-    if (exception(env, "bridge Bootstrap.start", &result.error)) return result;
+    if (exception(env, "bridge Bootstrap.start", &result.error))
+      return result;
     result = call("ready");
     if (result.ok && result.value != "plusmc-bridge:ready") {
       result.ok = false;
@@ -821,7 +875,8 @@ struct JavaRuntime {
         vm = nullptr;
         env = nullptr;
         if (status != JNI_OK) {
-          if (!error.empty()) error += "; ";
+          if (!error.empty())
+            error += "; ";
           error += "DestroyJavaVM failed with status " + std::to_string(status);
         }
       }
@@ -842,11 +897,12 @@ struct JavaRuntime {
   ~JavaRuntime() {
     // The worker calls close() explicitly so diagnostics reach the caller.
     // This fallback also covers native exceptions during bootstrap or ping.
-    if (vm || (library && !created)) close();
+    if (vm || (library && !created))
+      close();
   }
 };
 #endif
-}  // namespace
+} // namespace
 
 struct JvmHost::Impl {
   mutable std::mutex mutex;
@@ -912,52 +968,58 @@ struct JvmHost::Impl {
           {
             std::unique_lock lock(mutex);
             wake.wait(lock, [&] { return stopping || !calls.empty(); });
-            if (calls.empty() && stopping) break;
+            if (calls.empty() && stopping)
+              break;
             call = std::move(calls.front());
             calls.pop_front();
           }
           Result outcome;
           try {
             switch (call.kind) {
-              case Call::Kind::Plan:
-                outcome = runtime.plan(call.plugins);
-                break;
-              case Call::Kind::PaperBoot:
-                outcome = runtime.boot(call.paper);
-                break;
-              case Call::Kind::PaperStop:
-                outcome = runtime.stop_paper();
-                break;
-              case Call::Kind::PaperPing:
-                outcome = runtime.ping_paper(call.motd, call.online, call.max,
-                                             call.protocol, call.version);
-                break;
-              case Call::Kind::PaperJoin:
-                outcome = runtime.join_paper(call.name, call.uuid);
-                break;
-              case Call::Kind::PaperLeave:
-                outcome = runtime.leave_paper(call.name, call.uuid);
-                break;
-              case Call::Kind::PaperCommand:
-                outcome = runtime.command_paper(call.name, call.uuid, call.command);
-                break;
-              case Call::Kind::PaperCommands:
-                outcome = runtime.commands_paper();
-                break;
-              case Call::Kind::PaperSuggest:
-                outcome = runtime.suggest_paper(call.name, call.uuid, call.command);
-                break;
-              default:
-                outcome = runtime.call(call.input);
-                break;
+            case Call::Kind::Plan:
+              outcome = runtime.plan(call.plugins);
+              break;
+            case Call::Kind::PaperBoot:
+              outcome = runtime.boot(call.paper);
+              break;
+            case Call::Kind::PaperStop:
+              outcome = runtime.stop_paper();
+              break;
+            case Call::Kind::PaperPing:
+              outcome =
+                  runtime.ping_paper(call.motd, call.online, call.max, call.protocol, call.version);
+              break;
+            case Call::Kind::PaperJoin:
+              outcome = runtime.join_paper(call.name, call.uuid);
+              break;
+            case Call::Kind::PaperLeave:
+              outcome = runtime.leave_paper(call.name, call.uuid);
+              break;
+            case Call::Kind::PaperCommand:
+              outcome = runtime.command_paper(call.name, call.uuid, call.command);
+              break;
+            case Call::Kind::PaperCommands:
+              outcome = runtime.commands_paper();
+              break;
+            case Call::Kind::PaperSuggest:
+              outcome = runtime.suggest_paper(call.name, call.uuid, call.command);
+              break;
+            default:
+              outcome = runtime.call(call.input);
+              break;
             }
           } catch (const std::exception& e) {
             std::string operation = "bridge ping failed: ";
-            if (call.kind == Call::Kind::Plan) operation = "bridge plugin plan failed: ";
-            else if (call.kind == Call::Kind::PaperBoot) operation = "bridge Paper boot failed: ";
-            else if (call.kind == Call::Kind::PaperStop) operation = "bridge Paper stop failed: ";
-            else if (call.kind == Call::Kind::PaperPing) operation = "bridge Paper ping failed: ";
-            else if (call.kind == Call::Kind::PaperJoin) operation = "bridge Paper join failed: ";
+            if (call.kind == Call::Kind::Plan)
+              operation = "bridge plugin plan failed: ";
+            else if (call.kind == Call::Kind::PaperBoot)
+              operation = "bridge Paper boot failed: ";
+            else if (call.kind == Call::Kind::PaperStop)
+              operation = "bridge Paper stop failed: ";
+            else if (call.kind == Call::Kind::PaperPing)
+              operation = "bridge Paper ping failed: ";
+            else if (call.kind == Call::Kind::PaperJoin)
+              operation = "bridge Paper join failed: ";
             else if (call.kind == Call::Kind::PaperLeave)
               operation = "bridge Paper quit failed: ";
             else if (call.kind == Call::Kind::PaperCommand)
@@ -972,7 +1034,8 @@ struct JvmHost::Impl {
             // Free the slot before the answer is visible, so a caller that sees
             // a reply can send the next ping without a false "queue is full".
             std::lock_guard lock(mutex);
-            if (outstanding_paper_pings > 0) --outstanding_paper_pings;
+            if (outstanding_paper_pings > 0)
+              --outstanding_paper_pings;
           }
           call.result.set_value(std::move(outcome));
         }
@@ -992,7 +1055,8 @@ struct JvmHost::Impl {
     }
     // Failed start returns only after Java cleanup and DestroyJavaVM finish.
     if (!startup_delivered) {
-      if (!teardown_error.empty()) initialized.error += "; " + teardown_error;
+      if (!teardown_error.empty())
+        initialized.error += "; " + teardown_error;
       if (!initialized.ok && initialized.error.empty())
         initialized.error = "bridge JVM initialization failed";
       startup.set_value(std::move(initialized));
@@ -1002,7 +1066,9 @@ struct JvmHost::Impl {
 };
 
 JvmHost::JvmHost() : impl_(std::make_unique<Impl>()) {}
-JvmHost::~JvmHost() { stop(); }
+JvmHost::~JvmHost() {
+  stop();
+}
 
 bool JvmHost::supported() {
 #if defined(PLUSMC_HAS_JVM) && PLUSMC_HAS_JVM
@@ -1019,7 +1085,8 @@ bool JvmHost::start(const JvmOptions& options, std::string* error) {
     if (impl_->accepting)
       return deliver({false, {}, "bridge JVM host is already running", {}}, nullptr, error);
   }
-  if (impl_->worker.joinable()) impl_->worker.join();
+  if (impl_->worker.joinable())
+    impl_->worker.join();
 #if defined(PLUSMC_HAS_JVM) && PLUSMC_HAS_JVM
   {
     std::lock_guard lock(impl_->mutex);
@@ -1033,13 +1100,18 @@ bool JvmHost::start(const JvmOptions& options, std::string* error) {
   try {
     impl_->worker = std::thread(&Impl::run, impl_.get(), options, std::move(startup));
   } catch (const std::exception& e) {
-    return deliver({false, {}, std::string("cannot start bridge JVM thread: ") + e.what(), {}}, nullptr, error);
+    return deliver({false, {}, std::string("cannot start bridge JVM thread: ") + e.what(), {}},
+                   nullptr, error);
   }
   return deliver(ready.get(), nullptr, error);
 #else
   (void)options;
-  return deliver({false, {}, "this build has no embedded JVM support; configure with PLUSMC_BRIDGE_JVM=ON and a JDK", {}},
-                 nullptr, error);
+  return deliver(
+      {false,
+       {},
+       "this build has no embedded JVM support; configure with PLUSMC_BRIDGE_JVM=ON and a JDK",
+       {}},
+      nullptr, error);
 #endif
 }
 
@@ -1071,18 +1143,21 @@ bool JvmHost::plan_plugins(const std::vector<PluginDescriptor>& plugins,
   }
   impl_->wake.notify_one();
   Result result = ready.get();
-  if (results) *results = std::move(result.plugins);
-  if (error) *error = std::move(result.error);
+  if (results)
+    *results = std::move(result.plugins);
+  if (error)
+    *error = std::move(result.error);
   return result.ok;
 }
 
-bool JvmHost::boot_paper(const PaperBootOptions& options, std::string* status,
-                         std::string* error) {
+bool JvmHost::boot_paper(const PaperBootOptions& options, std::string* status, std::string* error) {
   if (options.data_dir.empty()) {
-    return deliver({false, {},
+    return deliver({false,
+                    {},
                     "Paper data directory is required; refusing to write into the host "
                     "working directory",
-                    {}}, status, error);
+                    {}},
+                   status, error);
   }
   Impl::Call call;
   call.kind = Impl::Call::Kind::PaperBoot;
@@ -1093,9 +1168,8 @@ bool JvmHost::boot_paper(const PaperBootOptions& options, std::string* status,
     if (!impl_->accepting)
       return deliver({false, {}, "bridge JVM host is not running", {}}, status, error);
     if (impl_->paper_requested)
-      return deliver({false, {},
-                      "Paper was already booted in this JVM; restart the process",
-                      {}}, status, error);
+      return deliver({false, {}, "Paper was already booted in this JVM; restart the process", {}},
+                     status, error);
     impl_->paper_requested = true;
     impl_->calls.push_back(std::move(call));
   }
@@ -1105,9 +1179,9 @@ bool JvmHost::boot_paper(const PaperBootOptions& options, std::string* status,
 
 bool JvmHost::paper_ping(const std::string& motd, int online, int max, int protocol,
                          const std::string& version, std::chrono::milliseconds timeout,
-                         std::size_t max_outstanding,
-                         std::string* motd_out, std::string* error) {
-  if (max_outstanding < 1) max_outstanding = 1;
+                         std::size_t max_outstanding, std::string* motd_out, std::string* error) {
+  if (max_outstanding < 1)
+    max_outstanding = 1;
   Impl::Call call;
   call.kind = Impl::Call::Kind::PaperPing;
   call.motd = motd;
@@ -1123,11 +1197,13 @@ bool JvmHost::paper_ping(const std::string& motd, int online, int max, int proto
     if (impl_->outstanding_paper_pings >= max_outstanding) {
       // The worker cannot abandon a queued ping, so refuse new ones instead of
       // growing the queue. The caller answers with its base MOTD.
-      return deliver({false, {},
-                      "bridge Paper ping queue is full: " +
-                          std::to_string(impl_->outstanding_paper_pings) +
-                          " outstanding (cap " + std::to_string(max_outstanding) + ")",
-                      {}}, motd_out, error);
+      return deliver(
+          {false,
+           {},
+           "bridge Paper ping queue is full: " + std::to_string(impl_->outstanding_paper_pings) +
+               " outstanding (cap " + std::to_string(max_outstanding) + ")",
+           {}},
+          motd_out, error);
     }
     // Count only after the queue owns the call: a failed push must not leave
     // a slot with no call for the worker to release.
@@ -1138,10 +1214,11 @@ bool JvmHost::paper_ping(const std::string& motd, int online, int max, int proto
   if (ready.wait_for(timeout) != std::future_status::ready) {
     // Stop waiting, but do not cancel: the worker owns the queued promise and
     // resolves it when the event finishes. The caller only loses the answer.
-    return deliver({false, {},
-                    "bridge Paper ping timed out after " +
-                        std::to_string(timeout.count()) + " ms",
-                    {}}, motd_out, error);
+    return deliver({false,
+                    {},
+                    "bridge Paper ping timed out after " + std::to_string(timeout.count()) + " ms",
+                    {}},
+                   motd_out, error);
   }
   return deliver(ready.get(), motd_out, error);
 }
@@ -1165,10 +1242,11 @@ bool JvmHost::paper_join(const std::string& name, const std::string& uuid,
     // Stop waiting, but do not cancel: the worker owns the queued promise and
     // fires the event when the server thread runs it. The caller only loses
     // the answer.
-    return deliver({false, {},
-                    "bridge Paper join timed out after " +
-                        std::to_string(timeout.count()) + " ms",
-                    {}}, status, error);
+    return deliver({false,
+                    {},
+                    "bridge Paper join timed out after " + std::to_string(timeout.count()) + " ms",
+                    {}},
+                   status, error);
   }
   return deliver(ready.get(), status, error);
 }
@@ -1192,20 +1270,21 @@ bool JvmHost::paper_leave(const std::string& name, const std::string& uuid,
     // Stop waiting, but do not cancel: the worker owns the queued promise and
     // fires the quit when the server thread runs it. The caller only loses the
     // answer.
-    return deliver({false, {},
-                    "bridge Paper quit timed out after " +
-                        std::to_string(timeout.count()) + " ms",
-                    {}}, status, error);
+    return deliver({false,
+                    {},
+                    "bridge Paper quit timed out after " + std::to_string(timeout.count()) + " ms",
+                    {}},
+                   status, error);
   }
   return deliver(ready.get(), status, error);
 }
 
 bool JvmHost::paper_command(const std::string& name, const std::string& uuid,
-                            const std::string& line,
-                            std::chrono::milliseconds timeout,
+                            const std::string& line, std::chrono::milliseconds timeout,
                             PaperCommandReply* reply, std::string* error) {
   if (!reply) {
-    if (error) *error = "Paper command reply output is required";
+    if (error)
+      *error = "Paper command reply output is required";
     return false;
   }
   Impl::Call call;
@@ -1225,26 +1304,31 @@ bool JvmHost::paper_command(const std::string& name, const std::string& uuid,
     // Stop waiting, but do not cancel: the worker owns the queued promise and
     // runs the command when Paper's server thread takes it. The caller only
     // loses the answer.
-    return deliver({false, {},
-                    "bridge Paper command timed out after " +
-                        std::to_string(timeout.count()) + " ms",
-                    {}}, nullptr, error);
+    return deliver(
+        {false,
+         {},
+         "bridge Paper command timed out after " + std::to_string(timeout.count()) + " ms",
+         {}},
+        nullptr, error);
   }
   Result result = ready.get();
   if (!result.ok) {
-    if (error) *error = std::move(result.error);
+    if (error)
+      *error = std::move(result.error);
     return false;
   }
   reply->handled = result.handled;
   reply->output = std::move(result.output);
-  if (error) error->clear();
+  if (error)
+    error->clear();
   return true;
 }
 
-bool JvmHost::paper_commands(std::chrono::milliseconds timeout,
-                             std::vector<std::string>* names, std::string* error) {
+bool JvmHost::paper_commands(std::chrono::milliseconds timeout, std::vector<std::string>* names,
+                             std::string* error) {
   if (!names) {
-    if (error) *error = "Paper command list output is required";
+    if (error)
+      *error = "Paper command list output is required";
     return false;
   }
   Impl::Call call;
@@ -1253,7 +1337,8 @@ bool JvmHost::paper_commands(std::chrono::milliseconds timeout,
   {
     std::lock_guard lock(impl_->mutex);
     if (!impl_->accepting) {
-      if (error) *error = "bridge JVM host is not running";
+      if (error)
+        *error = "bridge JVM host is not running";
       return false;
     }
     impl_->calls.push_back(std::move(call));
@@ -1261,17 +1346,19 @@ bool JvmHost::paper_commands(std::chrono::milliseconds timeout,
   impl_->wake.notify_one();
   if (ready.wait_for(timeout) != std::future_status::ready) {
     if (error)
-      *error = "bridge Paper command list timed out after " +
-               std::to_string(timeout.count()) + " ms";
+      *error =
+          "bridge Paper command list timed out after " + std::to_string(timeout.count()) + " ms";
     return false;
   }
   Result result = ready.get();
   if (!result.ok) {
-    if (error) *error = std::move(result.error);
+    if (error)
+      *error = std::move(result.error);
     return false;
   }
   *names = std::move(result.rows);
-  if (error) error->clear();
+  if (error)
+    error->clear();
   return true;
 }
 
@@ -1279,7 +1366,8 @@ bool JvmHost::paper_suggest(const std::string& name, const std::string& uuid,
                             const std::string& line, std::chrono::milliseconds timeout,
                             std::vector<std::string>* suggestions, std::string* error) {
   if (!suggestions) {
-    if (error) *error = "Paper suggestion output is required";
+    if (error)
+      *error = "Paper suggestion output is required";
     return false;
   }
   Impl::Call call;
@@ -1291,7 +1379,8 @@ bool JvmHost::paper_suggest(const std::string& name, const std::string& uuid,
   {
     std::lock_guard lock(impl_->mutex);
     if (!impl_->accepting) {
-      if (error) *error = "bridge JVM host is not running";
+      if (error)
+        *error = "bridge JVM host is not running";
       return false;
     }
     impl_->calls.push_back(std::move(call));
@@ -1299,17 +1388,18 @@ bool JvmHost::paper_suggest(const std::string& name, const std::string& uuid,
   impl_->wake.notify_one();
   if (ready.wait_for(timeout) != std::future_status::ready) {
     if (error)
-      *error = "bridge Paper suggestion timed out after " +
-               std::to_string(timeout.count()) + " ms";
+      *error = "bridge Paper suggestion timed out after " + std::to_string(timeout.count()) + " ms";
     return false;
   }
   Result result = ready.get();
   if (!result.ok) {
-    if (error) *error = std::move(result.error);
+    if (error)
+      *error = std::move(result.error);
     return false;
   }
   *suggestions = std::move(result.rows);
-  if (error) error->clear();
+  if (error)
+    error->clear();
   return true;
 }
 
@@ -1339,9 +1429,11 @@ bool JvmHost::stop(std::string* error) {
     impl_->stopping = true;
   }
   impl_->wake.notify_one();
-  if (impl_->worker.joinable()) impl_->worker.join();
+  if (impl_->worker.joinable())
+    impl_->worker.join();
   std::lock_guard lock(impl_->mutex);
-  if (error) *error = impl_->shutdown_error;
+  if (error)
+    *error = impl_->shutdown_error;
   return impl_->shutdown_error.empty();
 }
 
@@ -1350,4 +1442,4 @@ bool JvmHost::running() const {
   return impl_->accepting;
 }
 
-}  // namespace mc::bridge
+} // namespace mc::bridge

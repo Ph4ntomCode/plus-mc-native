@@ -25,12 +25,12 @@ constexpr float kFaceShade[6] = {1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f};
 constexpr int kFaceOffset[6][3] = {{0, 1, 0}, {0, -1, 0}, {0, 0, -1},
                                    {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
 constexpr float kFaceCorners[6][4][3] = {
-    {{0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}},   // +Y
-    {{0, 0, 0}, {0, 0, 1}, {1, 0, 1}, {1, 0, 0}},   // -Y
-    {{1, 0, 0}, {0, 0, 0}, {0, 1, 0}, {1, 1, 0}},   // -Z
-    {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}},   // +Z
-    {{0, 0, 1}, {0, 0, 0}, {0, 1, 0}, {0, 1, 1}},   // -X
-    {{1, 0, 0}, {1, 0, 1}, {1, 1, 1}, {1, 1, 0}},   // +X
+    {{0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}}, // +Y
+    {{0, 0, 0}, {0, 0, 1}, {1, 0, 1}, {1, 0, 0}}, // -Y
+    {{1, 0, 0}, {0, 0, 0}, {0, 1, 0}, {1, 1, 0}}, // -Z
+    {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}, // +Z
+    {{0, 0, 1}, {0, 0, 0}, {0, 1, 0}, {0, 1, 1}}, // -X
+    {{1, 0, 0}, {1, 0, 1}, {1, 1, 1}, {1, 1, 0}}, // +X
 };
 // Tile-space texture coordinates per corner, in the same order. This is
 // vanilla's model-face mapping: u/v grow in the face's own plane, and v=0 is
@@ -61,8 +61,7 @@ std::string_view short_name(std::string_view name) {
 }
 
 bool ends_with(std::string_view value, std::string_view suffix) {
-  return value.size() >= suffix.size() &&
-         value.substr(value.size() - suffix.size()) == suffix;
+  return value.size() >= suffix.size() && value.substr(value.size() - suffix.size()) == suffix;
 }
 
 int tile_or(const BlockAtlas& atlas, const std::string& name, int fallback) {
@@ -78,8 +77,8 @@ int base_tile(const BlockAtlas& atlas, std::string_view name) {
 // One face's RGB multiplier: real biome colour for grass/foliage/water tiles,
 // the tile's own static tint for everything else (and for a chunk without a
 // named biome container, whose lookup falls back to the plains/default colour).
-std::uint32_t biome_or_static_tint(const BlockAtlas& atlas, int tile,
-                                   const std::string* biome, int wx, int wz) {
+std::uint32_t biome_or_static_tint(const BlockAtlas& atlas, int tile, const std::string* biome,
+                                   int wx, int wz) {
   if (tile < 0 || static_cast<std::size_t>(tile) >= atlas.tiles.size())
     return 0xFFFFFFu;
   const AtlasTile& info = atlas.tiles[static_cast<std::size_t>(tile)];
@@ -92,8 +91,8 @@ std::uint32_t biome_or_static_tint(const BlockAtlas& atlas, int tile,
 bool translucent_name(std::string_view name) {
   return name == "water" || name == "ice" || name == "frosted_ice" || name == "glass" ||
          name == "glass_pane" || name == "tinted_glass" || name == "slime_block" ||
-         name == "honey_block" || name == "nether_portal" ||
-         ends_with(name, "_stained_glass") || ends_with(name, "_stained_glass_pane");
+         name == "honey_block" || name == "nether_portal" || ends_with(name, "_stained_glass") ||
+         ends_with(name, "_stained_glass_pane");
 }
 
 bool chest_name(std::string_view name) {
@@ -191,8 +190,7 @@ bool model_is_full_cube(const ResolvedBlockModel& model) {
 }
 
 std::uint8_t shade_byte(float value) {
-  return static_cast<std::uint8_t>(
-      std::lround(std::clamp(value * 255.0f, 0.0f, 255.0f)));
+  return static_cast<std::uint8_t>(std::lround(std::clamp(value * 255.0f, 0.0f, 255.0f)));
 }
 
 } // namespace
@@ -213,13 +211,13 @@ bool block_is_transparent(const std::string& block_name) {
     return true;
   // Fallback for names a synthetic test cache may invent outside the registry.
   static constexpr std::string_view kTransparent[] = {
-      "water",        "lava",          "short_grass",  "tall_grass",    "fern",
-      "large_fern",   "dead_bush",     "dandelion",    "poppy",         "blue_orchid",
-      "allium",       "azure_bluet",   "oxeye_daisy",  "cornflower",    "lily_of_the_valley",
-      "torchflower",  "wither_rose",   "glass",        "glass_pane",    "ice",
-      "snow",         "sugar_cane",    "kelp",         "seagrass",      "vine",
-      "cobweb",       "torch",         "wall_torch",   "lantern",       "rail",
-      "ladder",       "fire",          "soul_fire",    "iron_bars",     "chest",
+      "water",       "lava",        "short_grass", "tall_grass", "fern",
+      "large_fern",  "dead_bush",   "dandelion",   "poppy",      "blue_orchid",
+      "allium",      "azure_bluet", "oxeye_daisy", "cornflower", "lily_of_the_valley",
+      "torchflower", "wither_rose", "glass",       "glass_pane", "ice",
+      "snow",        "sugar_cane",  "kelp",        "seagrass",   "vine",
+      "cobweb",      "torch",       "wall_torch",  "lantern",    "rail",
+      "ladder",      "fire",        "soul_fire",   "iron_bars",  "chest",
   };
   for (const std::string_view candidate : kTransparent)
     if (name == candidate)
@@ -233,8 +231,8 @@ static bool skip_block(const std::string& name, bool terrain) {
   const auto key = short_name(name);
   // Full-cube see-through blocks are drawn in every world, not only the local
   // singleplayer terrain; their alpha/tint comes from the atlas tile.
-  if (key == "water" || key == "lava" || key == "ice" || key == "glass" ||
-      key == "snow" || key.ends_with("_leaves") || key.ends_with("_stained_glass"))
+  if (key == "water" || key == "lava" || key == "ice" || key == "glass" || key == "snow" ||
+      key.ends_with("_leaves") || key.ends_with("_stained_glass"))
     return false;
   return block_is_transparent(name);
 }
@@ -275,9 +273,9 @@ BlockTiles block_tiles(const std::string& block_name, const BlockAtlas& atlas) {
     return tiles;
   }
   const std::string_view suffix = ends_with(name, "_fence_gate") ? std::string_view("_fence_gate")
-                                       : ends_with(name, "_fence")    ? std::string_view("_fence")
-                                       : ends_with(name, "_wall")     ? std::string_view("_wall")
-                                                                      : std::string_view();
+                                  : ends_with(name, "_fence")    ? std::string_view("_fence")
+                                  : ends_with(name, "_wall")     ? std::string_view("_wall")
+                                                                 : std::string_view();
   if (!suffix.empty()) {
     const std::string wood(name.substr(0, name.size() - suffix.size()));
     const int planks = tile_or(atlas, "block/" + wood + "_planks", base_tile(atlas, name));
@@ -312,8 +310,8 @@ void MeshCache::fill_info(int id, NamedTiles* entry) {
   const bool models_available = library != nullptr && library->available();
   if (models_available) {
     ResolvedBlockModel resolved;
-    if (library->resolve(entry->name, entry->properties, &resolved) &&
-        resolved.resolved && !resolved.faces.empty()) {
+    if (library->resolve(entry->name, entry->properties, &resolved) && resolved.resolved &&
+        !resolved.faces.empty()) {
       entry->use_model = true;
       entry->model = std::move(resolved);
       entry->ambient_occlusion = entry->model.ambient_occlusion;
@@ -330,8 +328,7 @@ void MeshCache::fill_info(int id, NamedTiles* entry) {
       }
       if (missing_texture)
         ++missing_[std::string(key)];
-      entry->full_opaque = !entry->transparent && !translucent &&
-                           model_is_full_cube(entry->model);
+      entry->full_opaque = !entry->transparent && !translucent && model_is_full_cube(entry->model);
       entry->layer = translucent ? RenderLayer::Translucent : RenderLayer::Cutout;
       entry->skip = false;
       return;
@@ -399,15 +396,15 @@ void MeshCache::fill_info(int id, NamedTiles* entry) {
   // A model-mode transparent block that still has no geometry is a visible
   // hole (end portal/gateway, etc.); report it instead of dropping it silently.
   // Air is expected to be skipped and is not a missing texture.
-  if (models_available && entry->skip && entry->transparent &&
-      key != "air" && key != "cave_air" && key != "void_air")
+  if (models_available && entry->skip && entry->transparent && key != "air" && key != "cave_air" &&
+      key != "void_air")
     ++missing_[std::string(key)];
   if (models_available) {
     entry->layer = translucent_name(key)
                        ? RenderLayer::Translucent
                        : (entry->transparent ? RenderLayer::Cutout : RenderLayer::Opaque);
-    entry->full_opaque = !entry->skip && !entry->transparent && !entry->is_fluid &&
-                         !entry->is_chest;
+    entry->full_opaque =
+        !entry->skip && !entry->transparent && !entry->is_fluid && !entry->is_chest;
   } else {
     entry->layer = RenderLayer::Opaque;
     entry->full_opaque = false;
@@ -449,8 +446,8 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
       const DecodedSection& section = chunk.sections[static_cast<std::size_t>(index)];
       if (section.cells.empty())
         return -1;
-      const std::uint16_t slot = section.cells[static_cast<std::size_t>(
-          ((y & 15) * 16 + (z & 15)) * 16 + (x & 15))];
+      const std::uint16_t slot =
+          section.cells[static_cast<std::size_t>(((y & 15) * 16 + (z & 15)) * 16 + (x & 15))];
       if (slot >= section.palette.size())
         return -1;
       return section.palette[slot];
@@ -464,8 +461,8 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
     const DecodedSection& section = other->sections[static_cast<std::size_t>(index)];
     if (section.cells.empty())
       return -1;
-    const std::uint16_t slot = section.cells[static_cast<std::size_t>(
-        ((y & 15) * 16 + (z & 15)) * 16 + (x & 15))];
+    const std::uint16_t slot =
+        section.cells[static_cast<std::size_t>(((y & 15) * 16 + (z & 15)) * 16 + (x & 15))];
     if (slot >= section.palette.size())
       return -1;
     return section.palette[slot];
@@ -503,9 +500,7 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
     sample_sky_block(x, y, z, &sky, &block);
     return std::max(sky, block);
   };
-  const auto is_full_opaque = [&](int id) -> bool {
-    return id >= 0 && info_for(id)->full_opaque;
-  };
+  const auto is_full_opaque = [&](int id) -> bool { return id >= 0 && info_for(id)->full_opaque; };
 
   for (const DecodedSection& section : chunk.sections) {
     if (section.cells.empty())
@@ -576,17 +571,16 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
               quad.face = (f >= 0 && f < 6) ? f : 0;
               quad.section_y = section.y;
               quad.layer = info.layer;
-              quad.double_sided =
-                  !info.ambient_occlusion || info.layer == RenderLayer::Translucent;
+              quad.double_sided = !info.ambient_occlusion || info.layer == RenderLayer::Translucent;
 
               if (f >= 0 && f < 6) {
                 const int front_x = wx + kFaceOffset[f][0];
                 const int front_y = wy + kFaceOffset[f][1];
                 const int front_z = wz + kFaceOffset[f][2];
                 const int front_light = light_at(front_x, front_y, front_z);
-                const float face_shade = face.shade_up ? 1.0f
-                                                  : face.shade_down ? 0.5f
-                                                                    : kFaceShade[f];
+                const float face_shade = face.shade_up     ? 1.0f
+                                         : face.shade_down ? 0.5f
+                                                           : kFaceShade[f];
                 if (!info.ambient_occlusion) {
                   // Cross plants, rails and other flat models: no AO and one
                   // flat light value from the cell in front of the face.
@@ -624,25 +618,20 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
                     const int l1 = light_at(ax, ay, az);
                     const int l2 = light_at(bx, by, bz);
                     const int l3 = light_at(cx, cyc, czc);
-                    const float avg_light =
-                        static_cast<float>(l0 + l1 + l2 + l3) * 0.25f;
+                    const float avg_light = static_cast<float>(l0 + l1 + l2 + l3) * 0.25f;
                     const float brightness = 0.15f + 0.85f * (avg_light / 15.0f);
                     const bool o0 = is_full_opaque(cell_id(ax, ay, az));
                     const bool o1 = is_full_opaque(cell_id(bx, by, bz));
                     const bool o2 = is_full_opaque(cell_id(cx, cyc, czc));
-                    const int level = (o0 && o1)
-                                          ? 3
-                                          : (o0 ? 1 : 0) + (o1 ? 1 : 0) + (o2 ? 1 : 0);
+                    const int level = (o0 && o1) ? 3 : (o0 ? 1 : 0) + (o1 ? 1 : 0) + (o2 ? 1 : 0);
                     const float ao = kAoShade[std::clamp(level, 0, 3)];
-                    const int shade =
-                        static_cast<int>(shade_byte(brightness * face_shade * ao));
-                    quad.corner_shade[corner] = static_cast<std::uint8_t>(
-                        std::clamp(shade, 0, 255));
+                    const int shade = static_cast<int>(shade_byte(brightness * face_shade * ao));
+                    quad.corner_shade[corner] =
+                        static_cast<std::uint8_t>(std::clamp(shade, 0, 255));
                     shade_sum += shade;
                     light_sum += (l0 + l1 + l2 + l3 + 2) / 4;
                   }
-                  quad.shade = static_cast<std::uint8_t>(
-                      std::clamp((shade_sum + 2) / 4, 0, 255));
+                  quad.shade = static_cast<std::uint8_t>(std::clamp((shade_sum + 2) / 4, 0, 255));
                   quad.light = (light_sum + 2) / 4;
                 }
               } else {
@@ -656,8 +645,8 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
           // --- Fluid fallback (26.3 water/lava have no model elements).
           if (model_mode && info.is_fluid) {
             const float height = fluid_height(info.fluid_level);
-            const int selected_tile = info.fluid_level == 0 ? info.fluid_still_tile
-                                                            : info.fluid_flow_tile;
+            const int selected_tile =
+                info.fluid_level == 0 ? info.fluid_still_tile : info.fluid_flow_tile;
             // The atlas only accepts 16-wide textures; 26.3's animated flow
             // strips are wider, so fall back to the still tile rather than
             // leaving every flowing cell untextured.
@@ -738,8 +727,7 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
                 const float lz = kFaceCorners[face][corner][2];
                 quad.corner[corner][0] =
                     static_cast<float>(wx) + (lx > 0.5f ? 1.0f - kInset : kInset);
-                quad.corner[corner][1] =
-                    static_cast<float>(wy) + (ly > 0.5f ? kTop : 0.0f);
+                quad.corner[corner][1] = static_cast<float>(wy) + (ly > 0.5f ? kTop : 0.0f);
                 quad.corner[corner][2] =
                     static_cast<float>(wz) + (lz > 0.5f ? 1.0f - kInset : kInset);
                 quad.uv[corner][0] = kFaceUv[face][corner][0];
@@ -794,12 +782,9 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
             const int light = std::max(sky, block_light);
             MeshQuad quad;
             for (int corner = 0; corner < 4; ++corner) {
-              quad.corner[corner][0] =
-                  static_cast<float>(wx) + kFaceCorners[face][corner][0];
-              quad.corner[corner][1] =
-                  static_cast<float>(wy) + kFaceCorners[face][corner][1];
-              quad.corner[corner][2] =
-                  static_cast<float>(wz) + kFaceCorners[face][corner][2];
+              quad.corner[corner][0] = static_cast<float>(wx) + kFaceCorners[face][corner][0];
+              quad.corner[corner][1] = static_cast<float>(wy) + kFaceCorners[face][corner][1];
+              quad.corner[corner][2] = static_cast<float>(wz) + kFaceCorners[face][corner][2];
               quad.uv[corner][0] = kFaceUv[face][corner][0];
               quad.uv[corner][1] = kFaceUv[face][corner][1];
             }
@@ -814,8 +799,8 @@ void MeshCache::mesh(const DecodedChunk& chunk, const ChunkLookup& lookup, Colum
             quad.face = face;
             quad.section_y = section.y;
             quad.layer = model_mode ? info.layer : RenderLayer::Opaque;
-            quad.double_sided = !model_mode || info.is_water ||
-                                info.layer == RenderLayer::Translucent;
+            quad.double_sided =
+                !model_mode || info.is_water || info.layer == RenderLayer::Translucent;
             out->quads.push_back(quad);
           }
         }

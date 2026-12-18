@@ -83,28 +83,30 @@ struct WriteResult {
   // Only meaningful when `status == Ok`.
   BlockStateId previous = kUnloadedBlockState;
 
-  bool ok() const { return status == WriteStatus::Ok; }
+  bool ok() const {
+    return status == WriteStatus::Ok;
+  }
 
   std::string_view reason() const {
     switch (status) {
-      case WriteStatus::Ok:
-        return "ok";
-      case WriteStatus::UnloadedChunk:
-        return "the chunk is not loaded, so a write cannot create it";
-      case WriteStatus::BadState:
-        return "the block state is the unloaded sentinel";
-      case WriteStatus::QueueFull:
-        return "the write queue is full; drain it before writing again";
-      case WriteStatus::TooManyDirtyChunks:
-        return "more than 64 dirty chunks in one batch; drain before writing "
-               "to another chunk";
+    case WriteStatus::Ok:
+      return "ok";
+    case WriteStatus::UnloadedChunk:
+      return "the chunk is not loaded, so a write cannot create it";
+    case WriteStatus::BadState:
+      return "the block state is the unloaded sentinel";
+    case WriteStatus::QueueFull:
+      return "the write queue is full; drain it before writing again";
+    case WriteStatus::TooManyDirtyChunks:
+      return "more than 64 dirty chunks in one batch; drain before writing "
+             "to another chunk";
     }
     return "unknown";
   }
 };
 
 class WorldSync {
- public:
+public:
   static constexpr std::int64_t kDayLength = 24000;
   static constexpr std::size_t kMaxWorlds = 16;
   static constexpr std::size_t kMaxDirtyChunks = 64;
@@ -112,10 +114,8 @@ class WorldSync {
 
   // `cache` must outlive this object. It is the projection the bridge reads
   // from; `WorldSync` invalidates its chunks at drain time.
-  explicit WorldSync(ProjectionCache& cache,
-                     std::size_t queue_capacity = kDefaultQueueCapacity)
-      : cache_(cache),
-        capacity_(std::clamp<std::size_t>(queue_capacity, 1, 1u << 20)),
+  explicit WorldSync(ProjectionCache& cache, std::size_t queue_capacity = kDefaultQueueCapacity)
+      : cache_(cache), capacity_(std::clamp<std::size_t>(queue_capacity, 1, 1u << 20)),
         records_(capacity_) {}
 
   WorldSync(const WorldSync&) = delete;
@@ -134,8 +134,7 @@ class WorldSync {
     return cache_.get_block(world_id, pos);
   }
 
-  WriteResult set_block(std::uint64_t world_id, BlockPos pos,
-                        BlockStateId state) {
+  WriteResult set_block(std::uint64_t world_id, BlockPos pos, BlockStateId state) {
     if (state == kUnloadedBlockState)
       return WriteResult{WriteStatus::BadState, kUnloadedBlockState};
     if (count_ == capacity_) {
@@ -145,8 +144,7 @@ class WorldSync {
     const ChunkPos chunk = ProjectionCache::chunk_of(pos);
     const bool already_dirty = is_dirty(world_id, chunk);
     if (!already_dirty && dirty_count_ == kMaxDirtyChunks)
-      return WriteResult{WriteStatus::TooManyDirtyChunks,
-                         kUnloadedBlockState};
+      return WriteResult{WriteStatus::TooManyDirtyChunks, kUnloadedBlockState};
 
     BlockStateId previous = kUnloadedBlockState;
     if (!previous_state(world_id, pos, &previous))
@@ -158,7 +156,8 @@ class WorldSync {
     record.previous = previous;
     record.state = state;
     ++count_;
-    if (!already_dirty) mark_dirty(world_id, chunk);
+    if (!already_dirty)
+      mark_dirty(world_id, chunk);
     return WriteResult{WriteStatus::Ok, previous};
   }
 
@@ -179,7 +178,8 @@ class WorldSync {
     count_ -= requested;
     if (count_ == 0 && dirty_count_ != 0) {
       for (DirtyChunk& entry : dirty_) {
-        if (!entry.used) continue;
+        if (!entry.used)
+          continue;
         cache_.invalidate_chunk(entry.world_id, ChunkPos{entry.cx, entry.cz});
         entry.used = false;
       }
@@ -188,10 +188,18 @@ class WorldSync {
     return requested;
   }
 
-  std::size_t pending() const { return count_; }
-  std::size_t capacity() const { return capacity_; }
-  std::size_t dropped() const { return dropped_; }
-  std::size_t dirty_chunks() const { return dirty_count_; }
+  std::size_t pending() const {
+    return count_;
+  }
+  std::size_t capacity() const {
+    return capacity_;
+  }
+  std::size_t dropped() const {
+    return dropped_;
+  }
+  std::size_t dirty_chunks() const {
+    return dirty_count_;
+  }
 
   // ---------------------------------------------------------------------
   // Time and weather
@@ -206,15 +214,17 @@ class WorldSync {
 
   // Sets the time and reports how far it moved, so the caller can resend it to
   // clients. `delta` may be null. Refuses only when the 16-world table is full.
-  bool set_day_time(std::uint64_t world_id, std::int64_t ticks,
-                    std::int64_t* delta, std::string* error = nullptr) {
+  bool set_day_time(std::uint64_t world_id, std::int64_t ticks, std::int64_t* delta,
+                    std::string* error = nullptr) {
     WorldState* state = state_for(world_id);
     if (!state) {
-      if (error) *error = "the world-state table is full (16 worlds)";
+      if (error)
+        *error = "the world-state table is full (16 worlds)";
       return false;
     }
     const std::int64_t normalized = normalize_day_time(ticks);
-    if (delta) *delta = normalized - state->day_time;
+    if (delta)
+      *delta = normalized - state->day_time;
     state->day_time = normalized;
     return true;
   }
@@ -234,21 +244,24 @@ class WorldSync {
   // not already raining is refused; call Rain first. Clear drops the timer to
   // zero because `setStorm(false)` has no duration. A negative duration is
   // refused rather than clamped.
-  bool set_weather(std::uint64_t world_id, Weather requested,
-                   std::int64_t duration_ticks, std::string* error = nullptr) {
+  bool set_weather(std::uint64_t world_id, Weather requested, std::int64_t duration_ticks,
+                   std::string* error = nullptr) {
     if (duration_ticks < 0) {
-      if (error) *error = "weather duration cannot be negative";
+      if (error)
+        *error = "weather duration cannot be negative";
       return false;
     }
     const bool is_raining =
         weather(world_id) == Weather::Rain || weather(world_id) == Weather::Thunder;
     if (requested == Weather::Thunder && !is_raining) {
-      if (error) *error = "thunder requires rain; set Rain before Thunder";
+      if (error)
+        *error = "thunder requires rain; set Rain before Thunder";
       return false;
     }
     WorldState* state = state_for(world_id);
     if (!state) {
-      if (error) *error = "the world-state table is full (16 worlds)";
+      if (error)
+        *error = "the world-state table is full (16 worlds)";
       return false;
     }
     state->weather = requested;
@@ -261,7 +274,7 @@ class WorldSync {
     return remainder < 0 ? remainder + kDayLength : remainder;
   }
 
- private:
+private:
   struct WorldState {
     std::uint64_t world_id = 0;
     std::int64_t day_time = 0;
@@ -280,12 +293,11 @@ class WorldSync {
   // The newest pending write for this exact position, if any. Scanning at most
   // `capacity_` records keeps the write path allocation-free; callers drain in
   // batches, so the scan is short in practice.
-  bool pending_state(std::uint64_t world_id, BlockPos pos,
-                     BlockStateId* state) const {
+  bool pending_state(std::uint64_t world_id, BlockPos pos, BlockStateId* state) const {
     for (std::size_t index = count_; index > 0; --index) {
       const WriteRecord& record = records_[(head_ + index - 1) % capacity_];
-      if (record.world_id == world_id && record.pos.x == pos.x &&
-          record.pos.y == pos.y && record.pos.z == pos.z) {
+      if (record.world_id == world_id && record.pos.x == pos.x && record.pos.y == pos.y &&
+          record.pos.z == pos.z) {
         *state = record.state;
         return true;
       }
@@ -293,33 +305,37 @@ class WorldSync {
     return false;
   }
 
-  bool previous_state(std::uint64_t world_id, BlockPos pos,
-                      BlockStateId* previous) {
-    if (pending_state(world_id, pos, previous)) return true;
+  bool previous_state(std::uint64_t world_id, BlockPos pos, BlockStateId* previous) {
+    if (pending_state(world_id, pos, previous))
+      return true;
     // Still valid: a write does not invalidate the cache, so the previous
     // block of every position without a queued write is a cache hit.
     const BlockRead read = cache_.get_block(world_id, pos);
-    if (!read.loaded) return false;
+    if (!read.loaded)
+      return false;
     *previous = read.state;
     return true;
   }
 
   WorldState* find_world(std::uint64_t world_id) {
     for (WorldState& state : worlds_) {
-      if (state.used && state.world_id == world_id) return &state;
+      if (state.used && state.world_id == world_id)
+        return &state;
     }
     return nullptr;
   }
 
   const WorldState* find_world(std::uint64_t world_id) const {
     for (const WorldState& state : worlds_) {
-      if (state.used && state.world_id == world_id) return &state;
+      if (state.used && state.world_id == world_id)
+        return &state;
     }
     return nullptr;
   }
 
   WorldState* state_for(std::uint64_t world_id) {
-    if (WorldState* state = find_world(world_id)) return state;
+    if (WorldState* state = find_world(world_id))
+      return state;
     for (WorldState& state : worlds_) {
       if (!state.used) {
         state = WorldState{world_id, 0, Weather::Clear, 0, true};
@@ -337,8 +353,7 @@ class WorldSync {
 
   bool is_dirty(std::uint64_t world_id, ChunkPos chunk) const {
     for (const DirtyChunk& entry : dirty_) {
-      if (entry.used && entry.world_id == world_id && entry.cx == chunk.x &&
-          entry.cz == chunk.z)
+      if (entry.used && entry.world_id == world_id && entry.cx == chunk.x && entry.cz == chunk.z)
         return true;
     }
     return false;
@@ -357,4 +372,4 @@ class WorldSync {
   std::array<WorldState, kMaxWorlds> worlds_{};
 };
 
-}  // namespace mc::bridge
+} // namespace mc::bridge

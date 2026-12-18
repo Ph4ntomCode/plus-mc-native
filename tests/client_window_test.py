@@ -507,7 +507,12 @@ def main() -> int:
         assert snapshot(lang_install) == install_before, "the menu wrote into the game install"
         files = sorted(str(path.relative_to(input_settings))
                        for path in input_settings.rglob("*") if path.is_file())
-        assert files == ["client-options.txt", "launcher.toml"], files
+        # A background server probe can persist its result to servers.toml
+        # before the run ends; both outcomes are legitimate launcher-owned
+        # files beside the settings, while the install snapshot below still
+        # proves nothing touched the game tree.
+        assert files in (["client-options.txt", "launcher.toml"],
+                         ["client-options.txt", "launcher.toml", "servers.toml"]), files
         print("  OK every menu button, language row and saved setting, with inputs scripted")
 
         # A saved GUI scale is kept when the window size can fit it, and falls

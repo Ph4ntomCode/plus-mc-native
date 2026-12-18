@@ -34,9 +34,9 @@
 #ifndef SDL_system_h_
 #define SDL_system_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
 
 #include <SDL3/SDL_begin_code.h>
@@ -44,7 +44,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
 
 /*
  * Platform specific functions for Windows
@@ -75,7 +74,7 @@ typedef struct tagMSG MSG;
  * \sa SDL_SetWindowsMessageHook
  * \sa SDL_HINT_WINDOWS_ENABLE_MESSAGELOOP
  */
-typedef bool (SDLCALL *SDL_WindowsMessageHook)(void *userdata, MSG *msg);
+typedef bool(SDLCALL *SDL_WindowsMessageHook)(void *userdata, MSG *msg);
 
 /**
  * Set a callback for every Windows message, run before TranslateMessage().
@@ -132,7 +131,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetDXGIOutputInfo(SDL_DisplayID displayID, 
 
 #endif /* defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK) */
 
-
 /*
  * Platform specific functions for UNIX
  */
@@ -160,7 +158,7 @@ typedef union _XEvent XEvent;
  *
  * \sa SDL_SetX11EventHook
  */
-typedef bool (SDLCALL *SDL_X11EventHook)(void *userdata, XEvent *xevent);
+typedef bool(SDLCALL *SDL_X11EventHook)(void *userdata, XEvent *xevent);
 
 /**
  * Set a callback for every X11 event.
@@ -237,7 +235,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetLinuxThreadPriorityAndPolicy(Sint64 thre
  *
  * \sa SDL_SetiOSAnimationCallback
  */
-typedef void (SDLCALL *SDL_iOSAnimationCallback)(void *userdata);
+typedef void(SDLCALL *SDL_iOSAnimationCallback)(void *userdata);
 
 /**
  * Use this function to set the animation callback on Apple iOS.
@@ -297,7 +295,6 @@ extern SDL_DECLSPEC void SDLCALL SDL_SetiOSEventPump(bool enabled);
 
 #endif /* SDL_PLATFORM_IOS */
 
-
 /*
  * Platform specific functions for Android
  */
@@ -323,7 +320,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_SetiOSEventPump(bool enabled);
  *
  * \sa SDL_GetAndroidActivity
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_GetAndroidJNIEnv(void);
+extern SDL_DECLSPEC void *SDLCALL SDL_GetAndroidJNIEnv(void);
 
 /**
  * Retrieve the Java instance of the Android activity class.
@@ -348,7 +345,7 @@ extern SDL_DECLSPEC void * SDLCALL SDL_GetAndroidJNIEnv(void);
  *
  * \sa SDL_GetAndroidJNIEnv
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_GetAndroidActivity(void);
+extern SDL_DECLSPEC void *SDLCALL SDL_GetAndroidActivity(void);
 
 /**
  * Query Android API level of the current device.
@@ -425,7 +422,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_SendAndroidBackButton(void);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_ANDROID_EXTERNAL_STORAGE_READ   0x01
+#define SDL_ANDROID_EXTERNAL_STORAGE_READ 0x01
 
 /**
  * See the official Android developer guide for more information:
@@ -433,7 +430,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_SendAndroidBackButton(void);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_ANDROID_EXTERNAL_STORAGE_WRITE  0x02
+#define SDL_ANDROID_EXTERNAL_STORAGE_WRITE 0x02
 
 /**
  * Get the path used for internal storage for this Android application.
@@ -456,7 +453,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_SendAndroidBackButton(void);
  * \sa SDL_GetAndroidExternalStoragePath
  * \sa SDL_GetAndroidCachePath
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAndroidInternalStoragePath(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAndroidInternalStoragePath(void);
 
 /**
  * Get the current state of external storage for this Android application.
@@ -497,7 +494,7 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_GetAndroidExternalStorageState(void);
  * \sa SDL_GetAndroidInternalStoragePath
  * \sa SDL_GetAndroidCachePath
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAndroidExternalStoragePath(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAndroidExternalStoragePath(void);
 
 /**
  * Get the path used for caching data for this Android application.
@@ -519,7 +516,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetAndroidExternalStoragePath(void)
  * \sa SDL_GetAndroidInternalStoragePath
  * \sa SDL_GetAndroidExternalStoragePath
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAndroidCachePath(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAndroidCachePath(void);
 
 /**
  * Callback that presents a response from a SDL_RequestAndroidPermission call.
@@ -532,7 +529,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetAndroidCachePath(void);
  *
  * \sa SDL_RequestAndroidPermission
  */
-typedef void (SDLCALL *SDL_RequestAndroidPermissionCallback)(void *userdata, const char *permission, bool granted);
+typedef void(SDLCALL *SDL_RequestAndroidPermissionCallback)(void *userdata, const char *permission, bool granted);
 
 /**
  * Request permissions at runtime, asynchronously.
@@ -665,7 +662,6 @@ typedef enum SDL_Sandbox
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC SDL_Sandbox SDLCALL SDL_GetSandbox(void);
-
 
 /* Functions used by iOS app delegates to notify SDL about state changes. */
 

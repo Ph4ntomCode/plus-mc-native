@@ -91,49 +91,48 @@ typedef unsigned int uintptr_t;
 #define SDL_INCLUDE_STDBOOL_H
 #endif
 #endif
-#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) || \
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) ||         \
     (defined(_MSC_VER) && (_MSC_VER >= 1910 /* Visual Studio 2017 */)) || \
     defined(SDL_INCLUDE_STDBOOL_H)
 #include <stdbool.h>
 #elif !defined(__bool_true_false_are_defined) && !defined(bool)
-#define bool  unsigned char
-#define false 0
-#define true  1
+#define bool                          unsigned char
+#define false                         0
+#define true                          1
 #define __bool_true_false_are_defined 1
 #endif
 #endif /* !__cplusplus */
 
 #ifndef SDL_DISABLE_ALLOCA
-# ifndef alloca
-#  ifdef HAVE_ALLOCA_H
-#   include <alloca.h>
-#  elif defined(SDL_PLATFORM_NETBSD)
-#   if defined(__STRICT_ANSI__)
-#    define SDL_DISABLE_ALLOCA
-#   else
-#    include <stdlib.h>
-#   endif
-#  elif defined(__GNUC__)
-#   define alloca __builtin_alloca
-#  elif defined(_MSC_VER)
-#   include <malloc.h>
-#   define alloca _alloca
-#  elif defined(__WATCOMC__)
-#   include <malloc.h>
-#  elif defined(__BORLANDC__)
-#   include <malloc.h>
-#  elif defined(__DMC__)
-#   include <stdlib.h>
-#  elif defined(SDL_PLATFORM_AIX)
-# pragma alloca
-#  elif defined(__MRC__)
-void *alloca(unsigned);
-#  else
-void *alloca(size_t);
-#  endif
-# endif
+#ifndef alloca
+#ifdef HAVE_ALLOCA_H
+#include <alloca.h>
+#elif defined(SDL_PLATFORM_NETBSD)
+#if defined(__STRICT_ANSI__)
+#define SDL_DISABLE_ALLOCA
+#else
+#include <stdlib.h>
 #endif
-
+#elif defined(__GNUC__)
+#define alloca __builtin_alloca
+#elif defined(_MSC_VER)
+#include <malloc.h>
+#define alloca _alloca
+#elif defined(__WATCOMC__)
+#include <malloc.h>
+#elif defined(__BORLANDC__)
+#include <malloc.h>
+#elif defined(__DMC__)
+#include <stdlib.h>
+#elif defined(SDL_PLATFORM_AIX)
+#pragma alloca
+#elif defined(__MRC__)
+void *alloca(unsigned);
+#else
+void *alloca(size_t);
+#endif
+#endif
+#endif
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -155,10 +154,9 @@ void *alloca(size_t);
  */
 #define SDL_NOLONGLONG 1
 
-#elif defined(_MSC_VER) && (_MSC_VER < 1310)  /* long long introduced in Visual Studio.NET 2003 */
-#  define SDL_NOLONGLONG 1
+#elif defined(_MSC_VER) && (_MSC_VER < 1310) /* long long introduced in Visual Studio.NET 2003 */
+#define SDL_NOLONGLONG 1
 #endif
-
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -179,9 +177,9 @@ void *alloca(size_t);
 #define SDL_SIZE_MAX SIZE_MAX
 
 #elif defined(SIZE_MAX)
-# define SDL_SIZE_MAX SIZE_MAX
+#define SDL_SIZE_MAX SIZE_MAX
 #else
-# define SDL_SIZE_MAX ((size_t) -1)
+#define SDL_SIZE_MAX ((size_t)-1)
 #endif
 
 #ifndef SDL_COMPILE_TIME_ASSERT
@@ -222,10 +220,10 @@ void *alloca(size_t);
 #elif defined(__cplusplus)
 /* Keep C++ case alone: Some versions of gcc will define __STDC_VERSION__ even when compiling in C++ mode. */
 #if (__cplusplus >= 201103L)
-#define SDL_COMPILE_TIME_ASSERT(name, x)  static_assert(x, #x)
+#define SDL_COMPILE_TIME_ASSERT(name, x) static_assert(x, #x)
 #endif
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
-#define SDL_COMPILE_TIME_ASSERT(name, x)  static_assert(x, #x)
+#define SDL_COMPILE_TIME_ASSERT(name, x) static_assert(x, #x)
 #elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
 #define SDL_COMPILE_TIME_ASSERT(name, x) _Static_assert(x, #x)
 #endif
@@ -233,8 +231,8 @@ void *alloca(size_t);
 
 #ifndef SDL_COMPILE_TIME_ASSERT
 /* universal, but may trigger -Wunused-local-typedefs */
-#define SDL_COMPILE_TIME_ASSERT(name, x)               \
-       typedef int SDL_compile_time_assert_ ## name[(x) * 2 - 1]
+#define SDL_COMPILE_TIME_ASSERT(name, x) \
+    typedef int SDL_compile_time_assert_##name[(x) * 2 - 1]
 #endif
 
 /**
@@ -249,7 +247,7 @@ void *alloca(size_t);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_arraysize(array) (sizeof(array)/sizeof(array[0]))
+#define SDL_arraysize(array) (sizeof(array) / sizeof(array[0]))
 
 /**
  * Macro useful for building other macros with strings in them.
@@ -258,7 +256,7 @@ void *alloca(size_t);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_STRINGIFY_ARG(arg)  #arg
+#define SDL_STRINGIFY_ARG(arg) #arg
 
 /**
  *  \name Cast operators
@@ -290,7 +288,7 @@ void *alloca(size_t);
  * \sa SDL_static_cast
  * \sa SDL_const_cast
  */
-#define SDL_reinterpret_cast(type, expression) reinterpret_cast<type>(expression)  /* or `((type)(expression))` in C */
+#define SDL_reinterpret_cast(type, expression) reinterpret_cast<type>(expression) /* or `((type)(expression))` in C */
 
 /**
  * Handle a Static Cast properly whether using C or C++.
@@ -312,7 +310,7 @@ void *alloca(size_t);
  * \sa SDL_reinterpret_cast
  * \sa SDL_const_cast
  */
-#define SDL_static_cast(type, expression) static_cast<type>(expression)  /* or `((type)(expression))` in C */
+#define SDL_static_cast(type, expression) static_cast<type>(expression) /* or `((type)(expression))` in C */
 
 /**
  * Handle a Const Cast properly whether using C or C++.
@@ -334,19 +332,19 @@ void *alloca(size_t);
  * \sa SDL_reinterpret_cast
  * \sa SDL_static_cast
  */
-#define SDL_const_cast(type, expression) const_cast<type>(expression)  /* or `((type)(expression))` in C */
+#define SDL_const_cast(type, expression) const_cast<type>(expression) /* or `((type)(expression))` in C */
 
 #elif defined(__cplusplus)
 #define SDL_reinterpret_cast(type, expression) reinterpret_cast<type>(expression)
-#define SDL_static_cast(type, expression) static_cast<type>(expression)
-#define SDL_const_cast(type, expression) const_cast<type>(expression)
+#define SDL_static_cast(type, expression)      static_cast<type>(expression)
+#define SDL_const_cast(type, expression)       const_cast<type>(expression)
 #else
 #define SDL_reinterpret_cast(type, expression) ((type)(expression))
-#define SDL_static_cast(type, expression) ((type)(expression))
-#define SDL_const_cast(type, expression) ((type)(expression))
+#define SDL_static_cast(type, expression)      ((type)(expression))
+#define SDL_const_cast(type, expression)       ((type)(expression))
 #endif
 
-/* @} *//* Cast operators */
+/* @} */ /* Cast operators */
 
 /**
  * Define a four character code as a Uint32.
@@ -362,9 +360,9 @@ void *alloca(size_t);
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_FOURCC(A, B, C, D) \
-    ((SDL_static_cast(Uint32, SDL_static_cast(Uint8, (A))) << 0) | \
-     (SDL_static_cast(Uint32, SDL_static_cast(Uint8, (B))) << 8) | \
+#define SDL_FOURCC(A, B, C, D)                                      \
+    ((SDL_static_cast(Uint32, SDL_static_cast(Uint8, (A))) << 0) |  \
+     (SDL_static_cast(Uint32, SDL_static_cast(Uint8, (B))) << 8) |  \
      (SDL_static_cast(Uint32, SDL_static_cast(Uint8, (C))) << 16) | \
      (SDL_static_cast(Uint32, SDL_static_cast(Uint8, (D))) << 24))
 
@@ -381,7 +379,7 @@ void *alloca(size_t);
  *
  * \sa SDL_UINT64_C
  */
-#define SDL_SINT64_C(c)  c ## LL  /* or whatever the current compiler uses. */
+#define SDL_SINT64_C(c) c##LL /* or whatever the current compiler uses. */
 
 /**
  * Append the 64 bit integer suffix to an unsigned integer literal.
@@ -394,31 +392,31 @@ void *alloca(size_t);
  *
  * \sa SDL_SINT64_C
  */
-#define SDL_UINT64_C(c)  c ## ULL /* or whatever the current compiler uses. */
+#define SDL_UINT64_C(c) c##ULL /* or whatever the current compiler uses. */
 
 #else /* !SDL_WIKI_DOCUMENTATION_SECTION */
 
 #ifndef SDL_SINT64_C
 #if defined(INT64_C)
-#define SDL_SINT64_C(c)  INT64_C(c)
+#define SDL_SINT64_C(c) INT64_C(c)
 #elif defined(_MSC_VER)
-#define SDL_SINT64_C(c)  c ## i64
+#define SDL_SINT64_C(c) c##i64
 #elif defined(__LP64__) || defined(_LP64)
-#define SDL_SINT64_C(c)  c ## L
+#define SDL_SINT64_C(c) c##L
 #else
-#define SDL_SINT64_C(c)  c ## LL
+#define SDL_SINT64_C(c) c##LL
 #endif
 #endif /* !SDL_SINT64_C */
 
 #ifndef SDL_UINT64_C
 #if defined(UINT64_C)
-#define SDL_UINT64_C(c)  UINT64_C(c)
+#define SDL_UINT64_C(c) UINT64_C(c)
 #elif defined(_MSC_VER)
-#define SDL_UINT64_C(c)  c ## ui64
+#define SDL_UINT64_C(c) c##ui64
 #elif defined(__LP64__) || defined(_LP64)
-#define SDL_UINT64_C(c)  c ## UL
+#define SDL_UINT64_C(c) c##UL
 #else
-#define SDL_UINT64_C(c)  c ## ULL
+#define SDL_UINT64_C(c) c##ULL
 #endif
 #endif /* !SDL_UINT64_C */
 
@@ -435,8 +433,8 @@ void *alloca(size_t);
  * \since This macro is available since SDL 3.2.0.
  */
 typedef int8_t Sint8;
-#define SDL_MAX_SINT8   ((Sint8)0x7F)           /* 127 */
-#define SDL_MIN_SINT8   ((Sint8)(~0x7F))        /* -128 */
+#define SDL_MAX_SINT8 ((Sint8)0x7F)    /* 127 */
+#define SDL_MIN_SINT8 ((Sint8)(~0x7F)) /* -128 */
 
 /**
  * An unsigned 8-bit integer type.
@@ -444,8 +442,8 @@ typedef int8_t Sint8;
  * \since This macro is available since SDL 3.2.0.
  */
 typedef uint8_t Uint8;
-#define SDL_MAX_UINT8   ((Uint8)0xFF)           /* 255 */
-#define SDL_MIN_UINT8   ((Uint8)0x00)           /* 0 */
+#define SDL_MAX_UINT8 ((Uint8)0xFF) /* 255 */
+#define SDL_MIN_UINT8 ((Uint8)0x00) /* 0 */
 
 /**
  * A signed 16-bit integer type.
@@ -453,8 +451,8 @@ typedef uint8_t Uint8;
  * \since This macro is available since SDL 3.2.0.
  */
 typedef int16_t Sint16;
-#define SDL_MAX_SINT16  ((Sint16)0x7FFF)        /* 32767 */
-#define SDL_MIN_SINT16  ((Sint16)(~0x7FFF))     /* -32768 */
+#define SDL_MAX_SINT16 ((Sint16)0x7FFF)    /* 32767 */
+#define SDL_MIN_SINT16 ((Sint16)(~0x7FFF)) /* -32768 */
 
 /**
  * An unsigned 16-bit integer type.
@@ -462,8 +460,8 @@ typedef int16_t Sint16;
  * \since This macro is available since SDL 3.2.0.
  */
 typedef uint16_t Uint16;
-#define SDL_MAX_UINT16  ((Uint16)0xFFFF)        /* 65535 */
-#define SDL_MIN_UINT16  ((Uint16)0x0000)        /* 0 */
+#define SDL_MAX_UINT16 ((Uint16)0xFFFF) /* 65535 */
+#define SDL_MIN_UINT16 ((Uint16)0x0000) /* 0 */
 
 /**
  * A signed 32-bit integer type.
@@ -471,8 +469,8 @@ typedef uint16_t Uint16;
  * \since This macro is available since SDL 3.2.0.
  */
 typedef int32_t Sint32;
-#define SDL_MAX_SINT32  ((Sint32)0x7FFFFFFF)    /* 2147483647 */
-#define SDL_MIN_SINT32  ((Sint32)(~0x7FFFFFFF)) /* -2147483648 */
+#define SDL_MAX_SINT32 ((Sint32)0x7FFFFFFF)    /* 2147483647 */
+#define SDL_MIN_SINT32 ((Sint32)(~0x7FFFFFFF)) /* -2147483648 */
 
 /**
  * An unsigned 32-bit integer type.
@@ -480,8 +478,8 @@ typedef int32_t Sint32;
  * \since This macro is available since SDL 3.2.0.
  */
 typedef uint32_t Uint32;
-#define SDL_MAX_UINT32  ((Uint32)0xFFFFFFFFu)   /* 4294967295 */
-#define SDL_MIN_UINT32  ((Uint32)0x00000000)    /* 0 */
+#define SDL_MAX_UINT32 ((Uint32)0xFFFFFFFFu) /* 4294967295 */
+#define SDL_MIN_UINT32 ((Uint32)0x00000000)  /* 0 */
 
 /**
  * A signed 64-bit integer type.
@@ -491,8 +489,8 @@ typedef uint32_t Uint32;
  * \sa SDL_SINT64_C
  */
 typedef int64_t Sint64;
-#define SDL_MAX_SINT64  SDL_SINT64_C(0x7FFFFFFFFFFFFFFF)   /* 9223372036854775807 */
-#define SDL_MIN_SINT64  ~SDL_SINT64_C(0x7FFFFFFFFFFFFFFF)  /* -9223372036854775808 */
+#define SDL_MAX_SINT64 SDL_SINT64_C(0x7FFFFFFFFFFFFFFF)  /* 9223372036854775807 */
+#define SDL_MIN_SINT64 ~SDL_SINT64_C(0x7FFFFFFFFFFFFFFF) /* -9223372036854775808 */
 
 /**
  * An unsigned 64-bit integer type.
@@ -502,8 +500,8 @@ typedef int64_t Sint64;
  * \sa SDL_UINT64_C
  */
 typedef uint64_t Uint64;
-#define SDL_MAX_UINT64  SDL_UINT64_C(0xFFFFFFFFFFFFFFFF)   /* 18446744073709551615 */
-#define SDL_MIN_UINT64  SDL_UINT64_C(0x0000000000000000)   /* 0 */
+#define SDL_MAX_UINT64 SDL_UINT64_C(0xFFFFFFFFFFFFFFFF) /* 18446744073709551615 */
+#define SDL_MIN_UINT64 SDL_UINT64_C(0x0000000000000000) /* 0 */
 
 /**
  * SDL times are signed, 64-bit integers representing nanoseconds since the
@@ -522,7 +520,7 @@ typedef Sint64 SDL_Time;
 #define SDL_MAX_TIME SDL_MAX_SINT64
 #define SDL_MIN_TIME SDL_MIN_SINT64
 
-/* @} *//* Basic data types */
+/* @} */ /* Basic data types */
 
 /**
  *  \name Floating-point constants
@@ -544,7 +542,7 @@ typedef Sint64 SDL_Time;
 #define SDL_FLT_EPSILON 1.1920928955078125e-07F /* 0x0.000002p0 */
 #endif
 
-/* @} *//* Floating-point constants */
+/* @} */ /* Floating-point constants */
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -997,7 +995,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_PRINTF_VARARG_FUNC( fmtargnumber ) __attribute__ (( format( __printf__, fmtargnumber, fmtargnumber+1 )))
+#define SDL_PRINTF_VARARG_FUNC(fmtargnumber) __attribute__((format(__printf__, fmtargnumber, fmtargnumber + 1)))
 
 /**
  * Macro that annotates a va_list function that operates like printf.
@@ -1019,7 +1017,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_PRINTF_VARARG_FUNCV( fmtargnumber ) __attribute__(( format( __printf__, fmtargnumber, 0 )))
+#define SDL_PRINTF_VARARG_FUNCV(fmtargnumber) __attribute__((format(__printf__, fmtargnumber, 0)))
 
 /**
  * Macro that annotates a vararg function that operates like scanf.
@@ -1041,7 +1039,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_SCANF_VARARG_FUNC( fmtargnumber ) __attribute__ (( format( __scanf__, fmtargnumber, fmtargnumber+1 )))
+#define SDL_SCANF_VARARG_FUNC(fmtargnumber) __attribute__((format(__scanf__, fmtargnumber, fmtargnumber + 1)))
 
 /**
  * Macro that annotates a va_list function that operates like scanf.
@@ -1063,7 +1061,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_SCANF_VARARG_FUNCV( fmtargnumber ) __attribute__(( format( __scanf__, fmtargnumber, 0 )))
+#define SDL_SCANF_VARARG_FUNCV(fmtargnumber) __attribute__((format(__scanf__, fmtargnumber, 0)))
 
 /**
  * Macro that annotates a vararg function that operates like wprintf.
@@ -1085,7 +1083,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_WPRINTF_VARARG_FUNC( fmtargnumber ) /* __attribute__ (( format( __wprintf__, fmtargnumber, fmtargnumber+1 ))) */
+#define SDL_WPRINTF_VARARG_FUNC(fmtargnumber) /* __attribute__ (( format( __wprintf__, fmtargnumber, fmtargnumber+1 ))) */
 
 /**
  * Macro that annotates a va_list function that operates like wprintf.
@@ -1107,7 +1105,7 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_WPRINTF_VARARG_FUNCV( fmtargnumber ) /* __attribute__ (( format( __wprintf__, fmtargnumber, 0 ))) */
+#define SDL_WPRINTF_VARARG_FUNCV(fmtargnumber) /* __attribute__ (( format( __wprintf__, fmtargnumber, 0 ))) */
 
 #elif defined(SDL_DISABLE_ANALYZE_MACROS)
 #define SDL_IN_BYTECAP(x)
@@ -1118,25 +1116,25 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
 #define SDL_OUT_Z_BYTECAP(x)
 #define SDL_PRINTF_FORMAT_STRING
 #define SDL_SCANF_FORMAT_STRING
-#define SDL_PRINTF_VARARG_FUNC( fmtargnumber )
-#define SDL_PRINTF_VARARG_FUNCV( fmtargnumber )
-#define SDL_SCANF_VARARG_FUNC( fmtargnumber )
-#define SDL_SCANF_VARARG_FUNCV( fmtargnumber )
-#define SDL_WPRINTF_VARARG_FUNC( fmtargnumber )
-#define SDL_WPRINTF_VARARG_FUNCV( fmtargnumber )
+#define SDL_PRINTF_VARARG_FUNC(fmtargnumber)
+#define SDL_PRINTF_VARARG_FUNCV(fmtargnumber)
+#define SDL_SCANF_VARARG_FUNC(fmtargnumber)
+#define SDL_SCANF_VARARG_FUNCV(fmtargnumber)
+#define SDL_WPRINTF_VARARG_FUNC(fmtargnumber)
+#define SDL_WPRINTF_VARARG_FUNCV(fmtargnumber)
 #else
 #if defined(_MSC_VER) && (_MSC_VER >= 1600) /* VS 2010 and above */
 #include <sal.h>
 
-#define SDL_IN_BYTECAP(x) _In_bytecount_(x)
-#define SDL_INOUT_Z_CAP(x) _Inout_z_cap_(x)
-#define SDL_OUT_Z_CAP(x) _Out_z_cap_(x)
-#define SDL_OUT_CAP(x) _Out_cap_(x)
-#define SDL_OUT_BYTECAP(x) _Out_bytecap_(x)
+#define SDL_IN_BYTECAP(x)    _In_bytecount_(x)
+#define SDL_INOUT_Z_CAP(x)   _Inout_z_cap_(x)
+#define SDL_OUT_Z_CAP(x)     _Out_z_cap_(x)
+#define SDL_OUT_CAP(x)       _Out_cap_(x)
+#define SDL_OUT_BYTECAP(x)   _Out_bytecap_(x)
 #define SDL_OUT_Z_BYTECAP(x) _Out_z_bytecap_(x)
 
 #define SDL_PRINTF_FORMAT_STRING _Printf_format_string_
-#define SDL_SCANF_FORMAT_STRING _Scanf_format_string_impl_
+#define SDL_SCANF_FORMAT_STRING  _Scanf_format_string_impl_
 #else
 #define SDL_IN_BYTECAP(x)
 #define SDL_INOUT_Z_CAP(x)
@@ -1148,19 +1146,19 @@ SDL_COMPILE_TIME_ASSERT(longlong_size64, sizeof(long long) == 8); /* using I64 f
 #define SDL_SCANF_FORMAT_STRING
 #endif
 #if defined(__GNUC__) || defined(__clang__)
-#define SDL_PRINTF_VARARG_FUNC( fmtargnumber ) __attribute__ (( format( __printf__, fmtargnumber, fmtargnumber+1 )))
-#define SDL_PRINTF_VARARG_FUNCV( fmtargnumber ) __attribute__(( format( __printf__, fmtargnumber, 0 )))
-#define SDL_SCANF_VARARG_FUNC( fmtargnumber ) __attribute__ (( format( __scanf__, fmtargnumber, fmtargnumber+1 )))
-#define SDL_SCANF_VARARG_FUNCV( fmtargnumber ) __attribute__(( format( __scanf__, fmtargnumber, 0 )))
-#define SDL_WPRINTF_VARARG_FUNC( fmtargnumber ) /* __attribute__ (( format( __wprintf__, fmtargnumber, fmtargnumber+1 ))) */
-#define SDL_WPRINTF_VARARG_FUNCV( fmtargnumber ) /* __attribute__ (( format( __wprintf__, fmtargnumber, 0 ))) */
+#define SDL_PRINTF_VARARG_FUNC(fmtargnumber)   __attribute__((format(__printf__, fmtargnumber, fmtargnumber + 1)))
+#define SDL_PRINTF_VARARG_FUNCV(fmtargnumber)  __attribute__((format(__printf__, fmtargnumber, 0)))
+#define SDL_SCANF_VARARG_FUNC(fmtargnumber)    __attribute__((format(__scanf__, fmtargnumber, fmtargnumber + 1)))
+#define SDL_SCANF_VARARG_FUNCV(fmtargnumber)   __attribute__((format(__scanf__, fmtargnumber, 0)))
+#define SDL_WPRINTF_VARARG_FUNC(fmtargnumber)  /* __attribute__ (( format( __wprintf__, fmtargnumber, fmtargnumber+1 ))) */
+#define SDL_WPRINTF_VARARG_FUNCV(fmtargnumber) /* __attribute__ (( format( __wprintf__, fmtargnumber, 0 ))) */
 #else
-#define SDL_PRINTF_VARARG_FUNC( fmtargnumber )
-#define SDL_PRINTF_VARARG_FUNCV( fmtargnumber )
-#define SDL_SCANF_VARARG_FUNC( fmtargnumber )
-#define SDL_SCANF_VARARG_FUNCV( fmtargnumber )
-#define SDL_WPRINTF_VARARG_FUNC( fmtargnumber )
-#define SDL_WPRINTF_VARARG_FUNCV( fmtargnumber )
+#define SDL_PRINTF_VARARG_FUNC(fmtargnumber)
+#define SDL_PRINTF_VARARG_FUNCV(fmtargnumber)
+#define SDL_SCANF_VARARG_FUNC(fmtargnumber)
+#define SDL_SCANF_VARARG_FUNCV(fmtargnumber)
+#define SDL_WPRINTF_VARARG_FUNC(fmtargnumber)
+#define SDL_WPRINTF_VARARG_FUNCV(fmtargnumber)
 #endif
 #endif /* SDL_DISABLE_ANALYZE_MACROS */
 
@@ -1253,12 +1251,11 @@ extern "C" {
  * \sa SDL_StorageInterface
  * \sa SDL_VirtualJoystickDesc
  */
-#define SDL_INIT_INTERFACE(iface)               \
-    do {                                        \
-        SDL_zerop(iface);                       \
-        (iface)->version = sizeof(*(iface));    \
+#define SDL_INIT_INTERFACE(iface)            \
+    do {                                     \
+        SDL_zerop(iface);                    \
+        (iface)->version = sizeof(*(iface)); \
     } while (0)
-
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -1285,7 +1282,7 @@ extern "C" {
  *
  * \sa SDL_stack_free
  */
-#define SDL_stack_alloc(type, count)    (type*)alloca(sizeof(type)*(count))
+#define SDL_stack_alloc(type, count) (type *)alloca(sizeof(type) * (count))
 
 /**
  * Free memory previously allocated with SDL_stack_alloc.
@@ -1306,11 +1303,11 @@ extern "C" {
  */
 #define SDL_stack_free(data) ((void)(data))
 #elif !defined(SDL_DISABLE_ALLOCA)
-#define SDL_stack_alloc(type, count)    (type*)alloca(sizeof(type)*(count))
-#define SDL_stack_free(data)            ((void)(data))
+#define SDL_stack_alloc(type, count) (type *)alloca(sizeof(type) * (count))
+#define SDL_stack_free(data)         ((void)(data))
 #else
-#define SDL_stack_alloc(type, count)    (type*)SDL_malloc(sizeof(type)*(count))
-#define SDL_stack_free(data)            SDL_free(data)
+#define SDL_stack_alloc(type, count) (type *)SDL_malloc(sizeof(type) * (count))
+#define SDL_stack_free(data)         SDL_free(data)
 #endif
 
 /**
@@ -1339,7 +1336,7 @@ extern "C" {
  * \sa SDL_realloc
  * \sa SDL_aligned_alloc
  */
-extern SDL_DECLSPEC SDL_MALLOC void * SDLCALL SDL_malloc(size_t size);
+extern SDL_DECLSPEC SDL_MALLOC void *SDLCALL SDL_malloc(size_t size);
 
 /**
  * Allocate a zero-initialized array.
@@ -1364,7 +1361,7 @@ extern SDL_DECLSPEC SDL_MALLOC void * SDLCALL SDL_malloc(size_t size);
  * \sa SDL_malloc
  * \sa SDL_realloc
  */
-extern SDL_DECLSPEC SDL_MALLOC SDL_ALLOC_SIZE2(1, 2) void * SDLCALL SDL_calloc(size_t nmemb, size_t size);
+extern SDL_DECLSPEC SDL_MALLOC SDL_ALLOC_SIZE2(1, 2) void *SDLCALL SDL_calloc(size_t nmemb, size_t size);
 
 /**
  * Change the size of allocated memory.
@@ -1404,7 +1401,7 @@ extern SDL_DECLSPEC SDL_MALLOC SDL_ALLOC_SIZE2(1, 2) void * SDLCALL SDL_calloc(s
  * \sa SDL_malloc
  * \sa SDL_calloc
  */
-extern SDL_DECLSPEC SDL_ALLOC_SIZE(2) void * SDLCALL SDL_realloc(void *mem, size_t size);
+extern SDL_DECLSPEC SDL_ALLOC_SIZE(2) void *SDLCALL SDL_realloc(void *mem, size_t size);
 
 /**
  * Free allocated memory.
@@ -1503,7 +1500,7 @@ typedef void *(SDLCALL *SDL_realloc_func)(void *mem, size_t size);
  * \sa SDL_GetMemoryFunctions
  * \sa SDL_SetMemoryFunctions
  */
-typedef void (SDLCALL *SDL_free_func)(void *mem);
+typedef void(SDLCALL *SDL_free_func)(void *mem);
 
 /**
  * Get the original set of SDL memory functions.
@@ -1523,9 +1520,9 @@ typedef void (SDLCALL *SDL_free_func)(void *mem);
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC void SDLCALL SDL_GetOriginalMemoryFunctions(SDL_malloc_func *malloc_func,
-                                                            SDL_calloc_func *calloc_func,
-                                                            SDL_realloc_func *realloc_func,
-                                                            SDL_free_func *free_func);
+                                                                SDL_calloc_func *calloc_func,
+                                                                SDL_realloc_func *realloc_func,
+                                                                SDL_free_func *free_func);
 
 /**
  * Get the current set of SDL memory functions.
@@ -1545,9 +1542,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_GetOriginalMemoryFunctions(SDL_malloc_func 
  * \sa SDL_GetOriginalMemoryFunctions
  */
 extern SDL_DECLSPEC void SDLCALL SDL_GetMemoryFunctions(SDL_malloc_func *malloc_func,
-                                                    SDL_calloc_func *calloc_func,
-                                                    SDL_realloc_func *realloc_func,
-                                                    SDL_free_func *free_func);
+                                                        SDL_calloc_func *calloc_func,
+                                                        SDL_realloc_func *realloc_func,
+                                                        SDL_free_func *free_func);
 
 /**
  * Replace SDL's memory allocation functions with a custom set.
@@ -1576,9 +1573,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_GetMemoryFunctions(SDL_malloc_func *malloc_
  * \sa SDL_GetOriginalMemoryFunctions
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_SetMemoryFunctions(SDL_malloc_func malloc_func,
-                                                            SDL_calloc_func calloc_func,
-                                                            SDL_realloc_func realloc_func,
-                                                            SDL_free_func free_func);
+                                                        SDL_calloc_func calloc_func,
+                                                        SDL_realloc_func realloc_func,
+                                                        SDL_free_func free_func);
 
 /**
  * Allocate memory aligned to a specific alignment.
@@ -1602,7 +1599,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetMemoryFunctions(SDL_malloc_func malloc_f
  *
  * \sa SDL_aligned_free
  */
-extern SDL_DECLSPEC SDL_MALLOC void * SDLCALL SDL_aligned_alloc(size_t alignment, size_t size);
+extern SDL_DECLSPEC SDL_MALLOC void *SDLCALL SDL_aligned_alloc(size_t alignment, size_t size);
 
 /**
  * Free memory allocated by SDL_aligned_alloc().
@@ -1670,7 +1667,7 @@ typedef struct SDL_Environment SDL_Environment;
  * \sa SDL_SetEnvironmentVariable
  * \sa SDL_UnsetEnvironmentVariable
  */
-extern SDL_DECLSPEC SDL_Environment * SDLCALL SDL_GetEnvironment(void);
+extern SDL_DECLSPEC SDL_Environment *SDLCALL SDL_GetEnvironment(void);
 
 /**
  * Create a set of environment variables
@@ -1692,7 +1689,7 @@ extern SDL_DECLSPEC SDL_Environment * SDLCALL SDL_GetEnvironment(void);
  * \sa SDL_UnsetEnvironmentVariable
  * \sa SDL_DestroyEnvironment
  */
-extern SDL_DECLSPEC SDL_Environment * SDLCALL SDL_CreateEnvironment(bool populated);
+extern SDL_DECLSPEC SDL_Environment *SDLCALL SDL_CreateEnvironment(bool populated);
 
 /**
  * Get the value of a variable in the environment.
@@ -1712,7 +1709,7 @@ extern SDL_DECLSPEC SDL_Environment * SDLCALL SDL_CreateEnvironment(bool populat
  * \sa SDL_SetEnvironmentVariable
  * \sa SDL_UnsetEnvironmentVariable
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetEnvironmentVariable(SDL_Environment *env, const char *name);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetEnvironmentVariable(SDL_Environment *env, const char *name);
 
 /**
  * Get all variables in the environment.
@@ -1733,7 +1730,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetEnvironmentVariable(SDL_Environm
  * \sa SDL_SetEnvironmentVariable
  * \sa SDL_UnsetEnvironmentVariable
  */
-extern SDL_DECLSPEC char ** SDLCALL SDL_GetEnvironmentVariables(SDL_Environment *env);
+extern SDL_DECLSPEC char **SDLCALL SDL_GetEnvironmentVariables(SDL_Environment *env);
 
 /**
  * Set the value of a variable in the environment.
@@ -1809,7 +1806,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_DestroyEnvironment(SDL_Environment *env);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_getenv(const char *name);
+extern SDL_DECLSPEC const char *SDLCALL SDL_getenv(const char *name);
 
 /**
  * Get the value of a variable in the environment.
@@ -1833,7 +1830,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_getenv(const char *name);
  *
  * \sa SDL_getenv
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_getenv_unsafe(const char *name);
+extern SDL_DECLSPEC const char *SDLCALL SDL_getenv_unsafe(const char *name);
 
 /**
  * Set the value of a variable in the environment.
@@ -1882,7 +1879,7 @@ extern SDL_DECLSPEC int SDLCALL SDL_unsetenv_unsafe(const char *name);
  * \sa SDL_bsearch
  * \sa SDL_qsort
  */
-typedef int (SDLCALL *SDL_CompareCallback)(const void *a, const void *b);
+typedef int(SDLCALL *SDL_CompareCallback)(const void *a, const void *b);
 
 /**
  * Sort an array.
@@ -1978,7 +1975,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_qsort(void *base, size_t nmemb, size_t size
  * \sa SDL_bsearch_r
  * \sa SDL_qsort
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_bsearch(const void *key, const void *base, size_t nmemb, size_t size, SDL_CompareCallback compare);
+extern SDL_DECLSPEC void *SDLCALL SDL_bsearch(const void *key, const void *base, size_t nmemb, size_t size, SDL_CompareCallback compare);
 
 /**
  * A callback used with SDL sorting and binary search functions.
@@ -1995,7 +1992,7 @@ extern SDL_DECLSPEC void * SDLCALL SDL_bsearch(const void *key, const void *base
  * \sa SDL_qsort_r
  * \sa SDL_bsearch_r
  */
-typedef int (SDLCALL *SDL_CompareCallback_r)(void *userdata, const void *a, const void *b);
+typedef int(SDLCALL *SDL_CompareCallback_r)(void *userdata, const void *a, const void *b);
 
 /**
  * Sort an array, passing a userdata pointer to the compare function.
@@ -2106,7 +2103,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_qsort_r(void *base, size_t nmemb, size_t si
  * \sa SDL_bsearch
  * \sa SDL_qsort_r
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_bsearch_r(const void *key, const void *base, size_t nmemb, size_t size, SDL_CompareCallback_r compare, void *userdata);
+extern SDL_DECLSPEC void *SDLCALL SDL_bsearch_r(const void *key, const void *base, size_t nmemb, size_t size, SDL_CompareCallback_r compare, void *userdata);
 
 /**
  * Compute the absolute value of `x`.
@@ -2502,16 +2499,15 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_murmur3_32(const void *data, size_t len, 
  *
  * \sa SDL_memmove
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len);
+extern SDL_DECLSPEC void *SDLCALL SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len);
 
 /* Take advantage of compiler optimizations for memcpy */
 #ifndef SDL_SLOW_MEMCPY
 #ifdef SDL_memcpy
 #undef SDL_memcpy
 #endif
-#define SDL_memcpy  memcpy
+#define SDL_memcpy memcpy
 #endif
-
 
 /**
  * A macro to copy memory between objects, with basic type checking.
@@ -2537,8 +2533,10 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SD
  *
  * \since This function is available since SDL 3.2.0.
  */
-#define SDL_copyp(dst, src)                                                                 \
-    { SDL_COMPILE_TIME_ASSERT(SDL_copyp, sizeof (*(dst)) == sizeof (*(src))); }             \
+#define SDL_copyp(dst, src)                                                   \
+    {                                                                         \
+        SDL_COMPILE_TIME_ASSERT(SDL_copyp, sizeof(*(dst)) == sizeof(*(src))); \
+    }                                                                         \
     SDL_memcpy((dst), (src), sizeof(*(src)))
 
 /**
@@ -2558,7 +2556,7 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memcpy(SDL_OUT_BYTECAP(len) void *dst, SD
  *
  * \sa SDL_memcpy
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_memmove(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len);
+extern SDL_DECLSPEC void *SDLCALL SDL_memmove(SDL_OUT_BYTECAP(len) void *dst, SDL_IN_BYTECAP(len) const void *src, size_t len);
 
 /* Take advantage of compiler optimizations for memmove */
 #ifndef SDL_SLOW_MEMMOVE
@@ -2586,7 +2584,7 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memmove(SDL_OUT_BYTECAP(len) void *dst, S
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_memset(SDL_OUT_BYTECAP(len) void *dst, int c, size_t len);
+extern SDL_DECLSPEC void *SDLCALL SDL_memset(SDL_OUT_BYTECAP(len) void *dst, int c, size_t len);
 
 /**
  * Initialize all 32-bit words of buffer of memory to a specific value.
@@ -2606,14 +2604,14 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memset(SDL_OUT_BYTECAP(len) void *dst, in
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_memset4(void *dst, Uint32 val, size_t dwords);
+extern SDL_DECLSPEC void *SDLCALL SDL_memset4(void *dst, Uint32 val, size_t dwords);
 
 /* Take advantage of compiler optimizations for memset */
 #ifndef SDL_SLOW_MEMSET
 #ifdef SDL_memset
 #undef SDL_memset
 #endif
-#define SDL_memset  memset
+#define SDL_memset memset
 #endif
 
 /**
@@ -2672,7 +2670,6 @@ extern SDL_DECLSPEC void * SDLCALL SDL_memset4(void *dst, Uint32 val, size_t dwo
  * \sa SDL_zerop
  */
 #define SDL_zeroa(x) SDL_memset((x), 0, sizeof((x)))
-
 
 /**
  * Compare two buffers of memory.
@@ -2820,7 +2817,7 @@ extern SDL_DECLSPEC size_t SDLCALL SDL_wcslcat(SDL_INOUT_Z_CAP(maxlen) wchar_t *
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC wchar_t * SDLCALL SDL_wcsdup(const wchar_t *wstr);
+extern SDL_DECLSPEC wchar_t *SDLCALL SDL_wcsdup(const wchar_t *wstr);
 
 /**
  * Search a wide string for the first instance of a specific substring.
@@ -2840,7 +2837,7 @@ extern SDL_DECLSPEC wchar_t * SDLCALL SDL_wcsdup(const wchar_t *wstr);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC wchar_t * SDLCALL SDL_wcsstr(const wchar_t *haystack, const wchar_t *needle);
+extern SDL_DECLSPEC wchar_t *SDLCALL SDL_wcsstr(const wchar_t *haystack, const wchar_t *needle);
 
 /**
  * Search a wide string, up to n wide chars, for the first instance of a
@@ -2865,7 +2862,7 @@ extern SDL_DECLSPEC wchar_t * SDLCALL SDL_wcsstr(const wchar_t *haystack, const 
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC wchar_t * SDLCALL SDL_wcsnstr(const wchar_t *haystack, const wchar_t *needle, size_t maxlen);
+extern SDL_DECLSPEC wchar_t *SDLCALL SDL_wcsnstr(const wchar_t *haystack, const wchar_t *needle, size_t maxlen);
 
 /**
  * Compare two null-terminated wide strings.
@@ -3161,7 +3158,7 @@ extern SDL_DECLSPEC size_t SDLCALL SDL_strlcat(SDL_INOUT_Z_CAP(maxlen) char *dst
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_MALLOC char * SDLCALL SDL_strdup(const char *str);
+extern SDL_DECLSPEC SDL_MALLOC char *SDLCALL SDL_strdup(const char *str);
 
 /**
  * Allocate a copy of a string, up to n characters.
@@ -3186,7 +3183,7 @@ extern SDL_DECLSPEC SDL_MALLOC char * SDLCALL SDL_strdup(const char *str);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_MALLOC char * SDLCALL SDL_strndup(const char *str, size_t maxlen);
+extern SDL_DECLSPEC SDL_MALLOC char *SDLCALL SDL_strndup(const char *str, size_t maxlen);
 
 /**
  * Reverse a string's contents.
@@ -3207,7 +3204,7 @@ extern SDL_DECLSPEC SDL_MALLOC char * SDLCALL SDL_strndup(const char *str, size_
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strrev(char *str);
+extern SDL_DECLSPEC char *SDLCALL SDL_strrev(char *str);
 
 /**
  * Convert a string to uppercase.
@@ -3228,7 +3225,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strrev(char *str);
  *
  * \sa SDL_strlwr
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strupr(char *str);
+extern SDL_DECLSPEC char *SDLCALL SDL_strupr(char *str);
 
 /**
  * Convert a string to lowercase.
@@ -3249,7 +3246,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strupr(char *str);
  *
  * \sa SDL_strupr
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strlwr(char *str);
+extern SDL_DECLSPEC char *SDLCALL SDL_strlwr(char *str);
 
 /**
  * Search a string for the first instance of a specific byte.
@@ -3269,7 +3266,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strlwr(char *str);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strchr(const char *str, int c);
+extern SDL_DECLSPEC char *SDLCALL SDL_strchr(const char *str, int c);
 
 /**
  * Search a string for the last instance of a specific byte.
@@ -3288,7 +3285,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strchr(const char *str, int c);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strrchr(const char *str, int c);
+extern SDL_DECLSPEC char *SDLCALL SDL_strrchr(const char *str, int c);
 
 /**
  * Search a string for the first instance of a specific substring.
@@ -3308,7 +3305,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strrchr(const char *str, int c);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strstr(const char *haystack, const char *needle);
+extern SDL_DECLSPEC char *SDLCALL SDL_strstr(const char *haystack, const char *needle);
 
 /**
  * Search a string, up to n bytes, for the first instance of a specific
@@ -3331,7 +3328,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strstr(const char *haystack, const char *
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strnstr(const char *haystack, const char *needle, size_t maxlen);
+extern SDL_DECLSPEC char *SDLCALL SDL_strnstr(const char *haystack, const char *needle, size_t maxlen);
 
 /**
  * Search a UTF-8 string for the first instance of a specific substring,
@@ -3359,7 +3356,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strnstr(const char *haystack, const char 
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strcasestr(const char *haystack, const char *needle);
+extern SDL_DECLSPEC char *SDLCALL SDL_strcasestr(const char *haystack, const char *needle);
 
 /**
  * This works exactly like strtok_r() but doesn't require access to a C
@@ -3388,7 +3385,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_strcasestr(const char *haystack, const ch
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strtok_r(char *str, const char *delim, char **saveptr);
+extern SDL_DECLSPEC char *SDLCALL SDL_strtok_r(char *str, const char *delim, char **saveptr);
 
 /**
  * Count the number of codepoints in a UTF-8 string.
@@ -3477,7 +3474,7 @@ extern SDL_DECLSPEC size_t SDLCALL SDL_utf8strnlen(const char *str, size_t bytes
  * \sa SDL_ltoa
  * \sa SDL_lltoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_itoa(int value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_itoa(int value, char *str, int radix);
 
 /**
  * Convert an unsigned integer into a string.
@@ -3505,7 +3502,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_itoa(int value, char *str, int radix);
  * \sa SDL_ultoa
  * \sa SDL_ulltoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_uitoa(unsigned int value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_uitoa(unsigned int value, char *str, int radix);
 
 /**
  * Convert a long integer into a string.
@@ -3533,7 +3530,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_uitoa(unsigned int value, char *str, int 
  * \sa SDL_itoa
  * \sa SDL_lltoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_ltoa(long value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_ltoa(long value, char *str, int radix);
 
 /**
  * Convert an unsigned long integer into a string.
@@ -3561,7 +3558,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_ltoa(long value, char *str, int radix);
  * \sa SDL_uitoa
  * \sa SDL_ulltoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_ultoa(unsigned long value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_ultoa(unsigned long value, char *str, int radix);
 
 #ifndef SDL_NOLONGLONG
 
@@ -3591,7 +3588,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_ultoa(unsigned long value, char *str, int
  * \sa SDL_itoa
  * \sa SDL_ltoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_lltoa(long long value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_lltoa(long long value, char *str, int radix);
 
 /**
  * Convert an unsigned long long integer into a string.
@@ -3619,7 +3616,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_lltoa(long long value, char *str, int rad
  * \sa SDL_uitoa
  * \sa SDL_ultoa
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_ulltoa(unsigned long long value, char *str, int radix);
+extern SDL_DECLSPEC char *SDLCALL SDL_ulltoa(unsigned long long value, char *str, int radix);
 #endif
 
 /**
@@ -3911,7 +3908,6 @@ extern SDL_DECLSPEC int SDLCALL SDL_strncmp(const char *str1, const char *str2, 
  */
 extern SDL_DECLSPEC int SDLCALL SDL_strcasecmp(const char *str1, const char *str2);
 
-
 /**
  * Compare two UTF-8 strings, case-insensitively, up to a number of bytes.
  *
@@ -3967,7 +3963,7 @@ extern SDL_DECLSPEC int SDLCALL SDL_strncasecmp(const char *str1, const char *st
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_strpbrk(const char *str, const char *breakset);
+extern SDL_DECLSPEC char *SDLCALL SDL_strpbrk(const char *str, const char *breakset);
 
 /**
  * The Unicode REPLACEMENT CHARACTER codepoint.
@@ -4087,7 +4083,7 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_StepBackUTF8(const char *start, const cha
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_UCS4ToUTF8(Uint32 codepoint, char *dst);
+extern SDL_DECLSPEC char *SDLCALL SDL_UCS4ToUTF8(Uint32 codepoint, char *dst);
 
 /**
  * This works exactly like sscanf() but doesn't require access to a C runtime.
@@ -4477,7 +4473,7 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_rand_bits_r(Uint64 *state);
  *
  * \sa SDL_PI_F
  */
-#define SDL_PI_D   3.141592653589793238462643383279502884       /**< pi (double) */
+#define SDL_PI_D 3.141592653589793238462643383279502884 /**< pi (double) */
 #endif
 
 #ifndef SDL_PI_F
@@ -4489,7 +4485,7 @@ extern SDL_DECLSPEC Uint32 SDLCALL SDL_rand_bits_r(Uint64 *state);
  *
  * \sa SDL_PI_D
  */
-#define SDL_PI_F   3.141592653589793238462643383279502884F      /**< pi (float) */
+#define SDL_PI_F 3.141592653589793238462643383279502884F /**< pi (float) */
 #endif
 
 /**
@@ -5832,7 +5828,7 @@ typedef struct SDL_iconv_data_t *SDL_iconv_t;
  * \sa SDL_iconv_string
  */
 extern SDL_DECLSPEC SDL_iconv_t SDLCALL SDL_iconv_open(const char *tocode,
-                                                   const char *fromcode);
+                                                       const char *fromcode);
 
 /**
  * This function frees a context used for character set conversion.
@@ -5889,14 +5885,13 @@ extern SDL_DECLSPEC int SDLCALL SDL_iconv_close(SDL_iconv_t cd);
  * \sa SDL_iconv_string
  */
 extern SDL_DECLSPEC size_t SDLCALL SDL_iconv(SDL_iconv_t cd, const char **inbuf,
-                                         size_t *inbytesleft, char **outbuf,
-                                         size_t *outbytesleft);
+                                             size_t *inbytesleft, char **outbuf,
+                                             size_t *outbytesleft);
 
-#define SDL_ICONV_ERROR     (size_t)-1  /**< Generic error. Check SDL_GetError()? */
-#define SDL_ICONV_E2BIG     (size_t)-2  /**< Output buffer was too small. */
-#define SDL_ICONV_EILSEQ    (size_t)-3  /**< Invalid input sequence was encountered. */
-#define SDL_ICONV_EINVAL    (size_t)-4  /**< Incomplete input sequence was encountered. */
-
+#define SDL_ICONV_ERROR  (size_t)-1 /**< Generic error. Check SDL_GetError()? */
+#define SDL_ICONV_E2BIG  (size_t)-2 /**< Output buffer was too small. */
+#define SDL_ICONV_EILSEQ (size_t)-3 /**< Invalid input sequence was encountered. */
+#define SDL_ICONV_EINVAL (size_t)-4 /**< Incomplete input sequence was encountered. */
 
 /**
  * Helper function to convert a string's encoding in one call.
@@ -5925,10 +5920,10 @@ extern SDL_DECLSPEC size_t SDLCALL SDL_iconv(SDL_iconv_t cd, const char **inbuf,
  * \sa SDL_iconv_close
  * \sa SDL_iconv
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_iconv_string(const char *tocode,
-                                               const char *fromcode,
-                                               const char *inbuf,
-                                               size_t inbytesleft);
+extern SDL_DECLSPEC char *SDLCALL SDL_iconv_string(const char *tocode,
+                                                   const char *fromcode,
+                                                   const char *inbuf,
+                                                   size_t inbytesleft);
 
 /* Some helper macros for common SDL_iconv_string cases... */
 
@@ -5946,7 +5941,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_iconv_string(const char *tocode,
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_iconv_utf8_locale(S)    SDL_iconv_string("", "UTF-8", S, SDL_strlen(S)+1)
+#define SDL_iconv_utf8_locale(S) SDL_iconv_string("", "UTF-8", S, SDL_strlen(S) + 1)
 
 /**
  * Convert a UTF-8 string to UCS-2.
@@ -5962,7 +5957,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_iconv_string(const char *tocode,
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_iconv_utf8_ucs2(S)      SDL_reinterpret_cast(Uint16 *, SDL_iconv_string("UCS-2", "UTF-8", S, SDL_strlen(S)+1))
+#define SDL_iconv_utf8_ucs2(S) SDL_reinterpret_cast(Uint16 *, SDL_iconv_string("UCS-2", "UTF-8", S, SDL_strlen(S) + 1))
 
 /**
  * Convert a UTF-8 string to UCS-4.
@@ -5978,7 +5973,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_iconv_string(const char *tocode,
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_iconv_utf8_ucs4(S)      SDL_reinterpret_cast(Uint32 *, SDL_iconv_string("UCS-4", "UTF-8", S, SDL_strlen(S)+1))
+#define SDL_iconv_utf8_ucs4(S) SDL_reinterpret_cast(Uint32 *, SDL_iconv_string("UCS-4", "UTF-8", S, SDL_strlen(S) + 1))
 
 /**
  * Convert a wchar_t string to UTF-8.
@@ -5994,8 +5989,7 @@ extern SDL_DECLSPEC char * SDLCALL SDL_iconv_string(const char *tocode,
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_iconv_wchar_utf8(S)     SDL_iconv_string("UTF-8", "WCHAR_T", SDL_reinterpret_cast(const char *, S), (SDL_wcslen(S)+1)*sizeof(wchar_t))
-
+#define SDL_iconv_wchar_utf8(S) SDL_iconv_string("UTF-8", "WCHAR_T", SDL_reinterpret_cast(const char *, S), (SDL_wcslen(S) + 1) * sizeof(wchar_t))
 
 /* force builds using Clang's static analysis tools to use literal C runtime
    here, since there are possibly tests that are ineffective otherwise. */
@@ -6035,10 +6029,10 @@ char *strdup(const char *str);
 #include <stdio.h>
 #include <stdlib.h>
 
-#define SDL_malloc malloc
-#define SDL_calloc calloc
+#define SDL_malloc  malloc
+#define SDL_calloc  calloc
 #define SDL_realloc realloc
-#define SDL_free free
+#define SDL_free    free
 #ifndef SDL_memcpy
 #define SDL_memcpy memcpy
 #endif
@@ -6048,31 +6042,31 @@ char *strdup(const char *str);
 #ifndef SDL_memset
 #define SDL_memset memset
 #endif
-#define SDL_memcmp memcmp
-#define SDL_strlcpy strlcpy
-#define SDL_strlcat strlcat
-#define SDL_strlen strlen
-#define SDL_wcslen wcslen
-#define SDL_wcslcpy wcslcpy
-#define SDL_wcslcat wcslcat
-#define SDL_strdup strdup
-#define SDL_wcsdup wcsdup
-#define SDL_strchr strchr
-#define SDL_strrchr strrchr
-#define SDL_strstr strstr
-#define SDL_wcsstr wcsstr
-#define SDL_strtok_r strtok_r
-#define SDL_strcmp strcmp
-#define SDL_wcscmp wcscmp
-#define SDL_strncmp strncmp
-#define SDL_wcsncmp wcsncmp
-#define SDL_strcasecmp strcasecmp
+#define SDL_memcmp      memcmp
+#define SDL_strlcpy     strlcpy
+#define SDL_strlcat     strlcat
+#define SDL_strlen      strlen
+#define SDL_wcslen      wcslen
+#define SDL_wcslcpy     wcslcpy
+#define SDL_wcslcat     wcslcat
+#define SDL_strdup      strdup
+#define SDL_wcsdup      wcsdup
+#define SDL_strchr      strchr
+#define SDL_strrchr     strrchr
+#define SDL_strstr      strstr
+#define SDL_wcsstr      wcsstr
+#define SDL_strtok_r    strtok_r
+#define SDL_strcmp      strcmp
+#define SDL_wcscmp      wcscmp
+#define SDL_strncmp     strncmp
+#define SDL_wcsncmp     wcsncmp
+#define SDL_strcasecmp  strcasecmp
 #define SDL_strncasecmp strncasecmp
-#define SDL_strpbrk strpbrk
-#define SDL_sscanf sscanf
-#define SDL_vsscanf vsscanf
-#define SDL_snprintf snprintf
-#define SDL_vsnprintf vsnprintf
+#define SDL_strpbrk     strpbrk
+#define SDL_sscanf      sscanf
+#define SDL_vsscanf     vsscanf
+#define SDL_snprintf    snprintf
+#define SDL_vsnprintf   vsnprintf
 #endif
 
 /**

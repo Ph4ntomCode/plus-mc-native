@@ -71,27 +71,37 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
       return true;
     };
     if (flag == "--java-home") {
-      if (!next(&args->java_home)) return false;
+      if (!next(&args->java_home))
+        return false;
     } else if (flag == "--bridge-jar") {
-      if (!next(&args->bridge_jar)) return false;
+      if (!next(&args->bridge_jar))
+        return false;
     } else if (flag == "--paper-boot-jar") {
-      if (!next(&args->paper_boot_jar)) return false;
+      if (!next(&args->paper_boot_jar))
+        return false;
     } else if (flag == "--server-jar") {
-      if (!next(&args->server_jar)) return false;
+      if (!next(&args->server_jar))
+        return false;
     } else if (flag == "--libraries") {
-      if (!next(&args->libraries)) return false;
+      if (!next(&args->libraries))
+        return false;
     } else if (flag == "--patch-dir") {
-      if (!next(&args->patch_dir)) return false;
+      if (!next(&args->patch_dir))
+        return false;
     } else if (flag == "--plugins") {
-      if (!next(&args->plugins_dir)) return false;
+      if (!next(&args->plugins_dir))
+        return false;
     } else if (flag == "--data-dir") {
-      if (!next(&args->data_dir)) return false;
+      if (!next(&args->data_dir))
+        return false;
     } else if (flag == "--status-port") {
       std::string value;
-      if (!next(&value)) return false;
+      if (!next(&value))
+        return false;
       try {
         const long port = std::stol(value);
-        if (port < 0 || port > 65535) throw std::out_of_range(value);
+        if (port < 0 || port > 65535)
+          throw std::out_of_range(value);
         args->status_port = static_cast<int>(port);
         args->status_enabled = true;
       } catch (...) {
@@ -100,7 +110,8 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
       }
     } else if (flag == "--ping-timeout-ms") {
       std::string value;
-      if (!next(&value)) return false;
+      if (!next(&value))
+        return false;
       try {
         args->ping_timeout_ms = std::stol(value);
       } catch (...) {
@@ -109,7 +120,8 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
       }
     } else if (flag == "--ping-queue-cap") {
       std::string value;
-      if (!next(&value)) return false;
+      if (!next(&value))
+        return false;
       try {
         args->ping_queue_cap = std::stol(value);
       } catch (...) {
@@ -118,7 +130,8 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
       }
     } else if (flag == "--hold-ms") {
       std::string value;
-      if (!next(&value)) return false;
+      if (!next(&value))
+        return false;
       try {
         args->hold_ms = std::stol(value);
       } catch (...) {
@@ -130,9 +143,9 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
       return false;
     }
   }
-  if (args->java_home.empty() || args->bridge_jar.empty() ||
-      args->paper_boot_jar.empty() || args->server_jar.empty() ||
-      args->libraries.empty() || args->patch_dir.empty() || args->data_dir.empty()) {
+  if (args->java_home.empty() || args->bridge_jar.empty() || args->paper_boot_jar.empty() ||
+      args->server_jar.empty() || args->libraries.empty() || args->patch_dir.empty() ||
+      args->data_dir.empty()) {
     *error = "missing a required argument";
     return false;
   }
@@ -151,7 +164,7 @@ bool parse(int argc, char** argv, Args* args, std::string* error) {
   return true;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
   Args args;
@@ -203,18 +216,17 @@ int main(int argc, char** argv) {
     // never held forever.
     const auto ping_timeout = std::chrono::milliseconds(args.ping_timeout_ms);
     const auto ping_queue_cap = static_cast<std::size_t>(args.ping_queue_cap);
-    mc::server::StatusMotdProvider motd_provider =
-        [&host, ping_timeout, ping_queue_cap](const mc::server::StatusInfo& info) {
-          std::string motd;
-          std::string ping_error;
-          if (!host.paper_ping(info.motd, info.online_players, info.max_players,
-                               info.protocol, info.version_name, ping_timeout,
-                               ping_queue_cap, &motd, &ping_error)) {
-            std::cerr << "plusmc-paper-host: ping bridge failed: " << ping_error << "\n";
-            return info.motd;
-          }
-          return motd;
-        };
+    mc::server::StatusMotdProvider motd_provider = [&host, ping_timeout, ping_queue_cap](
+                                                       const mc::server::StatusInfo& info) {
+      std::string motd;
+      std::string ping_error;
+      if (!host.paper_ping(info.motd, info.online_players, info.max_players, info.protocol,
+                           info.version_name, ping_timeout, ping_queue_cap, &motd, &ping_error)) {
+        std::cerr << "plusmc-paper-host: ping bridge failed: " << ping_error << "\n";
+        return info.motd;
+      }
+      return motd;
+    };
     mc::net::TcpServer::Options options;
     options.host = "127.0.0.1";
     options.port = static_cast<uint16_t>(args.status_port);
@@ -222,8 +234,7 @@ int main(int argc, char** argv) {
       mc::server::run_status_session(connection, info, motd_provider);
     };
     if (!status_server.start(std::move(options))) {
-      std::cerr << "plusmc-paper-host: status listener failed on port "
-                << args.status_port << "\n";
+      std::cerr << "plusmc-paper-host: status listener failed on port " << args.status_port << "\n";
       host.stop_paper(&status, &error);
       host.stop();
       return 1;
@@ -232,11 +243,10 @@ int main(int argc, char** argv) {
               << " ping_timeout_ms=" << args.ping_timeout_ms
               << " ping_queue_cap=" << args.ping_queue_cap << std::endl;
     std::string probe;
-    if (host.paper_ping("SENTINEL-MOTD-plusmc", 0, 20, 777, "26.3", ping_timeout,
-                        ping_queue_cap, &probe, &error)) {
-      std::cout << "BRIDGE-PING-PROBE changed="
-                << (probe != "SENTINEL-MOTD-plusmc") << " bytes=" << probe.size()
-                << std::endl;
+    if (host.paper_ping("SENTINEL-MOTD-plusmc", 0, 20, 777, "26.3", ping_timeout, ping_queue_cap,
+                        &probe, &error)) {
+      std::cout << "BRIDGE-PING-PROBE changed=" << (probe != "SENTINEL-MOTD-plusmc")
+                << " bytes=" << probe.size() << std::endl;
     } else {
       std::cerr << "plusmc-paper-host: ping probe failed: " << error << "\n";
     }
@@ -244,7 +254,8 @@ int main(int argc, char** argv) {
 
   std::this_thread::sleep_for(std::chrono::milliseconds(args.hold_ms));
 
-  if (args.status_enabled) status_server.shutdown();
+  if (args.status_enabled)
+    status_server.shutdown();
 
   if (!host.stop_paper(&status, &error)) {
     std::cerr << "plusmc-paper-host: Paper stop failed: " << error << "\n";

@@ -56,8 +56,7 @@ const pmc_plugin* make_descriptor(bool partial_tail = false) {
   SYSTEM_INFO info{};
   GetSystemInfo(&info);
   const std::size_t page_size = info.dwPageSize;
-  void* mapping = VirtualAlloc(nullptr, page_size * 2, MEM_RESERVE | MEM_COMMIT,
-                               PAGE_READWRITE);
+  void* mapping = VirtualAlloc(nullptr, page_size * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
   if (mapping == nullptr)
     return nullptr;
   DWORD previous = 0;
@@ -69,8 +68,8 @@ const pmc_plugin* make_descriptor(bool partial_tail = false) {
   if (page <= 0)
     return nullptr;
   const std::size_t page_size = static_cast<std::size_t>(page);
-  void* mapping = mmap(nullptr, page_size * 2, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void* mapping =
+      mmap(nullptr, page_size * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (mapping == MAP_FAILED)
     return nullptr;
   auto* guard = static_cast<char*>(mapping) + page_size;

@@ -53,10 +53,10 @@
 #ifndef SDL_main_h_
 #define SDL_main_h_
 
-#include <SDL3/SDL_platform_defines.h>
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_platform_defines.h>
+#include <SDL3/SDL_stdinc.h>
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -139,98 +139,97 @@
 #endif
 
 #if defined(__has_include)
-    #if __has_include("SDL_main_private.h") && __has_include("SDL_main_impl_private.h")
-        #define SDL_PLATFORM_PRIVATE_MAIN
-    #endif
+#if __has_include("SDL_main_private.h") && __has_include("SDL_main_impl_private.h")
+#define SDL_PLATFORM_PRIVATE_MAIN
+#endif
 #endif
 
 #ifndef SDL_MAIN_HANDLED
-    #if defined(SDL_PLATFORM_PRIVATE_MAIN)
-        /* Private platforms may have their own ideas about entry points. */
-        #include "SDL_main_private.h"
+#if defined(SDL_PLATFORM_PRIVATE_MAIN)
+/* Private platforms may have their own ideas about entry points. */
+#include "SDL_main_private.h"
 
-    #elif defined(SDL_PLATFORM_WIN32)
-        /* On Windows SDL provides WinMain(), which parses the command line and passes
-           the arguments to your main function.
+#elif defined(SDL_PLATFORM_WIN32)
+/* On Windows SDL provides WinMain(), which parses the command line and passes
+   the arguments to your main function.
 
-           If you provide your own WinMain(), you may define SDL_MAIN_HANDLED
-         */
-        #define SDL_MAIN_AVAILABLE
+   If you provide your own WinMain(), you may define SDL_MAIN_HANDLED
+ */
+#define SDL_MAIN_AVAILABLE
 
-    #elif defined(SDL_PLATFORM_GDK)
-        /* On GDK, SDL provides a main function that initializes the game runtime.
+#elif defined(SDL_PLATFORM_GDK)
+/* On GDK, SDL provides a main function that initializes the game runtime.
 
-           If you prefer to write your own WinMain-function instead of having SDL
-           provide one that calls your main() function,
-           #define SDL_MAIN_HANDLED before #include'ing SDL_main.h
-           and call the SDL_RunApp function from your entry point.
-        */
-        #define SDL_MAIN_NEEDED
+   If you prefer to write your own WinMain-function instead of having SDL
+   provide one that calls your main() function,
+   #define SDL_MAIN_HANDLED before #include'ing SDL_main.h
+   and call the SDL_RunApp function from your entry point.
+*/
+#define SDL_MAIN_NEEDED
 
-    #elif defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)
-        /* On iOS and tvOS SDL provides a main function that creates an application delegate and starts the application run loop.
+#elif defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)
+/* On iOS and tvOS SDL provides a main function that creates an application delegate and starts the application run loop.
 
-           To use it, just #include <SDL3/SDL_main.h> in the source file that contains your main() function.
+   To use it, just #include <SDL3/SDL_main.h> in the source file that contains your main() function.
 
-           See src/video/uikit/SDL_uikitappdelegate.m for more details.
-         */
-        #define SDL_MAIN_NEEDED
+   See src/video/uikit/SDL_uikitappdelegate.m for more details.
+ */
+#define SDL_MAIN_NEEDED
 
-    #elif defined(SDL_PLATFORM_ANDROID)
-        /* On Android SDL provides a Java class in SDLActivity.java that is the
-           main activity entry point.
+#elif defined(SDL_PLATFORM_ANDROID)
+/* On Android SDL provides a Java class in SDLActivity.java that is the
+   main activity entry point.
 
-           See docs/README-android.md for more details on extending that class.
-         */
-        #define SDL_MAIN_NEEDED
+   See docs/README-android.md for more details on extending that class.
+ */
+#define SDL_MAIN_NEEDED
 
-        /* As this is launched from Java, the real entry point (main() function)
-           is outside of the the binary built from this code.
-           This define makes sure that, unlike on other platforms, SDL_main.h
-           and SDL_main_impl.h export an `SDL_main()` function (to be called
-           from Java), but don't implement a native `int main(int argc, char* argv[])`
-           or similar.
-         */
-        #define SDL_MAIN_EXPORTED
+/* As this is launched from Java, the real entry point (main() function)
+   is outside of the the binary built from this code.
+   This define makes sure that, unlike on other platforms, SDL_main.h
+   and SDL_main_impl.h export an `SDL_main()` function (to be called
+   from Java), but don't implement a native `int main(int argc, char* argv[])`
+   or similar.
+ */
+#define SDL_MAIN_EXPORTED
 
-    #elif defined(SDL_PLATFORM_EMSCRIPTEN)
-        /* On Emscripten, SDL provides a main function that converts URL
-           parameters that start with "SDL_" to environment variables, so
-           they can be used as SDL hints, etc.
+#elif defined(SDL_PLATFORM_EMSCRIPTEN)
+/* On Emscripten, SDL provides a main function that converts URL
+   parameters that start with "SDL_" to environment variables, so
+   they can be used as SDL hints, etc.
 
-           This is 100% optional, so if you don't want this to happen, you may
-           define SDL_MAIN_HANDLED
-         */
-        #define SDL_MAIN_AVAILABLE
+   This is 100% optional, so if you don't want this to happen, you may
+   define SDL_MAIN_HANDLED
+ */
+#define SDL_MAIN_AVAILABLE
 
-    #elif defined(SDL_PLATFORM_PSP)
-        /* On PSP SDL provides a main function that sets the module info,
-           activates the GPU and starts the thread required to be able to exit
-           the software.
+#elif defined(SDL_PLATFORM_PSP)
+/* On PSP SDL provides a main function that sets the module info,
+   activates the GPU and starts the thread required to be able to exit
+   the software.
 
-           If you provide this yourself, you may define SDL_MAIN_HANDLED
-         */
-        #define SDL_MAIN_AVAILABLE
+   If you provide this yourself, you may define SDL_MAIN_HANDLED
+ */
+#define SDL_MAIN_AVAILABLE
 
-    #elif defined(SDL_PLATFORM_PS2)
-        #define SDL_MAIN_AVAILABLE
+#elif defined(SDL_PLATFORM_PS2)
+#define SDL_MAIN_AVAILABLE
 
-        #define SDL_PS2_SKIP_IOP_RESET() \
-           void reset_IOP(); \
-           void reset_IOP() {}
+#define SDL_PS2_SKIP_IOP_RESET() \
+    void reset_IOP();            \
+    void reset_IOP() {}
 
-    #elif defined(SDL_PLATFORM_3DS)
-        /*
-          On N3DS, SDL provides a main function that sets up the screens
-          and storage.
+#elif defined(SDL_PLATFORM_3DS)
+/*
+  On N3DS, SDL provides a main function that sets up the screens
+  and storage.
 
-          If you provide this yourself, you may define SDL_MAIN_HANDLED
-        */
-        #define SDL_MAIN_AVAILABLE
+  If you provide this yourself, you may define SDL_MAIN_HANDLED
+*/
+#define SDL_MAIN_AVAILABLE
 
-    #endif
+#endif
 #endif /* SDL_MAIN_HANDLED */
-
 
 #ifdef SDL_WIKI_DOCUMENTATION_SECTION
 
@@ -253,7 +252,7 @@
 #elif defined(SDL_MAIN_EXPORTED)
 /* We need to export SDL_main so it can be launched from external code,
    like SDLActivity.java on Android */
-#define SDLMAIN_DECLSPEC    SDL_DECLSPEC
+#define SDLMAIN_DECLSPEC SDL_DECLSPEC
 #else
 /* usually this is empty */
 #define SDLMAIN_DECLSPEC
@@ -263,8 +262,8 @@
 #define main SDL_main
 #endif
 
-#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_begin_code.h>
+#include <SDL3/SDL_init.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -482,8 +481,7 @@ extern SDLMAIN_DECLSPEC SDL_AppResult SDLCALL SDL_AppEvent(void *appstate, SDL_E
  */
 extern SDLMAIN_DECLSPEC void SDLCALL SDL_AppQuit(void *appstate, SDL_AppResult result);
 
-#endif  /* SDL_MAIN_USE_CALLBACKS */
-
+#endif /* SDL_MAIN_USE_CALLBACKS */
 
 /**
  * The prototype for the application's main() function
@@ -496,7 +494,7 @@ extern SDLMAIN_DECLSPEC void SDLCALL SDL_AppQuit(void *appstate, SDL_AppResult r
  *
  * \since This datatype is available since SDL 3.2.0.
  */
-typedef int (SDLCALL *SDL_main_func)(int argc, char *argv[]);
+typedef int(SDLCALL *SDL_main_func)(int argc, char *argv[]);
 
 /**
  * An app-supplied function for program entry.
@@ -608,7 +606,6 @@ extern SDL_DECLSPEC int SDLCALL SDL_RunApp(int argc, char *argv[], SDL_main_func
  */
 extern SDL_DECLSPEC int SDLCALL SDL_EnterAppMainCallbacks(int argc, char *argv[], SDL_AppInit_func appinit, SDL_AppIterate_func appiter, SDL_AppEvent_func appevent, SDL_AppQuit_func appquit);
 
-
 #if defined(SDL_PLATFORM_WINDOWS)
 
 /**
@@ -694,11 +691,11 @@ extern SDL_DECLSPEC void SDLCALL SDL_GDKSuspendComplete(void);
 #include <SDL3/SDL_close_code.h>
 
 #if !defined(SDL_MAIN_HANDLED) && !defined(SDL_MAIN_NOIMPL)
-    /* include header-only SDL_main implementations */
-    #if defined(SDL_MAIN_USE_CALLBACKS) || defined(SDL_MAIN_NEEDED) || defined(SDL_MAIN_AVAILABLE)
-        /* platforms which main (-equivalent) can be implemented in plain C */
-        #include <SDL3/SDL_main_impl.h>
-    #endif
+/* include header-only SDL_main implementations */
+#if defined(SDL_MAIN_USE_CALLBACKS) || defined(SDL_MAIN_NEEDED) || defined(SDL_MAIN_AVAILABLE)
+/* platforms which main (-equivalent) can be implemented in plain C */
+#include <SDL3/SDL_main_impl.h>
+#endif
 #endif
 
 #endif /* SDL_main_h_ */

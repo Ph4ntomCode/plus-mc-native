@@ -113,13 +113,12 @@
  * Note that the SDL haptic subsystem is not thread-safe.
  */
 
-
 #ifndef SDL_haptic_h_
 #define SDL_haptic_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_joystick.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -160,8 +159,7 @@ typedef struct SDL_Haptic SDL_Haptic;
  *
  * \sa SDL_RunHapticEffect
  */
-#define SDL_HAPTIC_INFINITY   4294967295U
-
+#define SDL_HAPTIC_INFINITY 4294967295U
 
 /**
  *  \name Haptic features
@@ -189,7 +187,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticCondition
  */
-#define SDL_HAPTIC_CONSTANT     (1u<<0)
+#define SDL_HAPTIC_CONSTANT (1u << 0)
 
 /**
  * Sine wave effect supported.
@@ -200,7 +198,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticPeriodic
  */
-#define SDL_HAPTIC_SINE         (1u<<1)
+#define SDL_HAPTIC_SINE (1u << 1)
 
 /**
  * Square wave effect supported.
@@ -211,7 +209,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticPeriodic
  */
-#define SDL_HAPTIC_SQUARE       (1u<<2)
+#define SDL_HAPTIC_SQUARE (1u << 2)
 
 /**
  * Triangle wave effect supported.
@@ -222,7 +220,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticPeriodic
  */
-#define SDL_HAPTIC_TRIANGLE     (1u<<3)
+#define SDL_HAPTIC_TRIANGLE (1u << 3)
 
 /**
  * Sawtoothup wave effect supported.
@@ -233,7 +231,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticPeriodic
  */
-#define SDL_HAPTIC_SAWTOOTHUP   (1u<<4)
+#define SDL_HAPTIC_SAWTOOTHUP (1u << 4)
 
 /**
  * Sawtoothdown wave effect supported.
@@ -244,7 +242,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticPeriodic
  */
-#define SDL_HAPTIC_SAWTOOTHDOWN (1u<<5)
+#define SDL_HAPTIC_SAWTOOTHDOWN (1u << 5)
 
 /**
  * Ramp effect supported.
@@ -255,7 +253,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticRamp
  */
-#define SDL_HAPTIC_RAMP         (1u<<6)
+#define SDL_HAPTIC_RAMP (1u << 6)
 
 /**
  * Spring effect supported - uses axes position.
@@ -267,7 +265,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticCondition
  */
-#define SDL_HAPTIC_SPRING       (1u<<7)
+#define SDL_HAPTIC_SPRING (1u << 7)
 
 /**
  * Damper effect supported - uses axes velocity.
@@ -279,7 +277,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticCondition
  */
-#define SDL_HAPTIC_DAMPER       (1u<<8)
+#define SDL_HAPTIC_DAMPER (1u << 8)
 
 /**
  * Inertia effect supported - uses axes acceleration.
@@ -291,7 +289,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticCondition
  */
-#define SDL_HAPTIC_INERTIA      (1u<<9)
+#define SDL_HAPTIC_INERTIA (1u << 9)
 
 /**
  * Friction effect supported - uses axes movement.
@@ -303,7 +301,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticCondition
  */
-#define SDL_HAPTIC_FRICTION     (1u<<10)
+#define SDL_HAPTIC_FRICTION (1u << 10)
 
 /**
  * Left/Right effect supported.
@@ -314,28 +312,28 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_HapticLeftRight
  */
-#define SDL_HAPTIC_LEFTRIGHT    (1u<<11)
+#define SDL_HAPTIC_LEFTRIGHT (1u << 11)
 
 /**
  * Reserved for future use.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_HAPTIC_RESERVED1    (1u<<12)
+#define SDL_HAPTIC_RESERVED1 (1u << 12)
 
 /**
  * Reserved for future use.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_HAPTIC_RESERVED2    (1u<<13)
+#define SDL_HAPTIC_RESERVED2 (1u << 13)
 
 /**
  * Reserved for future use.
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_HAPTIC_RESERVED3    (1u<<14)
+#define SDL_HAPTIC_RESERVED3 (1u << 14)
 
 /**
  * Custom effect is supported.
@@ -344,9 +342,9 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_HAPTIC_CUSTOM       (1u<<15)
+#define SDL_HAPTIC_CUSTOM (1u << 15)
 
-/* @} *//* Haptic effects */
+/* @} */ /* Haptic effects */
 
 /* These last few are features the device has, not effects */
 
@@ -359,7 +357,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_SetHapticGain
  */
-#define SDL_HAPTIC_GAIN       (1u<<16)
+#define SDL_HAPTIC_GAIN (1u << 16)
 
 /**
  * Device can set autocenter.
@@ -370,7 +368,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_SetHapticAutocenter
  */
-#define SDL_HAPTIC_AUTOCENTER (1u<<17)
+#define SDL_HAPTIC_AUTOCENTER (1u << 17)
 
 /**
  * Device can be queried for effect status.
@@ -381,7 +379,7 @@ typedef Uint16 SDL_HapticEffectType;
  *
  * \sa SDL_GetHapticEffectStatus
  */
-#define SDL_HAPTIC_STATUS     (1u<<18)
+#define SDL_HAPTIC_STATUS (1u << 18)
 
 /**
  * Device can be paused.
@@ -393,8 +391,7 @@ typedef Uint16 SDL_HapticEffectType;
  * \sa SDL_PauseHaptic
  * \sa SDL_ResumeHaptic
  */
-#define SDL_HAPTIC_PAUSE      (1u<<19)
-
+#define SDL_HAPTIC_PAUSE (1u << 19)
 
 /**
  * \name Direction encodings
@@ -413,7 +410,7 @@ typedef Uint8 SDL_HapticDirectionType;
  *
  * \sa SDL_HapticDirection
  */
-#define SDL_HAPTIC_POLAR      0
+#define SDL_HAPTIC_POLAR 0
 
 /**
  * Uses cartesian coordinates for the direction.
@@ -422,7 +419,7 @@ typedef Uint8 SDL_HapticDirectionType;
  *
  * \sa SDL_HapticDirection
  */
-#define SDL_HAPTIC_CARTESIAN  1
+#define SDL_HAPTIC_CARTESIAN 1
 
 /**
  * Uses spherical coordinates for the direction.
@@ -431,7 +428,7 @@ typedef Uint8 SDL_HapticDirectionType;
  *
  * \sa SDL_HapticDirection
  */
-#define SDL_HAPTIC_SPHERICAL  2
+#define SDL_HAPTIC_SPHERICAL 2
 
 /**
  * Use this value to play an effect on the steering wheel axis.
@@ -445,10 +442,9 @@ typedef Uint8 SDL_HapticDirectionType;
  */
 #define SDL_HAPTIC_STEERING_AXIS 3
 
-/* @} *//* Direction encodings */
+/* @} */ /* Direction encodings */
 
-/* @} *//* Haptic features */
-
+/* @} */ /* Haptic features */
 
 /**
  * ID for haptic effects.
@@ -458,7 +454,6 @@ typedef Uint8 SDL_HapticDirectionType;
  * \sa SDL_CreateHapticEffect
  */
 typedef int SDL_HapticEffectID;
-
 
 /**
  * Structure that represents a haptic direction.
@@ -565,10 +560,9 @@ typedef int SDL_HapticEffectID;
  */
 typedef struct SDL_HapticDirection
 {
-    SDL_HapticDirectionType type;  /**< The type of encoding. */
-    Sint32 dir[3];                 /**< The encoded direction. */
+    SDL_HapticDirectionType type; /**< The type of encoding. */
+    Sint32 dir[3];                /**< The encoded direction. */
 } SDL_HapticDirection;
-
 
 /**
  * A structure containing a template for a Constant effect.
@@ -586,25 +580,25 @@ typedef struct SDL_HapticDirection
 typedef struct SDL_HapticConstant
 {
     /* Header */
-    SDL_HapticEffectType type;      /**< SDL_HAPTIC_CONSTANT */
-    SDL_HapticDirection direction;  /**< Direction of the effect. */
+    SDL_HapticEffectType type;     /**< SDL_HAPTIC_CONSTANT */
+    SDL_HapticDirection direction; /**< Direction of the effect. */
 
     /* Replay */
-    Uint32 length;          /**< Duration of the effect. */
-    Uint16 delay;           /**< Delay before starting the effect. */
+    Uint32 length; /**< Duration of the effect. */
+    Uint16 delay;  /**< Delay before starting the effect. */
 
     /* Trigger */
-    Uint16 button;          /**< Button that triggers the effect. */
-    Uint16 interval;        /**< How soon it can be triggered again after button. */
+    Uint16 button;   /**< Button that triggers the effect. */
+    Uint16 interval; /**< How soon it can be triggered again after button. */
 
     /* Constant */
-    Sint16 level;           /**< Strength of the constant effect. */
+    Sint16 level; /**< Strength of the constant effect. */
 
     /* Envelope */
-    Uint16 attack_length;   /**< Duration of the attack. */
-    Uint16 attack_level;    /**< Level at the start of the attack. */
-    Uint16 fade_length;     /**< Duration of the fade. */
-    Uint16 fade_level;      /**< Level at the end of the fade. */
+    Uint16 attack_length; /**< Duration of the attack. */
+    Uint16 attack_level;  /**< Level at the start of the attack. */
+    Uint16 fade_length;   /**< Duration of the fade. */
+    Uint16 fade_level;    /**< Level at the end of the fade. */
 } SDL_HapticConstant;
 
 /**
@@ -672,30 +666,30 @@ typedef struct SDL_HapticConstant
 typedef struct SDL_HapticPeriodic
 {
     /* Header */
-    SDL_HapticEffectType type;      /**< SDL_HAPTIC_SINE, SDL_HAPTIC_SQUARE
-                                         SDL_HAPTIC_TRIANGLE, SDL_HAPTIC_SAWTOOTHUP or
-                                         SDL_HAPTIC_SAWTOOTHDOWN */
-    SDL_HapticDirection direction;  /**< Direction of the effect. */
+    SDL_HapticEffectType type;     /**< SDL_HAPTIC_SINE, SDL_HAPTIC_SQUARE
+                                        SDL_HAPTIC_TRIANGLE, SDL_HAPTIC_SAWTOOTHUP or
+                                        SDL_HAPTIC_SAWTOOTHDOWN */
+    SDL_HapticDirection direction; /**< Direction of the effect. */
 
     /* Replay */
-    Uint32 length;      /**< Duration of the effect. */
-    Uint16 delay;       /**< Delay before starting the effect. */
+    Uint32 length; /**< Duration of the effect. */
+    Uint16 delay;  /**< Delay before starting the effect. */
 
     /* Trigger */
-    Uint16 button;      /**< Button that triggers the effect. */
-    Uint16 interval;    /**< How soon it can be triggered again after button. */
+    Uint16 button;   /**< Button that triggers the effect. */
+    Uint16 interval; /**< How soon it can be triggered again after button. */
 
     /* Periodic */
-    Uint16 period;      /**< Period of the wave. */
-    Sint16 magnitude;   /**< Peak value; if negative, equivalent to 180 degrees extra phase shift. */
-    Sint16 offset;      /**< Mean value of the wave. */
-    Uint16 phase;       /**< Positive phase shift given by hundredth of a degree. */
+    Uint16 period;    /**< Period of the wave. */
+    Sint16 magnitude; /**< Peak value; if negative, equivalent to 180 degrees extra phase shift. */
+    Sint16 offset;    /**< Mean value of the wave. */
+    Uint16 phase;     /**< Positive phase shift given by hundredth of a degree. */
 
     /* Envelope */
-    Uint16 attack_length;   /**< Duration of the attack. */
-    Uint16 attack_level;    /**< Level at the start of the attack. */
-    Uint16 fade_length; /**< Duration of the fade. */
-    Uint16 fade_level;  /**< Level at the end of the fade. */
+    Uint16 attack_length; /**< Duration of the attack. */
+    Uint16 attack_level;  /**< Level at the start of the attack. */
+    Uint16 fade_length;   /**< Duration of the fade. */
+    Uint16 fade_level;    /**< Level at the end of the fade. */
 } SDL_HapticPeriodic;
 
 /**
@@ -728,25 +722,25 @@ typedef struct SDL_HapticPeriodic
 typedef struct SDL_HapticCondition
 {
     /* Header */
-    SDL_HapticEffectType type;      /**< SDL_HAPTIC_SPRING, SDL_HAPTIC_DAMPER,
-                                         SDL_HAPTIC_INERTIA or SDL_HAPTIC_FRICTION */
-    SDL_HapticDirection direction;  /**< Direction of the effect. */
+    SDL_HapticEffectType type;     /**< SDL_HAPTIC_SPRING, SDL_HAPTIC_DAMPER,
+                                        SDL_HAPTIC_INERTIA or SDL_HAPTIC_FRICTION */
+    SDL_HapticDirection direction; /**< Direction of the effect. */
 
     /* Replay */
-    Uint32 length;          /**< Duration of the effect. */
-    Uint16 delay;           /**< Delay before starting the effect. */
+    Uint32 length; /**< Duration of the effect. */
+    Uint16 delay;  /**< Delay before starting the effect. */
 
     /* Trigger */
-    Uint16 button;          /**< Button that triggers the effect. */
-    Uint16 interval;        /**< How soon it can be triggered again after button. */
+    Uint16 button;   /**< Button that triggers the effect. */
+    Uint16 interval; /**< How soon it can be triggered again after button. */
 
     /* Condition */
-    Uint16 right_sat[3];    /**< Level when joystick is to the positive side; max 0xFFFF. */
-    Uint16 left_sat[3];     /**< Level when joystick is to the negative side; max 0xFFFF. */
-    Sint16 right_coeff[3];  /**< How fast to increase the force towards the positive side. */
-    Sint16 left_coeff[3];   /**< How fast to increase the force towards the negative side. */
-    Uint16 deadband[3];     /**< Size of the dead zone; max 0xFFFF: whole axis-range when 0-centered. */
-    Sint16 center[3];       /**< Position of the dead zone. */
+    Uint16 right_sat[3];   /**< Level when joystick is to the positive side; max 0xFFFF. */
+    Uint16 left_sat[3];    /**< Level when joystick is to the negative side; max 0xFFFF. */
+    Sint16 right_coeff[3]; /**< How fast to increase the force towards the positive side. */
+    Sint16 left_coeff[3];  /**< How fast to increase the force towards the negative side. */
+    Uint16 deadband[3];    /**< Size of the dead zone; max 0xFFFF: whole axis-range when 0-centered. */
+    Sint16 center[3];      /**< Position of the dead zone. */
 } SDL_HapticCondition;
 
 /**
@@ -767,26 +761,26 @@ typedef struct SDL_HapticCondition
 typedef struct SDL_HapticRamp
 {
     /* Header */
-    SDL_HapticEffectType type;      /**< SDL_HAPTIC_RAMP */
-    SDL_HapticDirection direction;  /**< Direction of the effect. */
+    SDL_HapticEffectType type;     /**< SDL_HAPTIC_RAMP */
+    SDL_HapticDirection direction; /**< Direction of the effect. */
 
     /* Replay */
-    Uint32 length;          /**< Duration of the effect. */
-    Uint16 delay;           /**< Delay before starting the effect. */
+    Uint32 length; /**< Duration of the effect. */
+    Uint16 delay;  /**< Delay before starting the effect. */
 
     /* Trigger */
-    Uint16 button;          /**< Button that triggers the effect. */
-    Uint16 interval;        /**< How soon it can be triggered again after button. */
+    Uint16 button;   /**< Button that triggers the effect. */
+    Uint16 interval; /**< How soon it can be triggered again after button. */
 
     /* Ramp */
-    Sint16 start;           /**< Beginning strength level. */
-    Sint16 end;             /**< Ending strength level. */
+    Sint16 start; /**< Beginning strength level. */
+    Sint16 end;   /**< Ending strength level. */
 
     /* Envelope */
-    Uint16 attack_length;   /**< Duration of the attack. */
-    Uint16 attack_level;    /**< Level at the start of the attack. */
-    Uint16 fade_length;     /**< Duration of the fade. */
-    Uint16 fade_level;      /**< Level at the end of the fade. */
+    Uint16 attack_length; /**< Duration of the attack. */
+    Uint16 attack_level;  /**< Level at the start of the attack. */
+    Uint16 fade_length;   /**< Duration of the fade. */
+    Uint16 fade_level;    /**< Level at the end of the fade. */
 } SDL_HapticRamp;
 
 /**
@@ -806,10 +800,10 @@ typedef struct SDL_HapticRamp
 typedef struct SDL_HapticLeftRight
 {
     /* Header */
-    SDL_HapticEffectType type;  /**< SDL_HAPTIC_LEFTRIGHT */
+    SDL_HapticEffectType type; /**< SDL_HAPTIC_LEFTRIGHT */
 
     /* Replay */
-    Uint32 length;          /**< Duration of the effect in milliseconds. */
+    Uint32 length; /**< Duration of the effect in milliseconds. */
 
     /* Rumble */
     Uint16 large_magnitude; /**< Control of the large controller motor. */
@@ -836,28 +830,28 @@ typedef struct SDL_HapticLeftRight
 typedef struct SDL_HapticCustom
 {
     /* Header */
-    SDL_HapticEffectType type;      /**< SDL_HAPTIC_CUSTOM */
-    SDL_HapticDirection direction;  /**< Direction of the effect. */
+    SDL_HapticEffectType type;     /**< SDL_HAPTIC_CUSTOM */
+    SDL_HapticDirection direction; /**< Direction of the effect. */
 
     /* Replay */
-    Uint32 length;          /**< Duration of the effect. */
-    Uint16 delay;           /**< Delay before starting the effect. */
+    Uint32 length; /**< Duration of the effect. */
+    Uint16 delay;  /**< Delay before starting the effect. */
 
     /* Trigger */
-    Uint16 button;          /**< Button that triggers the effect. */
-    Uint16 interval;        /**< How soon it can be triggered again after button. */
+    Uint16 button;   /**< Button that triggers the effect. */
+    Uint16 interval; /**< How soon it can be triggered again after button. */
 
     /* Custom */
-    Uint8 channels;         /**< Axes to use, minimum of one. */
-    Uint16 period;          /**< Sample periods. */
-    Uint16 samples;         /**< Amount of samples. */
-    Uint16 *data;           /**< Should contain channels*samples items. */
+    Uint8 channels; /**< Axes to use, minimum of one. */
+    Uint16 period;  /**< Sample periods. */
+    Uint16 samples; /**< Amount of samples. */
+    Uint16 *data;   /**< Should contain channels*samples items. */
 
     /* Envelope */
-    Uint16 attack_length;   /**< Duration of the attack. */
-    Uint16 attack_level;    /**< Level at the start of the attack. */
-    Uint16 fade_length;     /**< Duration of the fade. */
-    Uint16 fade_level;      /**< Level at the end of the fade. */
+    Uint16 attack_length; /**< Duration of the attack. */
+    Uint16 attack_level;  /**< Level at the start of the attack. */
+    Uint16 fade_length;   /**< Duration of the fade. */
+    Uint16 fade_level;    /**< Level at the end of the fade. */
 } SDL_HapticCustom;
 
 /**
@@ -935,13 +929,13 @@ typedef struct SDL_HapticCustom
 typedef union SDL_HapticEffect
 {
     /* Common for all force feedback effects */
-    SDL_HapticEffectType type;      /**< Effect type. */
-    SDL_HapticConstant constant;    /**< Constant effect. */
-    SDL_HapticPeriodic periodic;    /**< Periodic effect. */
-    SDL_HapticCondition condition;  /**< Condition effect. */
-    SDL_HapticRamp ramp;            /**< Ramp effect. */
-    SDL_HapticLeftRight leftright;  /**< Left/Right effect. */
-    SDL_HapticCustom custom;        /**< Custom effect. */
+    SDL_HapticEffectType type;     /**< Effect type. */
+    SDL_HapticConstant constant;   /**< Constant effect. */
+    SDL_HapticPeriodic periodic;   /**< Periodic effect. */
+    SDL_HapticCondition condition; /**< Condition effect. */
+    SDL_HapticRamp ramp;           /**< Ramp effect. */
+    SDL_HapticLeftRight leftright; /**< Left/Right effect. */
+    SDL_HapticCustom custom;       /**< Custom effect. */
 } SDL_HapticEffect;
 
 /**
@@ -955,7 +949,6 @@ typedef union SDL_HapticEffect
  * \since This datatype is available since SDL 3.2.0.
  */
 typedef Uint32 SDL_HapticID;
-
 
 /* Function prototypes */
 
@@ -972,7 +965,7 @@ typedef Uint32 SDL_HapticID;
  *
  * \sa SDL_OpenHaptic
  */
-extern SDL_DECLSPEC SDL_HapticID * SDLCALL SDL_GetHaptics(int *count);
+extern SDL_DECLSPEC SDL_HapticID *SDLCALL SDL_GetHaptics(int *count);
 
 /**
  * Get the implementation dependent name of a haptic device.
@@ -989,7 +982,7 @@ extern SDL_DECLSPEC SDL_HapticID * SDLCALL SDL_GetHaptics(int *count);
  * \sa SDL_GetHapticName
  * \sa SDL_OpenHaptic
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetHapticNameForID(SDL_HapticID instance_id);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetHapticNameForID(SDL_HapticID instance_id);
 
 /**
  * Open a haptic device for use.
@@ -1014,8 +1007,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetHapticNameForID(SDL_HapticID ins
  * \sa SDL_SetHapticAutocenter
  * \sa SDL_SetHapticGain
  */
-extern SDL_DECLSPEC SDL_Haptic * SDLCALL SDL_OpenHaptic(SDL_HapticID instance_id);
-
+extern SDL_DECLSPEC SDL_Haptic *SDLCALL SDL_OpenHaptic(SDL_HapticID instance_id);
 
 /**
  * Get the SDL_Haptic associated with an instance ID, if it has been opened.
@@ -1026,7 +1018,7 @@ extern SDL_DECLSPEC SDL_Haptic * SDLCALL SDL_OpenHaptic(SDL_HapticID instance_id
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_Haptic * SDLCALL SDL_GetHapticFromID(SDL_HapticID instance_id);
+extern SDL_DECLSPEC SDL_Haptic *SDLCALL SDL_GetHapticFromID(SDL_HapticID instance_id);
 
 /**
  * Get the instance ID of an opened haptic device.
@@ -1051,7 +1043,7 @@ extern SDL_DECLSPEC SDL_HapticID SDLCALL SDL_GetHapticID(SDL_Haptic *haptic);
  *
  * \sa SDL_GetHapticNameForID
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetHapticName(SDL_Haptic *haptic);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetHapticName(SDL_Haptic *haptic);
 
 /**
  * Query whether or not the current mouse has haptic capabilities.
@@ -1075,7 +1067,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_IsMouseHaptic(void);
  * \sa SDL_CloseHaptic
  * \sa SDL_IsMouseHaptic
  */
-extern SDL_DECLSPEC SDL_Haptic * SDLCALL SDL_OpenHapticFromMouse(void);
+extern SDL_DECLSPEC SDL_Haptic *SDLCALL SDL_OpenHapticFromMouse(void);
 
 /**
  * Query if a joystick has haptic features.
@@ -1109,7 +1101,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_IsJoystickHaptic(SDL_Joystick *joystick);
  * \sa SDL_CloseHaptic
  * \sa SDL_IsJoystickHaptic
  */
-extern SDL_DECLSPEC SDL_Haptic * SDLCALL SDL_OpenHapticFromJoystick(SDL_Joystick *joystick);
+extern SDL_DECLSPEC SDL_Haptic *SDLCALL SDL_OpenHapticFromJoystick(SDL_Joystick *joystick);
 
 /**
  * Close a haptic device previously opened with SDL_OpenHaptic().
