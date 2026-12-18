@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container_input.h"
 
+#include <cmath>
+
 #include <SDL3/SDL.h>
 
 namespace mc::client {
@@ -17,7 +19,7 @@ bool ContainerInputController::handle(const SDL_Event& event, const ContainerWin
   if (event.type == SDL_EVENT_KEY_DOWN && event.key.key >= SDLK_1 &&
       event.key.key <= SDLK_9 && deps_.hover >= 0) {
     if (deps_.click)
-      deps_.click(deps_.hover, static_cast<int>(event.key.key - SDLK_1), 2);
+      deps_.click(deps_.hover, static_cast<int>(event.key.key - SDLK_1), kClickSwap);
     return true;
   }
   if (event.type == SDL_EVENT_MOUSE_MOTION) {
@@ -37,9 +39,9 @@ bool ContainerInputController::handle(const SDL_Event& event, const ContainerWin
     const bool quick_move = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
     if (deps_.click) {
       if (deps_.hover >= 0) {
-        deps_.click(deps_.hover, button, quick_move ? 1 : 0);
+        deps_.click(deps_.hover, button, quick_move ? kClickQuickMove : kClickPickup);
       } else {
-        deps_.click(-1, button, 0);
+        deps_.click(-1, button, kClickPickup);
       }
     }
     return true;
