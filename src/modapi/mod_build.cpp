@@ -1168,6 +1168,8 @@ bool make_zig_linker_wrapper(BuildContext& context, const TargetInfo& target, fs
         "    if (strcmp(arg, \"-nodefaultlibs\") == 0 || strcmp(arg, \"-l:libpthread.a\") == 0 ||\n"
         "        strcmp(arg, \"-lmsvcrt\") == 0)\n"
         "      continue;\n"
+        "    if (strcmp(arg, \"-lsynchronization\") == 0)\n"
+        "      arg = \"-lapi-ms-win-core-synch-l1-2-0\";\n"
         "    if (strcmp(arg, \"-lgcc_eh\") == 0)\n"
         "      arg = \"-lunwind\";\n"
         "    if (strncmp(arg, \"-Wl,\", 4) == 0 && strlen(arg) > 8 &&\n"
@@ -1229,6 +1231,7 @@ bool make_zig_linker_wrapper(BuildContext& context, const TargetInfo& target, fs
     text += "  case \"$a\" in\n";
     text += "    -nodefaultlibs|-l:libpthread.a|-lmsvcrt)\n";
     text += "      i=$((i+1)); continue ;;\n";
+    text += "    -lsynchronization) a=-lapi-ms-win-core-synch-l1-2-0 ;;\n";
     text += "    -lgcc_eh) a=-lunwind ;;\n";
     text += "    -Wl,*.def) a=${a#-Wl,} ;;\n";
     text += "  esac\n";
