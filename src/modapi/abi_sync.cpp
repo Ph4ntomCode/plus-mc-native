@@ -89,6 +89,17 @@ bool read_bounded(const fs::path& path, std::string* out, std::string* error) {
   return true;
 }
 
+std::string normalize_line_endings(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
+      continue;
+    out += text[i];
+  }
+  return out;
+}
+
 std::string map_type(const std::string& raw, std::string* error) {
   const std::string type = trim(raw);
   if (type.empty()) {
@@ -598,6 +609,7 @@ bool sync_client_abi_files(const fs::path& abi, const fs::path& header, bool che
       *result = local;
     return false;
   }
+  existing = normalize_line_endings(existing);
   if (check) {
     if (existing != generated) {
       local.error = "header out of date: " + header.string() +

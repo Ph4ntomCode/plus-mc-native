@@ -897,9 +897,9 @@ int main(int argc, char** argv) {
                 << (window_summary.settings_fullscreen ? "true" : "false")
                 << ",\"settings_language\":\"" << json_escape(window_summary.settings_language)
                 << "\""
-                << ",\"screenshot\":\"" << window_summary.screenshot << "\"";
+                << ",\"screenshot\":\"" << json_escape(window_summary.screenshot) << "\"";
       if (!window_summary.ok)
-        std::cout << ",\"error\":\"" << window_summary.error << "\"";
+        std::cout << ",\"error\":\"" << json_escape(window_summary.error) << "\"";
       std::cout << "}\n";
     } else if (window_summary.ok) {
       std::cout << "window: " << window_summary.width << "x" << window_summary.height
