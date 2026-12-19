@@ -30,7 +30,8 @@ TARGETS = {
 
 def run(arguments, expect=None, timeout=600):
     proc = subprocess.run([str(argument) for argument in arguments],
-                          capture_output=True, text=True, timeout=timeout)
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout)
     if expect is not None and proc.returncode != expect:
         raise AssertionError(
             f"command exited {proc.returncode}, expected {expect}: {proc.args}\n"
@@ -92,7 +93,7 @@ def exported_symbol(path, target, symbol, zig):
             if shutil.which(tool[0]) is None:
                 continue
             proc = subprocess.run([*tool, str(path)], capture_output=True, text=True,
-                                  timeout=60)
+                                  encoding="utf-8", errors="replace", timeout=60)
             if proc.returncode == 0 and symbol in proc.stdout:
                 return True
         return symbol.encode() in path.read_bytes()
