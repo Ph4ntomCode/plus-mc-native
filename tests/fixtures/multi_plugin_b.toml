@@ -1,0 +1,7 @@
+name = "multi-b"
+version = "1.0.0"
+api = 1
+library = "native-multi-b"
+entry = "pmc_plugin_entry"
+author = "+MC"
+description = "Second two-plugin live-server acceptance fixture."

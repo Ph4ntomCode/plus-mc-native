@@ -1,27 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The prepared asset cache, end to end, without Mojang data.
-
-Phase 14B's first unit (`docs/PHASE14.md` §4, `docs/NATIVE-CLIENT.md` §3): the
-client never parses the vanilla jar at startup, so preparation reads the player's
-own copy once into a versioned, hash-indexed cache under the user's directory, and
-the frame loop reads only that cache. There is no generated fallback: an absent,
-incomplete or edited cache makes a menu run exit non-zero and name what is wrong
-(`docs/VANILLA_CLIENT_UI.md` §6).
-
-A synthetic install (client jar + asset index/object store) exercises the whole
-path against the real binary:
-
-  * `--prepare-assets` writes `<root>/<version>/cache.json` plus `assets/**`, with
-    one SHA-1 per file — checked here against `hashlib`;
-  * a jar entry that climbs out of the tree is skipped, not written;
-  * the cache is self-contained: with the jar and store deleted, `--menu-smoke`
-    still reports `assets: vanilla` and renders;
-  * editing one cached byte makes the run exit non-zero and says which file and
-    which digest disagreed;
-  * with no cache and no install the run exits non-zero and names
-    `--prepare-assets`; neither writes an image or draws substitute art.
-"""
+"""Check that assets are borrowed read-only and require an installation."""
 
 from __future__ import annotations
 
@@ -122,6 +101,15 @@ def make_store(root: Path) -> None:
         json.dumps({"objects": objects}))
 
 
+def write_profile(jar: Path, index: Path) -> Path:
+    profile = jar.with_suffix(".json")
+    profile.write_text(json.dumps({
+        "downloads": {"client": {"sha1": hashlib.sha1(jar.read_bytes()).hexdigest()}},
+        "assetIndex": {"id": index.stem, "sha1": hashlib.sha1(index.read_bytes()).hexdigest()},
+    }))
+    return profile
+
+
 def run(binary: Path, args: list[str], env_extra: dict[str, str] | None = None):
     env = dict(os.environ)
     env.pop("PLUSMC_ASSET_CACHE", None)
@@ -141,9 +129,14 @@ def main() -> int:
         install = root / "install"
         make_jar(install / "versions" / VERSION / f"{VERSION}.jar")
         make_store(install)
+        jar = install / "versions" / VERSION / f"{VERSION}.jar"
+        profile = write_profile(jar, install / "assets/indexes" / f"{INDEX_ID}.json")
         cache_root = root / "cache"
         env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
+        def snapshot():
+            return {f: hashlib.sha256(f.read_bytes()).digest() for f in install.rglob("*") if f.is_file()}
+        initial = snapshot()
         # 1. Prepare: versioned, hash-indexed, under the requested root.
         made = run(binary, ["--prepare-assets", "--cache", str(cache_root), "--json"], env)
         assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
@@ -156,13 +149,18 @@ def main() -> int:
         cache = Path(report["cache"])
         assert cache == cache_root / VERSION, (cache, cache_root)
         manifest = json.loads((cache / "cache.json").read_text())
-        assert manifest["format"] == 1 and manifest["version"] == VERSION, manifest
+        assert manifest["format"] == 2 and manifest["version"] == VERSION, manifest
         assert manifest["assetIndex"] == INDEX_ID, manifest
         print(f"  OK prepared {len(manifest['files'])} files into {cache}")
 
         # 2. Every manifest entry is the file it names: size and SHA-1.
         for entry in manifest["files"]:
-            data = (cache / entry["path"]).read_bytes()
+            if "/panorama_" in entry["path"]:
+                digest = entry["sha1"]
+                data = (install / "assets" / "objects" / digest[:2] / digest).read_bytes()
+            else:
+                with zipfile.ZipFile(manifest["sourceJar"]) as archive:
+                    data = archive.read(entry["path"])
             assert len(data) == entry["size"], entry
             assert hashlib.sha1(data).hexdigest() == entry["sha1"], entry
         paths = {entry["path"] for entry in manifest["files"]}
@@ -175,51 +173,57 @@ def main() -> int:
         assert any("escape.txt" in warning for warning in report["warnings"]), report
         print("  OK every entry matches its digest; the traversal entry was skipped")
 
-        # 3. The frame loop reads the cache, not the jar: delete the install and
-        #    the title screen still renders with the vanilla art.
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
-        before = run(binary, ["--menu-smoke", str(root / "a.ppm"), "--cache",
-                              str(cache_root), "--size", "320x240", "--json"], env)
+        args = ["--menu-smoke", str(root / "a.ppm"), "--cache", str(cache_root),
+                "--size", "320x240", "--json"]
+        before = run(binary, args, env)
         assert before.returncode == 0, before.stderr
-        first = json.loads(before.stdout)
-        assert first["assets"] == "vanilla", first
-        assert str(cache) in first["assets_source"], first
-        import shutil
-        shutil.rmtree(install)
-        after = run(binary, ["--menu-smoke", str(root / "b.ppm"), "--cache",
-                             str(cache_root), "--size", "320x240", "--json"], gone)
-        assert after.returncode == 0, after.stderr
-        second = json.loads(after.stdout)
-        assert second["assets"] == "vanilla", second
-        assert (root / "a.ppm").read_bytes() == (root / "b.ppm").read_bytes(), \
-            "the cached run is not byte-identical once the jar is gone"
-        print("  OK the cache alone renders the title screen, byte-identically")
-
-        # 4. One edited byte fails hash validation: the menu refuses to draw,
-        #    names the file, and writes no image.
-        wordmark = cache / "assets/minecraft/textures/gui/title/minecraft.png"
-        original = wordmark.read_bytes()
-        wordmark.write_bytes(original[:-1] + b"\x00")
-        broken = run(binary, ["--menu-smoke", str(root / "c.ppm"), "--cache",
-                             str(cache_root), "--size", "320x240", "--json"], gone)
-        assert broken.returncode != 0, (broken.returncode, broken.stdout)
-        third = json.loads(broken.stdout)
-        assert third["ok"] is False, third
-        assert "minecraft.png" in third["error"], third
-        assert not (root / "c.ppm").exists(), "a refused menu run wrote an image"
-        wordmark.write_bytes(original)
-        print("  OK an edited cache refuses the menu run, names the file and writes nothing")
-
-        # 5. A missing manifest is a missing cache: refuse, don't draw.
-        (cache / "cache.json").unlink()
-        absent = run(binary, ["--menu-smoke", str(root / "d.ppm"), "--cache",
-                             str(cache_root), "--size", "320x240", "--json"], gone)
-        assert absent.returncode != 0, (absent.returncode, absent.stdout)
-        fourth = json.loads(absent.stdout)
-        assert fourth["ok"] is False, fourth
-        assert "prepare-assets" in fourth["error"], fourth
-        assert not (root / "d.ppm").exists(), "a refused menu run wrote an image"
-        print("  OK no cache and no install refuses the run, naming --prepare-assets")
+        assert manifest["sourceJar"] in json.loads(before.stdout)["assets_source"]
+        assert snapshot() == initial
+        denied = run(binary, ["--prepare-assets", "--cache", str(install / "index"), "--json"], env)
+        assert denied.returncode and not (install / "index").exists(), denied
+        valid = profile.read_bytes()
+        profile.unlink()
+        assert run(binary, args, env).returncode, "accepted a detached jar without a profile"
+        for key in ("downloads", "assetIndex"):
+            invalid = json.loads(valid)
+            target = invalid[key]["client"] if key == "downloads" else invalid[key]
+            target["sha1"] = "0" * 40
+            profile.write_text(json.dumps(invalid))
+            assert run(binary, args, env).returncode, f"ignored {key} mismatch on warm start"
+        profile.write_bytes(valid)
+        assert snapshot() == initial
+        assert list(f for f in cache_root.rglob("*") if f.is_file()) == [cache / "cache.json"]
+        args[1] = str(root / "b.ppm")
+        assert run(binary, args + ["--assets", str(root / "absent")], env).returncode != 0
+        obj = next((install / "assets" / "objects").glob("*/*"))
+        original = obj.read_bytes()
+        obj.write_bytes(b"x" * len(original))
+        broken = run(binary, args, env)
+        assert broken.returncode and "panorama_" in broken.stdout and not Path(args[1]).exists()
+        obj.write_bytes(original)
+        wordmark = next(e for e in manifest["files"] if e["path"].endswith("/minecraft.png"))
+        wordmark["sha1"] = "0" * 40
+        (cache / "cache.json").write_text(json.dumps(manifest))
+        broken = run(binary, args, env)
+        assert broken.returncode and "minecraft.png" in broken.stdout, broken
+        # Even a complete legacy tree must never stand in for a missing installation.
+        for entry in manifest["files"]:
+            path = cache / entry["path"]
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with zipfile.ZipFile(manifest["sourceJar"]) as archive:
+                path.write_bytes(original if "/panorama_" in entry["path"] else archive.read(entry["path"]))
+        manifest["format"] = 1
+        (cache / "cache.json").write_text(json.dumps(manifest))
+        assert run(binary, args, env).returncode == 0
+        assert json.loads((cache / "cache.json").read_text())["format"] == 2
+        install.rename(root / "disconnected")
+        args[1] = str(root / "missing.ppm")
+        for fmt in (2, 1):
+            if fmt == 1:
+                (cache / "cache.json").write_text(json.dumps(manifest))
+            absent = run(binary, args, env)
+            assert absent.returncode and "prepare-assets" in absent.stdout and not Path(args[1]).exists()
+        print("  OK only metadata persisted, verified live bytes, refused legacy copies")
 
         # 6. `--assets` is authoritative: a path that does not exist is an error,
         #    not a reason to read some other install.

@@ -18,14 +18,17 @@
 // parameter is used directly, which the table's own comment names.
 #include "world/worldgen_feature.h"
 #include "world/worldgen_fossil.h"
+#include "world/worldgen_region_view.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -92,7 +95,6 @@ constexpr float kPiF = 3.1415927f;
 // at once: each worker passes its own stack-owned region, and a process-global
 // pointer let the Nether workers overwrite each other's array (the End path has
 // no region and was unaffected).
-thread_local Chunk* const* g_feature_region = nullptr;
 
 int floor_div16(int value) {
   const int quotient = value / 16;
@@ -104,17 +106,23 @@ int floor_mod16(int value) {
   return remainder < 0 ? remainder + 16 : remainder;
 }
 
-Chunk* region_chunk_at(int wx, int wz) {
-  if (g_feature_region == nullptr)
-    return nullptr;
-  const int centre_x = g_feature_region[4]->x;
-  const int centre_z = g_feature_region[4]->z;
-  const int dx = floor_div16(wx) - centre_x + 1;
-  const int dz = floor_div16(wz) - centre_z + 1;
-  if (dx < 0 || dx > 2 || dz < 0 || dz > 2)
-    return nullptr;
-  return g_feature_region[dz * 3 + dx];
+int region_slot_for_world(int wx, int wz) {
+  return wg_region_view().slot_for_world(wx, wz);
 }
+
+Chunk* region_chunk_at(int wx, int wz) {
+  return const_cast<Chunk*>(wg_region_view().chunk_at(wx, wz));
+}
+
+// Per-column height answers for the active 3x3 region during decoration.
+// Seagrass and surface-relative placement ask the same column height many
+// times; scanning 384 cells through block_at each time dominated the region
+// feature stage. The cache is thread-local (each generation worker owns its
+// own region) and `try_set` invalidates the written column, so every answer is
+// the same as a fresh scan.
+// mode 0 = WORLD_SURFACE (not air), 1 = OCEAN_FLOOR (blocksMotion),
+// mode 2 = MOTION_BLOCKING_NO_LEAVES.
+// Region height cache moved to worldgen_region_view.h/.cpp.
 
 struct Pos {
   int x = 0;
@@ -265,7 +273,7 @@ bool is_replaceable_name(std::string_view name) {
 }
 
 bool in_chunk(const Chunk& chunk, int wx, int wz) {
-  if (g_feature_region != nullptr)
+  if (wg_region_view().region() != nullptr)
     return region_chunk_at(wx, wz) != nullptr;
   const int lx = wx - chunk.x * 16;
   const int lz = wz - chunk.z * 16;
@@ -285,7 +293,7 @@ int chunk_max_y(const Chunk& chunk) {
 
 // The state at a world position; synthetic air outside the column.
 BlockStateKey block_at(const Chunk& chunk, int wx, int wy, int wz) {
-  if (g_feature_region != nullptr) {
+  if (wg_region_view().region() != nullptr) {
     const Chunk* const source = region_chunk_at(wx, wz);
     if (source == nullptr || wy < chunk_min_y(*source) || wy >= chunk_max_y(*source))
       return BlockStateKey{"minecraft:air", ""};
@@ -341,11 +349,38 @@ bool is_state(const BlockStateKey& key, const WgState& state) {
          key.properties == canonical_properties(state.name, state.properties);
 }
 
+// `canonical_properties(name, "")`, cached per thread: the state every
+// property-less feature write (ore, stone, dirt, sand, water, ...) resolves to.
+// Ore veins call `try_set` hundreds of times in a row for the same few names;
+// the default-state lookup used to build a string and hash the registry once
+// per block. A small direct-mapped cache keeps the hot names without growing
+// without bound, and each entry holds the exact name + default properties the
+// uncached path produced (including bare names and names outside the registry).
+const BlockStateKey& default_state_key(std::string_view name) {
+  constexpr size_t kSlots = 64;
+  struct Entry {
+    std::string name;
+    BlockStateKey state;
+    bool valid = false;
+  };
+  static thread_local std::array<Entry, kSlots> cache;
+  const size_t slot = std::hash<std::string_view>{}(name) & (kSlots - 1);
+  Entry& entry = cache[slot];
+  if (!entry.valid || std::string_view(entry.name) != name) {
+    const auto def = default_block_state(name);
+    entry.name.assign(name);
+    entry.state.name.assign(name);
+    entry.state.properties = def ? def->key.properties : std::string();
+    entry.valid = true;
+  }
+  return entry.state;
+}
+
 // Writes a state if the cell is inside the column and replaceable; returns
 // whether anything changed.
 bool try_set(Chunk& chunk, int wx, int wy, int wz, std::string_view name,
              std::string_view properties, bool only_replaceable) {
-  Chunk* destination = g_feature_region != nullptr ? region_chunk_at(wx, wz) : &chunk;
+  Chunk* destination = wg_region_view().region() != nullptr ? region_chunk_at(wx, wz) : &chunk;
   if (destination == nullptr || !in_chunk(chunk, wx, wz) || wy < chunk_min_y(*destination) ||
       wy >= chunk_max_y(*destination))
     return false;
@@ -353,13 +388,20 @@ bool try_set(Chunk& chunk, int wx, int wy, int wz, std::string_view name,
   const int lz = floor_mod16(wz);
   if (only_replaceable && !is_replaceable_name(destination->block_state_at(lx, wy, lz).name))
     return false;
-  return destination->set_block_state(
-      lx, wy, lz, BlockStateKey{std::string(name), canonical_properties(name, properties)});
+  const bool changed =
+      properties.empty()
+          ? destination->set_block_state(lx, wy, lz, default_state_key(name))
+          : destination->set_block_state(
+                lx, wy, lz,
+                BlockStateKey{std::string(name), canonical_properties(name, properties)});
+  if (changed)
+    wg_region_view().invalidate(wx, wz);
+  return changed;
 }
 
 // The biome name at a world position, from the chunk's own 4x4x4 containers.
 const char* biome_at(const Chunk& chunk, int wx, int wy, int wz) {
-  const Chunk* source = g_feature_region != nullptr ? region_chunk_at(wx, wz) : &chunk;
+  const Chunk* source = wg_region_view().region() != nullptr ? region_chunk_at(wx, wz) : &chunk;
   if (source == nullptr)
     return nullptr;
   const int lx = floor_mod16(wx);
@@ -499,7 +541,7 @@ bool is_adjacent_to_air(const Chunk& chunk, int wx, int wy, int wz) {
 
 // Defined below with the other heightmap helpers; `place_ore` needs the same
 // `OCEAN_FLOOR_WG` question before it can choose its vein grid.
-int ocean_floor_height(const Chunk& chunk, int lx, int lz);
+int ocean_floor_height_at(const Chunk& chunk, int wx, int wz);
 
 bool should_skip_air_check(WgRandom& rng, float discard) {
   if (discard <= 0.0f)
@@ -563,13 +605,12 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
   // whose ocean floor reaches the vein grid. The single-chunk entry point has
   // no neighbours to look at, so keep it ungated; treating the absent region as
   // "no column found" made every ore return before its vein data was built.
-  bool gate_passed = g_feature_region == nullptr;
+  bool gate_passed = wg_region_view().region() == nullptr;
   for (int gx = x_start; gx <= x_start + size_xz && !gate_passed; ++gx) {
     for (int gz = z_start; gz <= z_start + size_xz && !gate_passed; ++gz) {
-      const Chunk* const column = region_chunk_at(gx, gz);
-      if (column == nullptr)
+      if (region_chunk_at(gx, gz) == nullptr)
         continue;
-      if (y_start <= ocean_floor_height(*column, floor_mod16(gx), floor_mod16(gz)))
+      if (y_start <= ocean_floor_height_at(chunk, gx, gz))
         gate_passed = true;
     }
   }
@@ -1144,20 +1185,12 @@ bool is_full_water(const BlockStateKey& k) {
   return k.name == "minecraft:water" && k.properties == "level=0";
 }
 
-// `level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z)` over a column of the
-// chunk: the first free cell above the highest block that blocks motion
-// (vanilla's `MATERIAL_MOTION_BLOCKING`, which ignores fluids — water is not
-// motion-blocking, so a water column answers one cell above its bed). A
-// generated chunk carries no `OCEAN_FLOOR` array (chunk.cpp leaves an absent
-// map absent, and `Chunk::height_at` answers the dimension floor for one), so
-// there is no heightmap to read here; the predicate is the collision table's,
-// the same one the maps that do exist are computed from.
-int ocean_floor_height(const Chunk& chunk, int lx, int lz) {
-  const int min_y = chunk_min_y(chunk);
-  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y)
-    if (block_blocks_motion(chunk.block_state_at(lx, y, lz).name))
-      return y + 1;
-  return min_y;
+// The same answer for a world column, through the active 3x3 region when one
+// is installed. A candidate placed near a chunk border belongs to the region
+// as a whole; reading only the centre chunk's local column turned every
+// neighbour column into air (and seagrass at the border never placed).
+int ocean_floor_height_at(const Chunk& chunk, int wx, int wz) {
+  return wg_region_view().height(1, wx, wz, chunk);
 }
 
 // `SeagrassFeature.place`: one candidate cell per application, chosen from the
@@ -1182,7 +1215,7 @@ uint32_t place_seagrass(Chunk& chunk, const WgSeagrassConfig& cfg, WgRandom& rng
   const int z = oz + offset_z_added - offset_z_subtracted;
   if (!in_chunk(chunk, x, z))
     return 0;
-  const int y = ocean_floor_height(chunk, x - chunk.x * 16, z - chunk.z * 16);
+  const int y = ocean_floor_height_at(chunk, x, z);
   const BlockStateKey here = block_at(chunk, x, y, z);
   if (here.name != "minecraft:water")
     return 0;
@@ -1925,12 +1958,8 @@ uint32_t place_fallen_tree(Chunk& chunk, const WgFallenTreeConfig& cfg, WgRandom
 // answers the dimension floor for one), so the question is asked of the cells
 // themselves: the first free y above the highest block the heightmap's own
 // predicate counts.
-int world_surface_height(const Chunk& chunk, int lx, int lz) {
-  const int min_y = chunk_min_y(chunk);
-  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y)
-    if (!is_air_name(chunk.block_state_at(lx, y, lz).name))
-      return y + 1;
-  return min_y;
+int world_surface_height(const Chunk& chunk, int wx, int wz) {
+  return wg_region_view().height(0, wx, wz, chunk);
 }
 
 // `CountOnEveryLayerPlacement.findOnGroundYPosition`: from the column's motion
@@ -1960,14 +1989,27 @@ int ground_y_for_layer(const Chunk& chunk, int wx, int wz, int start_y, int laye
   return INT32_MAX;
 }
 
-int motion_blocking_no_leaves_height(const Chunk& chunk, int lx, int lz) {
-  const int min_y = chunk_min_y(chunk);
-  for (int y = chunk_max_y(chunk) - 1; y >= min_y; --y) {
-    const BlockStateKey state = chunk.block_state_at(lx, y, lz);
-    if (block_blocks_motion(state.name) && !is_leaf_name(state.name))
-      return y + 1;
+int motion_blocking_no_leaves_height(const Chunk& chunk, int wx, int wz) {
+  return wg_region_view().height(2, wx, wz, chunk);
+}
+
+// `Heightmap.Types.MOTION_BLOCKING` for a world column: the region chunk's own
+// heightmap when the column belongs to the region, so a `CountOnEveryLayer`
+// sample just across the centre border reads that neighbour's real surface
+// instead of the centre chunk's out-of-range answer (`min_y`).
+int motion_blocking_height_at(Chunk& chunk, int wx, int wz) {
+  if (wg_region_view().region() != nullptr) {
+    const Chunk* source = region_chunk_at(wx, wz);
+    if (source == nullptr)
+      return chunk_min_y(chunk);
+    return const_cast<Chunk*>(source)->height_at(HeightmapType::MotionBlocking,
+                                                floor_mod16(wx), floor_mod16(wz));
   }
-  return min_y;
+  const int lx = wx - chunk.x * 16;
+  const int lz = wz - chunk.z * 16;
+  if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16)
+    return chunk_min_y(chunk);
+  return chunk.height_at(HeightmapType::MotionBlocking, lx, lz);
 }
 
 // One modifier applied to one position. `PlacedFeature.placeWithContext` builds
@@ -2085,11 +2127,9 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
       out.push_back(p);
       break;
     }
-    const int lx = p.x - chunk.x * 16;
-    const int lz = p.z - chunk.z * 16;
-    const int surface = ordinal == 1   ? world_surface_height(chunk, lx, lz)
-                        : ordinal == 5 ? motion_blocking_no_leaves_height(chunk, lx, lz)
-                                       : ocean_floor_height(chunk, lx, lz);
+    const int surface = ordinal == 1   ? world_surface_height(chunk, p.x, p.z)
+                        : ordinal == 5 ? motion_blocking_no_leaves_height(chunk, p.x, p.z)
+                                       : ocean_floor_height_at(chunk, p.x, p.z);
     const long long low = m.i2 != 0 ? static_cast<long long>(surface) + m.i1 : -no_bound;
     const long long high = m.i4 != 0 ? static_cast<long long>(surface) + m.i3 : no_bound;
     if (static_cast<long long>(p.y) >= low && static_cast<long long>(p.y) <= high)
@@ -2112,8 +2152,7 @@ bool apply_placement(const WgPlacement& m, Chunk& chunk, const char* placed_name
         const int z = p.z + rng.next_int(16);
         // Vanilla `CountOnEveryLayerPlacement` reads `MOTION_BLOCKING`, not
         // `WORLD_SURFACE`.
-        const int start_y =
-            chunk.height_at(HeightmapType::MotionBlocking, x - chunk.x * 16, z - chunk.z * 16);
+        const int start_y = motion_blocking_height_at(chunk, x, z);
         const int y = ground_y_for_layer(chunk, x, z, start_y, layer, placed_name);
         if (layer_trace)
           std::fprintf(stderr, "LAYER %s layer=%d k=%d x=%d z=%d start=%d y=%d found=%d\n",
@@ -5037,10 +5076,16 @@ uint32_t place_configured(const WgConfiguredFeature& cf, Chunk& chunk, WgRandom&
   }
   case WgFeatureKind::kVoidStartPlatform:
     return place_void_start_platform(chunk, x, y, z);
-  case WgFeatureKind::kFossil:
+  case WgFeatureKind::kFossil: {
     if (cf.config == UINT32_MAX)
       return 0;
-    return place_fossil(chunk, kWgFossilConfigs[cf.config], rng, x, y, z);
+    const uint32_t placed = place_fossil(chunk, kWgFossilConfigs[cf.config], rng, x, y, z);
+    // Fossil templates write the chunk directly rather than through try_set,
+    // so discard cached column heights before later features read them.
+    if (placed > 0)
+      wg_region_view().reset();
+    return placed;
+  }
   default:
     return 0;
   }
@@ -5331,12 +5376,12 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   // Every helper below (`block_at`, `biome_at`, `try_set`, `in_chunk`) is
   // region-aware, so the individual feature implementations keep their existing
   // signatures while gaining the server's `WorldGenRegion` behaviour.
-  Chunk* const* const previous_region = g_feature_region;
-  g_feature_region = region;
+  Chunk* const* const previous_region = const_cast<Chunk* const*>(wg_region_view().region());
+  wg_region_view().install(region);
   struct RegionRestore {
     Chunk* const* previous;
     ~RegionRestore() {
-      g_feature_region = previous;
+      wg_region_view().install(previous);
     }
   } region_restore{previous_region};
 
@@ -5365,12 +5410,41 @@ void decorate_generated_chunk(const WgOverworldGenerator& generator, Chunk& chun
   // a neighbour still runs in this chunk; using this chunk's palettes alone
   // silently drops every such feature. `fill_biome_chunk` is the pure biome
   // source, so this costs climate samples but no terrain generation.
+  //
+  // When the caller supplied the 3x3 region, its neighbour columns already
+  // carry the biome containers `fill_dimension_from_codes` filled for them.
+  // Re-sampling all eight columns through the climate router every chunk was
+  // pure duplicate work; use the region palettes when the slot holds the
+  // expected column and fall back to `fill_biome_chunk` only when it does not.
   std::vector<const char*> neighbour_biomes(static_cast<size_t>(table.height / 16) *
                                             kBiomeCellsPerSection);
+  const auto add_chunk_biomes = [&](const Chunk& source) {
+    for (const Section& s : source.sections) {
+      if (!s.has_biomes)
+        continue;
+      for (const std::string& biome : s.biome_palette)
+        add_biome(biome.c_str());
+    }
+  };
   for (int dz = -1; dz <= 1; ++dz) {
     for (int dx = -1; dx <= 1; ++dx) {
       if (dx == 0 && dz == 0)
         continue;
+      const int slot = (dz + 1) * 3 + (dx + 1);
+      const Chunk* source = region != nullptr ? region[slot] : nullptr;
+      bool has_biomes = false;
+      if (source != nullptr && source->x == chunk.x + dx && source->z == chunk.z + dz) {
+        for (const Section& s : source->sections) {
+          if (s.has_biomes && !s.biome_palette.empty()) {
+            has_biomes = true;
+            break;
+          }
+        }
+      }
+      if (has_biomes) {
+        add_chunk_biomes(*source);
+        continue;
+      }
       generator.fill_biome_chunk(chunk.x + dx, chunk.z + dz, neighbour_biomes.data());
       for (const char* name : neighbour_biomes)
         add_biome(name);

@@ -277,7 +277,18 @@ void test_anvil_content_version(const std::string& fixtures_dir) {
     CHECK(second != 0);
     CHECK(second != first);
     CHECK(world->set_block_state(-2, -1, 8, -59, 8, key("minecraft:stone")));
-    CHECK(world->chunk_content_version(-2, -1) != second);
+    const uint64_t third = world->chunk_content_version(-2, -1);
+    CHECK(third != second);
+    // A write through a live lease bypasses set_block_state's version update;
+    // the revision check on chunk_content_version must still move the version
+    // or a pending relight could commit stale light over the change.
+    auto lease = world->modify_chunk(-2, -1);
+    CHECK(lease.has_value());
+    if (lease) {
+      CHECK(lease->get().set_block_state(8, -58, 8, key("minecraft:stone")));
+      const uint64_t fourth = world->chunk_content_version(-2, -1);
+      CHECK(fourth != 0 && fourth != third);
+    }
   }
 
   // Eviction drops the version with the column: a store that has forgotten the

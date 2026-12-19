@@ -374,6 +374,10 @@ nbt::Value item_to_nbt(const ItemStack& stack, int slot) {
   fields.emplace_back("Slot", make_byte(static_cast<int8_t>(slot)));
   fields.emplace_back("id", make_string(std::string(ItemRegistry::instance().name_of(stack.item))));
   fields.emplace_back("count", make_int(stack.count));
+  if (!stack.variant_id.empty()) {
+    fields.emplace_back("PlusMCItem", make_string(stack.variant_id));
+    fields.emplace_back("PlusMCLabel", make_string(stack.variant_label));
+  }
   std::vector<std::pair<std::string, Value>> comps;
   if (stack.damage > 0)
     comps.emplace_back("minecraft:damage", make_int(stack.damage));
@@ -644,6 +648,13 @@ std::vector<ItemStack> read_block_entity_items(const nbt::Value& be, int size) {
     if (!item_id)
       continue;
     ItemStack stack = ItemStack::of_id(*item_id, 1);
+    const auto* variant = nbt::child(entry, "PlusMCItem");
+    const auto* label = nbt::child(entry, "PlusMCLabel");
+    if (variant && label && variant->type == nbt::Tag::String && label->type == nbt::Tag::String &&
+        !variant->s.empty() && variant->s.size() < 64 && !label->s.empty() && label->s.size() <= 64) {
+      stack.variant_id = variant->s;
+      stack.variant_label = label->s;
+    }
     if (const nbt::Value* cv = nbt::child(entry, "count"); cv != nullptr) {
       if (auto c = nbt::as_int(*cv); c && *c > 0)
         stack.count = static_cast<int32_t>(*c);

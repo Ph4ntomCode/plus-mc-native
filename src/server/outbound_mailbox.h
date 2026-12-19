@@ -2,14 +2,19 @@
 //
 // Server-authored packets queued for one session.
 //
-// A broadcast used to write each recipient's socket inside `g_players_mutex`,
-// and `mc::net::Connection::write_all` blocks until the frame is accepted or
-// `SO_SNDTIMEO` (15 s) expires. One client that stopped reading therefore
-// stalled every other player's chat, movement relay and name lookup for as long
-// as its socket stayed full, and the registry lock is what made it everyone's
-// problem. A broadcast now *queues* into this box and returns; the only thread
-// that writes a session's transport is that session's own pump (the keep-alive
-// thread, which waits on this box as well as on its 200 ms cadence).
+// A broadcast used to write each recipient's socket inside a registry lock
+// (`g_players_mutex` for canonical players, `g_legacy_peers_mutex` for
+// translated ones), and `mc::net::Connection::write_all` blocks until the frame
+// is accepted or `SO_SNDTIMEO` (15 s) expires. One client that stopped reading
+// therefore stalled every other player's chat, movement relay and name lookup
+// for as long as its socket stayed full, and the registry lock is what made it
+// everyone's problem. A stalled peer can still hold its *own* session thread in
+// a write — that is what a blocking socket does — but no other session and no
+// registry lock. A broadcast now *queues* into this box and returns; the
+// only thread that writes a session's transport is that session's own pump (the
+// keep-alive thread on the canonical side, the play loop on its own 50 ms idle
+// tick on the translated one — no extra thread, so no join to wait on at
+// shutdown).
 //
 // Two properties are load-bearing and are asserted in
 // tests/outbound_mailbox_test.cpp against a stream that blocks in `write_all`:
@@ -21,19 +26,23 @@
 //     `kMaxQueuedBytes` frames are dropped and counted, not accumulated.
 //
 // Lifetime: the registry entry holds the box by shared_ptr, so an enqueue that
-// races a disconnecting session appends to a box nobody drains instead of
-// touching a dead stream. `close()` runs before the transport is destroyed and
-// both stops the pump and wakes it.
+// races a disconnecting session cannot touch a dead stream. `close()` runs
+// before the transport is destroyed; after it, `enqueue` refuses frames and
+// `pump` returns false, which is what ends a session whose loop is the pump.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "net/stream.h"
+#include "protocol/framing.h"
 
 namespace mc::server {
 
@@ -61,7 +70,9 @@ public:
 
   // Writes what is queued. The queue is swapped out under the lock and written
   // without it, so an enqueue never waits behind this session's own blocked
-  // send. Returns false once the box is closed (the session is ending).
+  // send. Returns false once the box is closed (the session is ending); a
+  // failed write returns false too, and ends that session like any other
+  // failed write on its transport.
   bool pump(mc::net::Stream& io) {
     std::vector<uint8_t> out;
     {
@@ -104,5 +115,58 @@ private:
   bool closed_ = false;
   uint64_t dropped_ = 0;
 };
+
+// One addressed recipient of a fan-out. `key` decides how the frame is built:
+// canonical players key on their compression threshold (the payload is the
+// same for all of them), translated peers on their protocol, because each
+// release has its own System Chat id and body. `threshold` is what the frame is
+// encoded with.
+struct FanOutRecipient {
+  std::shared_ptr<OutboundMailbox> outbox;
+  int key = -1;
+  int threshold = -1;
+};
+
+// The build-and-enqueue half of a broadcast, shared by both registries.
+//
+// This is the whole fan-out body: it is handed mailboxes, not streams, so it
+// cannot write a transport at all, and it takes no lock of its own (the caller
+// copies the recipients out of its registry under that lock first). `build(key)`
+// is called once per distinct (key, threshold) and returns the packet payload;
+// an empty payload is skipped, so a release with no packet id sends nothing.
+// Returns the number of recipients that had a queue.
+//
+// tests/outbound_mailbox_test.cpp drives this with one pump blocked inside
+// `write_all`: the call must return and the other peer must get its frame, which
+// is what a build-and-enqueue step that wrote the socket could not do.
+template <typename Build>
+std::size_t queue_to_recipients(const std::vector<FanOutRecipient>& recipients, Build&& build) {
+  struct Framed {
+    int key = -1;
+    int threshold = -1;
+    std::vector<uint8_t> frame;
+  };
+  std::vector<Framed> frames;
+  std::size_t addressed = 0;
+  for (const FanOutRecipient& recipient : recipients) {
+    if (!recipient.outbox)
+      continue;
+    ++addressed;
+    auto it = std::find_if(frames.begin(), frames.end(), [&recipient](const Framed& entry) {
+      return entry.key == recipient.key && entry.threshold == recipient.threshold;
+    });
+    if (it == frames.end()) {
+      const std::vector<uint8_t> payload = build(recipient.key);
+      std::vector<uint8_t> frame;
+      if (!payload.empty())
+        frame = mc::protocol::encode_frame(payload, recipient.threshold);
+      frames.push_back({recipient.key, recipient.threshold, std::move(frame)});
+      it = frames.end() - 1;
+    }
+    if (!it->frame.empty())
+      recipient.outbox->enqueue(it->frame);
+  }
+  return addressed;
+}
 
 } // namespace mc::server

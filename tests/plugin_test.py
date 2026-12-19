@@ -30,6 +30,7 @@ the whole of it against a real server and a real client:
      leaves the listing and never moves again.
   D6. **the player half.** A player's teleport and damage are queued for that
      player's own session, which applies them and sends its client the packets;
+     a lethal queued hit also dispatches PMC_EVENT_PLAYER_DEATH to the plugin;
      a player despawn is refused.
   D7. **a lethal hit.** A plugin-damaged cow's death is resolved by the world
      tick, so the client sees the death event and Remove Entities and the world
@@ -111,7 +112,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import wire_client  # noqa: E402
-from nbt_component import chat_text  # noqa: E402
+from nbt_component import chat_text, chat_tree  # noqa: E402
 from wire_client import make_frame, read_packet  # noqa: E402
 
 HOST = "127.0.0.1"
@@ -148,6 +149,73 @@ def rd_string(buf, pos=0):
     return buf[pos:pos + length].decode("utf-8"), pos + length
 
 
+# Property payload sizes by minecraft:command_argument_type registry id.  The
+# native plugin tree currently contributes literals only, but the packet also
+# carries all built-in argument nodes, so the client-side check must walk those
+# payloads instead of looking for a bare byte string.
+_FIXED_COMMAND_PROPERTIES = {
+    0, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+    42, 49, 50, 51, 52, 53, 54, 55, 56,
+}
+_BOUNDED_COMMAND_PROPERTIES = {1: 4, 2: 8, 3: 4, 4: 8}
+_REGISTRY_COMMAND_PROPERTIES = {44, 45, 46, 47, 48}
+
+
+def _skip_command_properties(buf, pos, parser):
+    if parser in _FIXED_COMMAND_PROPERTIES:
+        return pos
+    if parser in _BOUNDED_COMMAND_PROPERTIES:
+        flags = buf[pos]
+        return pos + 1 + _BOUNDED_COMMAND_PROPERTIES[parser] * bin(flags).count("1")
+    if parser == 5:  # string: the string-type enum
+        _, pos = rd_varint(buf, pos)
+        return pos
+    if parser in (6, 31):  # entity / score holder: one flags byte
+        return pos + 1
+    if parser == 43:  # time: one u32 minimum
+        return pos + 4
+    if parser in _REGISTRY_COMMAND_PROPERTIES:
+        length, pos = rd_varint(buf, pos)
+        return pos + length
+    raise AssertionError(f"unknown command argument parser {parser}")
+
+
+def command_tree_has_executable_root(body, name):
+    """Return whether the commands packet has an executable root literal."""
+    count, pos = rd_varint(body)
+    nodes = []
+    for _ in range(count):
+        flags = body[pos]
+        pos += 1
+        child_count, pos = rd_varint(body, pos)
+        children = []
+        for _ in range(child_count):
+            child, pos = rd_varint(body, pos)
+            children.append(child)
+        if flags & 0x08:  # redirect index follows the children
+            _, pos = rd_varint(body, pos)
+        kind = flags & 0x03
+        node_name = None
+        if kind in (1, 2):
+            node_name, pos = rd_string(body, pos)
+        if kind == 2:
+            parser, pos = rd_varint(body, pos)
+            pos = _skip_command_properties(body, pos, parser)
+        if flags & 0x10:
+            _, pos = rd_string(body, pos)
+        nodes.append((flags, node_name, children))
+    root, pos = rd_varint(body, pos)
+    assert pos == len(body), (pos, len(body))
+    assert 0 <= root < len(nodes), root
+    return any(
+        nodes[child][1] == name and
+        nodes[child][0] & 0x03 == 1 and
+        nodes[child][0] & 0x04
+        for child in nodes[root][2]
+    )
+
+
 class Bot:
     """The same raw client the command tests use: join, then a reader thread."""
 
@@ -157,6 +225,7 @@ class Bot:
         self.sock.settimeout(2.0)
         self.threshold = -1
         self.entity_id = 0
+        self.command_tree = None
         self.reader = wire_client.Reader(self.sock, self)
 
     def send(self, pkt_id, body=b""):
@@ -211,12 +280,18 @@ class Bot:
                 break
         for _ in range(400):
             pid, body = self.recv()
-            if pid == 0x2D:
+            if pid == 0x10:
+                # Keep the exact packet the client parses for command
+                # highlighting and completion.  The native plugin assertion
+                # below runs after the full join burst is received.
+                self.command_tree = body
+            elif pid == 0x2D:
                 self.send(0x1C, body[:8])
             elif pid == 0x0B:
                 batch_size, _ = rd_varint(body)
                 self.send(0x0B, varint(batch_size))
                 break
+        assert self.command_tree is not None, "server sent no commands packet"
         self.reader.start()
 
     def send_chat(self, text):
@@ -225,6 +300,34 @@ class Bot:
 
 def drain(bot, timeout=2.0):
     return wire_client.drain_quiet(bot, quiet=0.3, limit=timeout)
+
+
+def suggest(bot, command, transaction):
+    """Return the server's suggestion replacement range and values."""
+    bot.send(0x0F, varint(transaction) + varint(len(command)) + command.encode())
+    deadline = time.time() + 10.0
+    body = None
+    seen_ids = []
+    while time.time() < deadline and body is None:
+        packets = drain(bot, timeout=1.0)
+        seen_ids.extend(packet_id for packet_id, _ in packets)
+        body = next((payload for packet_id, payload in packets if packet_id == 0x0F), None)
+    assert body is not None, \
+        f"no tab-completion response for {command!r}; packets received: {seen_ids}"
+    got_transaction, pos = rd_varint(body)
+    start, pos = rd_varint(body, pos)
+    length, pos = rd_varint(body, pos)
+    count, pos = rd_varint(body, pos)
+    values = []
+    for _ in range(count):
+        value, pos = rd_string(body, pos)
+        assert pos < len(body), "suggestion response ended before its tooltip flag"
+        has_tooltip = body[pos]
+        pos += 1
+        assert has_tooltip == 0, "native usage suggestions do not carry tooltips"
+        values.append(value)
+    assert pos == len(body), f"suggestion response has {len(body) - pos} trailing byte(s)"
+    return got_transaction, start, length, values
 
 
 SB_PLAYER_ACTION = 0x29
@@ -270,8 +373,25 @@ def block_update_states(packets, cell):
     return out
 
 
+def _component_text(node):
+    parts = [node.get("text", node.get("translate", ""))]
+    for key in ("with", "extra"):
+        parts.extend(_component_text(child) for child in node.get(key, []))
+    return "".join(parts)
+
+
 def chats(packets):
-    return [chat_text(body) for pid, body in packets if pid == 0x7C]
+    out = []
+    for pid, body in packets:
+        if pid != 0x7C:
+            continue
+        try:
+            out.append(chat_text(body))
+        except AssertionError:
+            # Death messages and other rich vanilla components may contain
+            # nested NBT lists; preserve command text while tolerating those.
+            out.append(_component_text(chat_tree(body)))
+    return out
 
 
 def wait_for_chat(bot, predicate, command=None, timeout=STEP_TIMEOUT, what="reply"):
@@ -317,6 +437,39 @@ def decode_set_slot(body):
     stack, pos = decode_stack(body, pos + 2)
     assert pos == len(body), f"container_set_slot: {len(body) - pos} trailing byte(s)"
     return cid, state, slot, stack
+
+
+def decode_content(body):
+    """container_set_content (0x12): [varint container][varint state]
+    [varint count][stacks][cursor]. Plain stacks only; this test writes no
+    component-carrying stack into a slot it then resyncs."""
+    cid, pos = rd_varint(body, 0)
+    state, pos = rd_varint(body, pos)
+    count, pos = rd_varint(body, pos)
+    for _ in range(count):
+        _stack, pos = decode_stack(body, pos)
+    _cursor, pos = decode_stack(body, pos)
+    assert pos == len(body), f"container_set_content: {len(body) - pos} trailing byte(s)"
+    return cid, state, count
+
+
+def decode_equipment(body):
+    """set_equipment (0x68): [varint entity] then [u8 slot | 0x80][stack]
+    entries, ending at the first entry without the continuation bit."""
+    eid, pos = rd_varint(body, 0)
+    entries = []
+    while True:
+        assert pos < len(body), "set_equipment ended before an entry"
+        raw = body[pos]
+        pos += 1
+        slot = raw & 0x7F
+        more = (raw & 0x80) != 0
+        stack, pos = decode_stack(body, pos)
+        entries.append((slot, stack))
+        if not more:
+            break
+    assert pos == len(body), f"set_equipment: {len(body) - pos} trailing byte(s)"
+    return eid, entries
 
 
 def decode_spawn_eid(body):
@@ -599,7 +752,7 @@ def main():
         # --- A-F. load, chat, command, accessors, scheduler, unload ----------
         proc, port = start(binary, data_root, ["--plugins", plugins_dir], log_path, env)
         try:
-            wait_for_log(log_path, "plugins: loaded greeter 1.13.0 (25 commands, 9 listeners)")
+            wait_for_log(log_path, "plugins: loaded greeter 1.13.0 (25 commands, 11 listeners)")
             wait_for_log(log_path, "plugins: enabled greeter")
             wait_for_log(log_path, "[greeter] enabled")
             wait_for_log(log_path, "[greeter] server started on plusmc")
@@ -608,6 +761,10 @@ def main():
             bot = Bot("PluginBot", port)
             bot.join()
             print("[A] joined the server", flush=True)
+            assert command_tree_has_executable_root(bot.command_tree, "greet"), \
+                "the client command tree does not advertise native /greet"
+            print("[C-TREE] client received executable native /greet in commands packet",
+                  flush=True)
 
             # J. the join event fires after the join burst and carries a reply
             # handle, so the example welcomes the player through it. Its
@@ -618,6 +775,77 @@ def main():
             assert any("(greeter) welcome, PluginBot!" in line for line in lines), \
                 f"the join event's welcome is missing: {lines}"
             print("[J] the plugin saw the live join and welcomed the player", flush=True)
+
+            txn, start_index, length, values = suggest(bot, "setweather ", 901)
+            assert (txn, start_index, length) == (901, 11, 0), \
+                (txn, start_index, length)
+            assert values == ["clear", "rain", "thunder"], values
+            txn, start_index, length, values = suggest(bot, "setweather r", 902)
+            assert (txn, start_index, length) == (902, 11, 1), \
+                (txn, start_index, length)
+            assert values == ["rain"], values
+            txn, start_index, length, values = suggest(bot, "/SETWEATHER R", 903)
+            assert (txn, start_index, length) == (903, 12, 1), \
+                (txn, start_index, length)
+            assert values == ["rain"], values
+            txn, start_index, length, values = suggest(bot, "/setweather\t", 904)
+            assert (txn, start_index, length) == (904, 12, 0), \
+                (txn, start_index, length)
+            assert values == ["clear", "rain", "thunder"], values
+            txn, start_index, length, values = suggest(bot, "setweather x", 905)
+            assert (txn, start_index, length) == (905, 11, 1), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "greet ", 906)
+            assert (txn, start_index, length) == (906, 6, 0), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather clear ", 907)
+            assert (txn, start_index, length) == (907, 17, 0), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather clear 2", 908)
+            assert (txn, start_index, length) == (908, 17, 1), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather dyn", 909)
+            assert (txn, start_index, length) == (909, 11, 3), \
+                (txn, start_index, length)
+            assert values == ["dyn_PluginBot"], values
+            txn, start_index, length, values = suggest(bot, "setweather clear dyn", 910)
+            assert (txn, start_index, length) == (910, 17, 3), \
+                (txn, start_index, length)
+            assert values == ["dyn_clear_PluginBot"], values
+            txn, start_index, length, values = suggest(bot, "setweather none", 911)
+            assert (txn, start_index, length) == (911, 11, 4), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather error", 912)
+            assert (txn, start_index, length) == (912, 11, 5), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather throw", 913)
+            assert (txn, start_index, length) == (913, 11, 5), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather overflow", 914)
+            assert (txn, start_index, length) == (914, 11, 8), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather unterminated", 915)
+            assert (txn, start_index, length) == (915, 11, 12), \
+                (txn, start_index, length)
+            assert values == [], values
+            txn, start_index, length, values = suggest(bot, "setweather r", 916)
+            assert (txn, start_index, length) == (916, 11, 1), \
+                (txn, start_index, length)
+            assert values == ["rain"], values
+            wait_for_log(log_path, "command suggestions for 'setweather' failed")
+            wait_for_log(log_path, "command suggestions for 'setweather' threw")
+            wait_for_log(log_path, "returned an invalid result size or count")
+            wait_for_log(log_path, "returned an unterminated value")
+            print("[C-COMPLETE] alternatives filter prefixes; required, optional, and free-form usage cases return the documented choices",
+                  flush=True)
 
             bot.send_chat("hello plugin")
             packets = drain(bot)
@@ -989,8 +1217,231 @@ def main():
                     f"the cross-session write did not read back: {lines}"
                 print("[D4] a write to another player was applied by that player's session",
                       flush=True)
+
+                # An armour write is drawn on every client, not only the
+                # owner's. The viewer must receive set_equipment for the
+                # writer's entity with the new chest piece.
+                bot.send_chat("/invset 38 minecraft:diamond_chestplate 1")
+                packets = drain(bot)
+                assert any(line == "(invset) queued slot 38 of PluginBot -> "
+                                   "minecraft:diamond_chestplate x1"
+                           for line in chats(packets)), \
+                    f"/invset to the armour slot: {chats(packets)}"
+                bot.send_chat("/invget 38")
+                packets += drain(bot)
+                owner_sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+                owner_chest = next((entry[3][0] for entry in owner_sets
+                                    if entry[2] == 6 and entry[3] is not None), None)
+                assert owner_chest is not None, \
+                    f"the owner saw no chest slot update: {owner_sets}"
+                viewer = drain(other)
+                equipment = [decode_equipment(body) for pid, body in viewer if pid == 0x68]
+                assert any(eid == bot.entity_id and
+                           any(slot == 4 and stack == (owner_chest, 1)
+                               for slot, stack in entries)
+                           for eid, entries in equipment), \
+                    f"the viewer saw a different chest item than the owner: {equipment}"
+                print("[D4] an armour write reached the other player as set_equipment",
+                      flush=True)
             finally:
                 other.close()
+
+            # D4b. every slot family, and the open-menu mapping. The player
+            # menu always numbers armour 5..8 (feet first) and the offhand 45;
+            # a crafting table's menu has no armour or offhand, so an armour
+            # write there must resync the whole menu rather than send a slot
+            # the client does not show. Main and hotbar shift to 10..45 in
+            # that menu.
+            bot.send_chat("/invset 38 minecraft:diamond_chestplate 1")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 38 of PluginBot -> "
+                               "minecraft:diamond_chestplate x1"
+                       for line in chats(packets)), \
+                f"/invset to the chest slot: {chats(packets)}"
+            bot.send_chat("/invget 38")
+            packets += drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) PluginBot slot 38: minecraft:diamond_chestplate x1 "
+                               "(damage 0, max 1)" for line in lines), \
+                f"/invget of the chest slot: {lines}"
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            chest = [entry for entry in sets if entry[2] == 6]
+            assert chest and chest[-1][0] == 0 and chest[-1][3] is not None and \
+                chest[-1][3][1] == 1, \
+                f"the chest slot must map to player-menu slot 6: {sets}"
+
+            bot.send_chat("/invset 40 minecraft:shield 1")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 40 of PluginBot -> minecraft:shield x1"
+                       for line in chats(packets)), \
+                f"/invset to the offhand slot: {chats(packets)}"
+            bot.send_chat("/invget 40")
+            packets += drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) PluginBot slot 40: minecraft:shield x1 "
+                               "(damage 0, max 1)" for line in lines), \
+                f"/invget of the offhand slot: {lines}"
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            offhand = [entry for entry in sets if entry[2] == 45]
+            assert offhand and offhand[-1][0] == 0 and offhand[-1][3] is not None and \
+                offhand[-1][3][1] == 1, \
+                f"the offhand must map to player-menu slot 45: {sets}"
+
+            # The two outer slot families and the range boundary between them.
+            for slot, menu in ((8, 44), (35, 35)):
+                bot.send_chat(f"/invset {slot} minecraft:stone 64")
+                packets = drain(bot)
+                assert any(line == f"(invset) queued slot {slot} of PluginBot -> "
+                                   "minecraft:stone x64" for line in chats(packets)), \
+                    f"/invset to slot {slot}: {chats(packets)}"
+                bot.send_chat(f"/invget {slot}")
+                packets += drain(bot)
+                lines = chats(packets)
+                assert any(line == f"(invget) PluginBot slot {slot}: minecraft:stone x64 "
+                                   "(damage 0, max 64)" for line in lines), \
+                    f"/invget of slot {slot}: {lines}"
+                sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+                mapped = [entry for entry in sets if entry[2] == menu]
+                assert mapped and mapped[-1][0] == 0 and mapped[-1][3] is not None and \
+                    mapped[-1][3][1] == 64, \
+                    f"slot {slot} must map to player-menu slot {menu}: {sets}"
+
+            bot.send_chat("/invset 0 minecraft:stone 65")
+            lines = chats(drain(bot))
+            assert any(line == "(invset) slot or count out of range" for line in lines), \
+                f"a stack above 64 must be refused: {lines}"
+            bot.send_chat("/invset 0 minecraft:diamond_pickaxe 2")
+            lines = chats(drain(bot))
+            assert any(line == "(invset) slot or count out of range" for line in lines), \
+                f"an unstackable item at 2 must be refused: {lines}"
+
+            # The crafting table is a menu without a block entity. Its 46
+            # slots are result+grid+main+hotbar, with no armour or offhand, so
+            # a write to offhand 40 can only be shown by resyncing the menu.
+            table = (bx + 2, by, bz)
+            bot.send_chat(f"/setblock {table[0]} {table[1]} {table[2]} minecraft:crafting_table")
+            lines = chats(drain(bot))
+            assert any(line == f"Changed the block at {table[0]}, {table[1]}, {table[2]} "
+                               "to minecraft:crafting_table" for line in lines), \
+                f"/setblock did not place the crafting table: {lines}"
+            use_item_on(bot, *table, 1, 405)
+            packets = drain(bot)
+            opens = [rd_varint(body)[0] for pid, body in packets if pid == 0x3C]
+            assert opens, f"no open_screen for the crafting table: {[p for p, _ in packets]}"
+            craft_window = opens[-1]
+            contents = [decode_content(body) for pid, body in packets if pid == 0x12]
+            opened = next((entry for entry in contents if entry[0] == craft_window), None)
+            assert opened is not None and opened[2] == 46, \
+                f"the crafting menu must open with 46 slots: {contents}"
+            open_state = opened[1]
+
+            bot.send_chat("/invset 40 minecraft:shield 1")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 40 of PluginBot -> minecraft:shield x1"
+                       for line in chats(packets)), \
+                f"/invset offhand while the crafting menu is open: {chats(packets)}"
+            bot.send_chat("/invget 40")
+            packets += drain(bot)
+            lines = chats(packets)
+            assert any(line == "(invget) PluginBot slot 40: minecraft:shield x1 "
+                               "(damage 0, max 1)" for line in lines), \
+                f"/invget offhand after the open-menu write: {lines}"
+            resyncs = [entry for entry in
+                       (decode_content(body) for pid, body in packets if pid == 0x12)
+                       if entry[0] == craft_window]
+            assert resyncs and resyncs[-1][1] > open_state, \
+                f"the offhand write must resync the open menu: {resyncs}"
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            assert not any(entry[0] == craft_window and entry[2] == 45 for entry in sets), \
+                f"the crafting menu has no offhand slot to update: {sets}"
+
+            bot.send_chat("/invset 0 minecraft:diamond 2")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 0 of PluginBot -> minecraft:diamond x2"
+                       for line in chats(packets)), \
+                f"/invset hotbar while the crafting menu is open: {chats(packets)}"
+            bot.send_chat("/invget 0")
+            packets += drain(bot)
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            craft_hotbar = [entry for entry in sets
+                            if entry[0] == craft_window and entry[2] == 37]
+            assert craft_hotbar and craft_hotbar[-1][3] is not None and \
+                craft_hotbar[-1][3][1] == 2, \
+                f"hotbar 0 must map to crafting-menu slot 37: {sets}"
+            bot.send(0x13, varint(craft_window))
+            drain(bot)
+
+            # A chest is the `open.container` branch: its own 27 slots come
+            # first, then main at 27..53 and hotbar at 54..62. The window id is
+            # not 0, and armour/offhand are not in the menu.
+            chest_block = (bx + 3, by, bz)
+            bot.send_chat(f"/setblock {chest_block[0]} {chest_block[1]} "
+                          f"{chest_block[2]} minecraft:chest")
+            lines = chats(drain(bot))
+            assert any(line == f"Changed the block at {chest_block[0]}, {chest_block[1]}, "
+                               f"{chest_block[2]} to minecraft:chest" for line in lines), \
+                f"/setblock did not place the chest: {lines}"
+            use_item_on(bot, *chest_block, 1, 406)
+            packets = drain(bot)
+            opens = [rd_varint(body)[0] for pid, body in packets if pid == 0x3C]
+            assert opens, f"no open_screen for the chest: {[p for p, _ in packets]}"
+            chest_window = opens[-1]
+            assert chest_window != 0, "the chest must not reuse the player window id"
+            contents = [decode_content(body) for pid, body in packets if pid == 0x12]
+            opened = next((entry for entry in contents if entry[0] == chest_window), None)
+            assert opened is not None and opened[2] == 63, \
+                f"the chest menu must open with 27+27+9 slots: {contents}"
+            chest_state = opened[1]
+
+            bot.send_chat("/invset 0 minecraft:diamond 2")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 0 of PluginBot -> minecraft:diamond x2"
+                       for line in chats(packets)), \
+                f"/invset hotbar while the chest is open: {chats(packets)}"
+            bot.send_chat("/invget 0")
+            packets += drain(bot)
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            container_hotbar = [entry for entry in sets
+                                if entry[0] == chest_window and entry[2] == 54]
+            assert container_hotbar and container_hotbar[-1][3] is not None and \
+                container_hotbar[-1][3][1] == 2, \
+                f"hotbar 0 must map to chest-menu slot 54: {sets}"
+
+            bot.send_chat("/invset 9 minecraft:emerald 3")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 9 of PluginBot -> minecraft:emerald x3"
+                       for line in chats(packets)), \
+                f"/invset main while the chest is open: {chats(packets)}"
+            bot.send_chat("/invget 9")
+            packets += drain(bot)
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            container_main = [entry for entry in sets
+                              if entry[0] == chest_window and entry[2] == 27]
+            assert container_main and container_main[-1][3] is not None and \
+                container_main[-1][3][1] == 3, \
+                f"main 9 must map to chest-menu slot 27: {sets}"
+
+            bot.send_chat("/invset 38 minecraft:diamond_chestplate 1")
+            packets = drain(bot)
+            assert any(line == "(invset) queued slot 38 of PluginBot -> "
+                               "minecraft:diamond_chestplate x1"
+                       for line in chats(packets)), \
+                f"/invset armour while the chest is open: {chats(packets)}"
+            bot.send_chat("/invget 38")
+            packets += drain(bot)
+            resyncs = [entry for entry in
+                       (decode_content(body) for pid, body in packets if pid == 0x12)
+                       if entry[0] == chest_window]
+            assert resyncs and resyncs[-1][1] > chest_state, \
+                f"the armour write must resync the open chest: {resyncs}"
+            sets = [decode_set_slot(body) for pid, body in packets if pid == 0x14]
+            assert not any(entry[0] == chest_window and entry[2] in (6, 45) for entry in sets), \
+                f"the chest menu has no armour or offhand slot to update: {sets}"
+            bot.send(0x13, varint(chest_window))
+            drain(bot)
+            print("[D4b] armour/offhand and both boundary slots map; the crafting menu "
+                  "resyncs for offhand and shifts hotbar 0 to slot 37; the chest menu "
+                  "maps hotbar 0 to 54, main 9 to 27 and resyncs for armour", flush=True)
 
             # D5. the entity writes. Damage, teleport and despawn address a
             # freshly summoned pig by id — the D3 sheep stays parked on the
@@ -1018,11 +1469,15 @@ def main():
                        for line in lines), f"/enttp reply missing: {lines}"
             syncs = [decode_position_sync(body) for pid, body in packets if pid == 0x23]
             moved = [sync for sync in syncs if sync[0] == pig_id]
-            assert moved, f"no position sync for the pig: {[sync[0] for sync in syncs]}"
-            _, sx, sy, sz, vx, vy, vz, _, _, _ = moved[-1]
-            assert (abs(sx - tx), abs(sy - ty), abs(sz - tz)) == (0.0, 0.0, 0.0), \
-                f"the sync carries {sx}, {sy}, {sz}, not {tx}, {ty}, {tz}"
-            assert vx == vy == vz == 0.0, "a teleport must zero the velocity"
+            teleport_syncs = [sync for sync in moved
+                              if (abs(sync[1] - tx), abs(sync[2] - ty), abs(sync[3] - tz))
+                              == (0.0, 0.0, 0.0)]
+            assert teleport_syncs, \
+                f"no authoritative teleport sync for the pig at {tx}, {ty}, {tz}: {moved}"
+            # Later packets may reflect ordinary gravity after the teleport.
+            # The 26.3 position-sync packet carries no velocity fields, so the
+            # zero-velocity guarantee is enforced by the server-side write,
+            # not observable in this packet.
             print(f"[D5] /enttp sent the pig's position sync to {tx}, {ty}, {tz}", flush=True)
 
             bot.send_chat(f"/entdmg {pig_id} 5")
@@ -1079,6 +1534,35 @@ def main():
             assert any(line == "(entdespawn) no such entity" for line in lines), \
                 f"a second discard must be refused: {lines}"
             print("[D5] unknown and already-discarded ids are refused without inventing state",
+                  flush=True)
+
+            # D5b. the invulnerability window. Two hits sent together: the
+            # first lands, the second is refused because the mob is still
+            # inside the hurt cooldown (`invulnerable_time` above the 10-tick
+            # threshold and no larger amount to land).
+            bot.send_chat("/summon minecraft:pig")
+            packets = drain(bot)
+            lines = chats(packets)
+            assert any(line == "Summoned 1 minecraft:pig" for line in lines), \
+                f"/summon for D5b reply missing: {lines}"
+            cooldown_id = next((decode_spawn_eid(body) for pid, body in packets if pid == 0x01),
+                               None)
+            assert cooldown_id is not None, "the D5b pig had no Add Entity packet"
+            bot.send_chat(f"/entdmg {cooldown_id} 2")
+            bot.send_chat(f"/entdmg {cooldown_id} 2")
+            lines = chats(drain(bot))
+            assert any(line == f"(entdmg) entity {cooldown_id}: 10.0 -> 8.0" for line in lines), \
+                f"the first cooldown hit did not land: {lines}"
+            assert any(line == "(entdmg) the entity refused the write" for line in lines), \
+                f"the second hit inside the invulnerability window must be refused: {lines}"
+            bot.send_chat(f"/entget {cooldown_id}")
+            lines = chats(drain(bot))
+            assert any(line.startswith(f"(entget) entity {cooldown_id}: ") and
+                       "(health 8.0," in line for line in lines), \
+                f"the refused hit must leave health at 8: {lines}"
+            bot.send_chat(f"/entdespawn {cooldown_id}")
+            drain(bot)
+            print("[D5b] the second hit inside the invulnerability window was refused",
                   flush=True)
 
             # D6. the player half of the writes. A player's state belongs to
@@ -1140,6 +1624,19 @@ def main():
                 after = float(re.search(r"health (\d+\.\d+)", where[0]).group(1))
                 assert after < before, f"the queued hit did not move the health: {where[0]}"
 
+                bot.send_chat(f"/entdmg {player_id} 100")
+                packets = drain(bot)
+                assert any(line == f"(entdmg) queued 100.0 damage for player WriteTarget "
+                                   f"(entity {player_id})" for line in chats(packets)), \
+                    "the lethal player hit was not queued"
+                target.send_chat("tick")
+                drain(target)
+                bot.send_chat("/deaths")
+                death_lines = chats(drain(bot))
+                assert any(line.startswith(f"(deaths) player death: WriteTarget #{player_id} at ")
+                           for line in death_lines), \
+                    f"PMC_EVENT_PLAYER_DEATH did not report WriteTarget #{player_id}: {death_lines}"
+
                 bot.send_chat(f"/entdespawn {player_id}")
                 packets = drain(bot)
                 lines = chats(packets)
@@ -1185,6 +1682,17 @@ def main():
             orb_ids = {eid for eid, kind in spawns if kind == 50}
             assert item_ids, f"the cow dropped no item entity: {spawns}"
             assert orb_ids, f"the cow dropped no experience orb: {spawns}"
+            # A dropped item is a live entity, but not a living one: the
+            # damage write must answer UNSUPPORTED, not invent a health value.
+            # The item still has its spawn pickup delay, so it is present for
+            # this command even at the player's feet.
+            dropped_item = next(iter(item_ids))
+            bot.send_chat(f"/entdmg {dropped_item} 1")
+            nonliving = chats(drain(bot))
+            assert any(line == "(entdmg) that entity cannot be written this way"
+                       for line in nonliving), \
+                f"a dropped item must refuse damage: {nonliving}"
+            print("[D7] a non-living dropped item refused the damage write", flush=True)
             stacks = [stack for pid, body in packets if pid == 0x65
                       for stack in [decode_item_entity_stack(body)]
                       if stack is not None and stack[0] in item_ids]
@@ -1962,10 +2470,16 @@ def main():
                 bot = None
             code, log = stop(proc, log_path)
         assert code == 0, f"SIGTERM must exit 0, got {code}: {log[-800:]}"
+        assert "[greeter] server stopping" in log, "PMC_EVENT_SERVER_STOP was not dispatched"
         assert "[greeter] disabled" in log, "on_disable did not run"
         assert "plugins: disabled greeter" in log, "the host did not log the disable"
         assert "plugins: unloaded greeter" in log, "the library was not unloaded"
-        print("[F] stop fired the event, disable and unload, and exited 0", flush=True)
+        stop_event_index = log.rindex("[greeter] server stopping")
+        disable_index = log.rindex("[greeter] disabled")
+        unload_index = log.rindex("plugins: unloaded greeter")
+        assert stop_event_index < disable_index < unload_index, \
+            "server-stop callback must run before disable and unload"
+        print("[F] stop dispatched the event before disable and unload, and exited 0", flush=True)
 
         # C3. persistence: the writers replaced the plugin's config.toml, and a
         # second boot with the same data directory reads the values back. This

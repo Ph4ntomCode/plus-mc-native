@@ -251,6 +251,8 @@ bool load_settings(const std::filesystem::path& path, Settings* settings,
       loaded.accent = normalize_accent(value);
     } else if (key == "offline_name") {
       loaded.offline_name = trim(value);
+    } else if (key == "microsoft_client_id") {
+      loaded.microsoft_client_id = trim(value);
     } else if (key == "client_executable") {
       loaded.client_executable = value;
     } else if (key == "cache_path") {
@@ -295,6 +297,8 @@ bool save_settings(const std::filesystem::path& path, const Settings& settings,
   if (!settings.accent.empty())
     out << "accent = " << quote_value(normalize_accent(settings.accent)) << "\n";
   out << "offline_name = " << quote_value(settings.offline_name) << "\n";
+  if (!settings.microsoft_client_id.empty())
+    out << "microsoft_client_id = " << quote_value(settings.microsoft_client_id) << "\n";
   out << "client_executable = " << quote_value(settings.client_executable) << "\n";
   out << "cache_path = " << quote_value(settings.cache_path) << "\n";
 

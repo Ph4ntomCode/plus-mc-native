@@ -15,6 +15,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -75,6 +76,20 @@ struct PlayerListEntry {
 // Reads a whitelist.json / ops.json style file. Missing or malformed files
 // yield an empty list.
 std::vector<PlayerListEntry> load_player_list(const std::filesystem::path& path);
+
+// Optional per-player overrides for named native-plugin permissions. Keys in
+// the inner map are ABI permission nodes; values are 0 (deny) or 1 (allow).
+// Outer keys are lower-cased player names or dashed UUIDs. UUID decisions
+// take precedence per node when a live session identity is available.
+// An absent player/node defers to the plugin's registered default.
+using PluginPermissionOverrides = std::map<std::string, std::map<std::string, int>>;
+
+// Reads config-dir/plugin-permissions.json. A missing file is a successful
+// empty override set. Malformed, oversized, or invalid files fail as a whole
+// and leave `out` unchanged.
+bool load_plugin_permission_overrides(const std::filesystem::path& path,
+                                      PluginPermissionOverrides* out,
+                                      std::string* error);
 
 // Case-insensitive name membership over a player list (offline mode has no
 // authoritative uuid to match on, so names are the practical key).

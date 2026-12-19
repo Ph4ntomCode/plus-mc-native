@@ -7,6 +7,7 @@
 // implementation the tests already exercise.
 
 #include "headless_client.h"
+#include "login_stream.h"
 
 #include <algorithm>
 #include <chrono>
@@ -83,6 +84,8 @@ constexpr int kCbPlayOpenScreen = client_packet(State::Play, "open_screen");
 constexpr int kCbPlayContainerClose = client_packet(State::Play, "container_close");
 constexpr int kCbPlayCursorItem = client_packet(State::Play, "set_cursor_item");
 constexpr int kCbPlayContainerData = client_packet(State::Play, "container_set_data");
+constexpr int kCbPlaySetHealth = client_packet(State::Play, "set_health");
+constexpr int kCbPlaySetExperience = client_packet(State::Play, "set_experience");
 constexpr int kSbPlayCloseWindow = serverbound(State::Play, "container_close");
 constexpr int kSbPlayContainerClick = serverbound(State::Play, "container_click");
 constexpr int kCbPlayDisconnect = client_packet(State::Play, "disconnect");
@@ -216,6 +219,37 @@ bool parse_join(const std::vector<uint8_t>& body, HeadlessSummary* summary,
   summary->view_distance = static_cast<int>(view_distance);
   summary->gamemode = static_cast<int>(gamemode);
   summary->joined = true;
+  return true;
+}
+
+// set_health (0x68/0x6a): [f32 health][varint food][f32 saturation], with no
+// entity id — the packet always describes the receiving player.
+bool parse_health(const std::vector<uint8_t>& body, PlayerVitals* out, std::string* error) {
+  Reader reader(body);
+  float health = 0.0f, saturation = 0.0f;
+  uint32_t food = 0;
+  if (!reader.f32(&health) || !reader.varint(&food) || !reader.f32(&saturation)) {
+    *error = "Set Health is truncated";
+    return false;
+  }
+  out->health = std::max(0.0f, health);
+  out->food = static_cast<int>(std::min<std::uint32_t>(food, 20));
+  out->saturation = std::max(0.0f, saturation);
+  return true;
+}
+
+// set_experience (0x67/0x69): [f32 progress][varint level][varint total].
+bool parse_experience(const std::vector<uint8_t>& body, PlayerVitals* out, std::string* error) {
+  Reader reader(body);
+  float progress = 0.0f;
+  uint32_t level = 0, total = 0;
+  if (!reader.f32(&progress) || !reader.varint(&level) || !reader.varint(&total)) {
+    *error = "Set Experience is truncated";
+    return false;
+  }
+  out->experience_progress = std::clamp(progress, 0.0f, 1.0f);
+  out->experience_level = static_cast<int>(std::min<uint32_t>(level, 0x7FFFFFFFu));
+  out->experience_total = static_cast<int>(std::min<uint32_t>(total, 0x7FFFFFFFu));
   return true;
 }
 
@@ -364,7 +398,7 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
   std::unique_ptr<Connection> connection = connect_to_server(options, &error);
   if (!connection)
     return fail(std::move(error));
-  Stream& io = *connection;
+  account::LoginStream io(*connection);
 
   // ---- Handshake + Login ----
   if (!send_packet(io, -1, kSbHandshake, [&](Writer& packet) {
@@ -376,20 +410,26 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
     return fail("write failed sending the handshake");
   }
 
-  uint8_t offline_uuid[16]{};
+  const auto uuid = account::current().uuid();
   if (!send_packet(io, -1, kSbLoginStart, [&](Writer& packet) {
         packet.string(options.name);
-        packet.bytes(offline_uuid, sizeof(offline_uuid));
+        packet.bytes(uuid.data(), uuid.size());
       })) {
     return fail("write failed sending Login Start");
   }
 
+  Companion companion_;
   int threshold = -1;
   bool login_finished = false;
   while (!login_finished) {
     Packet packet;
     if (!receive_packet(io, threshold, &packet, &error))
       return fail("login: " + error);
+    if (packet.id == protocol::kLoginEncryptionRequestId) {
+      if (!io.enable(packet.body, threshold, &error))
+        return fail("login: " + error);
+      continue;
+    }
     if (packet.id == kCbLoginCompression) {
       Reader reader(packet.body);
       uint32_t value = 0;
@@ -406,19 +446,21 @@ int run_headless(const HeadlessOptions& options, HeadlessSummary* summary) {
         return fail("login rejected: " + reason);
       return fail("login rejected with a malformed disconnect packet");
     } else if (packet.id == kCbLoginPluginRequest) {
-      // A stock client answers a channel it does not know with success=false.
-      // That is what lets it join an optional-pack server in vanilla fallback;
-      // a required pack is refused by the server after this answer.
       Reader reader(packet.body);
       uint32_t message_id = 0;
       std::string channel;
       if (!reader.varint(&message_id) || !reader.string(&channel))
         return fail("login: plugin request is malformed");
+      std::vector<uint8_t> payload;
+      reader.rest(&payload);
+      const auto answer = companion_.answer(options, channel, payload);
       if (!send_packet(io, threshold, kSbLoginPluginResponse, [&](Writer& reply) {
             reply.varint(message_id);
-            reply.u8(0);
+            reply.u8(answer.empty() ? 0 : 1);
+            if (!answer.empty())
+              reply.string(answer);
           }))
-        return fail("write failed declining a login plugin request");
+        return fail("write failed answering a login plugin request");
     } else {
       return fail("login: unexpected packet id " + std::to_string(packet.id));
     }
@@ -626,9 +668,12 @@ LiveSession::LiveSession() = default;
 LiveSession::~LiveSession() = default;
 
 void LiveSession::close() {
+  companion_.close();
   if (connection_)
     connection_->close();
+  transport_.reset();
   connection_.reset();
+  threshold_ = -1;
   alive_ = false;
 }
 
@@ -636,11 +681,15 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
                        Spawn* spawn, std::string* error) {
   if (store == nullptr || spawn == nullptr || error == nullptr)
     return false;
-  alive_ = false;
+  close();
   error_.clear();
   *spawn = Spawn{};
   spawn_ = Spawn{};
   store->clear();
+  inventory_ = PlayerInventory{};
+  container_.clear();
+  vitals_.reset();
+  drag_kind_ = -1;
 
   const auto fail = [&](std::string text) {
     error_ = std::move(text);
@@ -658,7 +707,8 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
   connection_ = connect_to_server(options, &connect_error);
   if (!connection_)
     return fail(std::move(connect_error));
-  Stream& io = *connection_;
+  transport_ = std::make_unique<account::LoginStream>(*connection_);
+  auto& io = *transport_;
 
   // ---- Handshake + Login (the same flow run_headless uses) ----
   if (!send_packet(io, -1, kSbHandshake, [&](Writer& packet) {
@@ -668,10 +718,10 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
         packet.varint(static_cast<uint32_t>(State::Login));
       }))
     return fail("write failed sending the handshake");
-  uint8_t offline_uuid[16]{};
+  const auto uuid = account::current().uuid();
   if (!send_packet(io, -1, kSbLoginStart, [&](Writer& packet) {
         packet.string(options.name);
-        packet.bytes(offline_uuid, sizeof(offline_uuid));
+        packet.bytes(uuid.data(), uuid.size());
       }))
     return fail("write failed sending Login Start");
 
@@ -680,6 +730,11 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
     Packet packet;
     if (!receive_packet(io, threshold_, &packet, &connect_error))
       return fail("login: " + connect_error);
+    if (packet.id == protocol::kLoginEncryptionRequestId) {
+      if (!io.enable(packet.body, threshold_, &connect_error))
+        return fail("login: " + connect_error);
+      continue;
+    }
     if (packet.id == kCbLoginCompression) {
       Reader reader(packet.body);
       uint32_t value = 0;
@@ -696,11 +751,16 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
       std::string channel;
       if (!reader.varint(&message_id) || !reader.string(&channel))
         return fail("login: plugin request is malformed");
+      std::vector<uint8_t> payload;
+      reader.rest(&payload);
+      const auto answer = companion_.answer(options, channel, payload);
       if (!send_packet(io, threshold_, kSbLoginPluginResponse, [&](Writer& reply) {
             reply.varint(message_id);
-            reply.u8(0);
+            reply.u8(answer.empty() ? 0 : 1);
+            if (!answer.empty())
+              reply.string(answer);
           }))
-        return fail("write failed declining a login plugin request");
+        return fail("write failed answering a login plugin request");
     } else {
       return fail("login: unexpected packet id " + std::to_string(packet.id));
     }
@@ -810,6 +870,12 @@ bool LiveSession::open(const HeadlessOptions& options, ChunkStore* store,
       if (!reader.varint(&count))
         return fail("play entry: Chunk Batch Finished is truncated");
       batch_finished = true;
+    } else if (packet.id == kCbPlaySetHealth) {
+      if (!parse_health(packet.body, &vitals_, &connect_error))
+        return fail("play entry: " + connect_error);
+    } else if (packet.id == kCbPlaySetExperience) {
+      if (!parse_experience(packet.body, &vitals_, &connect_error))
+        return fail("play entry: " + connect_error);
     } else if (packet.id == kCbPlayKeepAlive) {
       if (!acknowledge_keepalive(io, threshold_, kSbPlayKeepAlive, packet, &connect_error))
         return fail("play entry: " + connect_error);
@@ -865,7 +931,7 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       break;
     Packet packet;
     std::string read_error;
-    if (!receive_packet(*connection_, threshold_, &packet, &read_error)) {
+    if (!receive_packet(*transport_, threshold_, &packet, &read_error)) {
       error_ = "stream: " + (read_error.empty() ? kStreamClosed : read_error);
       alive_ = false;
       result.closed = true;
@@ -991,7 +1057,7 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       ++result.acks;
       ++acks_;
     } else if (packet.id == kCbPlayKeepAlive) {
-      if (!acknowledge_keepalive(*connection_, threshold_, kSbPlayKeepAlive, packet,
+      if (!acknowledge_keepalive(*transport_, threshold_, kSbPlayKeepAlive, packet,
                                  &read_error)) {
         error_ = "stream: " + read_error;
         alive_ = false;
@@ -1018,7 +1084,7 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       last_position_ = position;
       ++position_packets_;
       result.teleported = true;
-      if (!send_packet(*connection_, threshold_, kSbPlayAcceptTeleportation,
+      if (!send_packet(*transport_, threshold_, kSbPlayAcceptTeleportation,
                        [id = position.teleport_id](Writer& reply) { reply.varint(id); })) {
         error_ = "stream: write failed accepting a teleport";
         alive_ = false;
@@ -1038,7 +1104,7 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       ++batches_finished_;
       // Vanilla acknowledges every batch so the server can pace generation; ours
       // ignores it, and a vanilla server would otherwise throttle us.
-      if (!send_packet(*connection_, threshold_, kSbPlayChunkBatch,
+      if (!send_packet(*transport_, threshold_, kSbPlayChunkBatch,
                        [](Writer& reply) { reply.f32(8.0f); })) {
         error_ = "stream: write failed acknowledging a chunk batch";
         alive_ = false;
@@ -1155,16 +1221,33 @@ LiveSession::PollResult LiveSession::poll(ChunkStore* store,
       }
       ++result.inventory_packets;
     } else if (packet.id == kCbPlayCursorItem) {
-      // The menu's cursor has no window id: it is the player's one cursor. The
-      // window keeps the copy a click sends back, and the server refuses a click
-      // whose cursor disagrees, so a click after this packet is only applied
-      // because the stack is current.
-      if (!read_cursor_item(packet.body, &container_, &read_error)) {
+      // The menu's cursor has no window id: it is the player's one cursor. It
+      // belongs to the open block menu, or to the player inventory when no block
+      // menu is open. The server refuses a click whose cursor disagrees, so the
+      // copy a click sends back has to follow every one of these packets.
+      ContainerWindow cursor;
+      if (!read_cursor_item(packet.body, &cursor, &read_error)) {
         error_ = "stream: " + read_error;
         alive_ = false;
         break;
       }
+      container_.carried = cursor.carried;
+      inventory_.carried = cursor.carried;
       ++result.inventory_packets;
+    } else if (packet.id == kCbPlaySetHealth) {
+      if (!parse_health(packet.body, &vitals_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.vitals_packets;
+    } else if (packet.id == kCbPlaySetExperience) {
+      if (!parse_experience(packet.body, &vitals_, &read_error)) {
+        error_ = "stream: " + read_error;
+        alive_ = false;
+        break;
+      }
+      ++result.vitals_packets;
     } else if (packet.id == kCbPlaySetEntityData) {
       // A framed packet whose body is metadata entries with type-dependent
       // lengths: skipping it cannot misalign the stream, and nothing in this
@@ -1205,7 +1288,7 @@ bool LiveSession::wait_readable(int timeout_ms) const {
 bool LiveSession::send_position(double x, double y, double z, bool on_ground) {
   if (!alive_ || !connection_)
     return false;
-  if (!send_packet(*connection_, threshold_, kSbPlayMovePosition, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayMovePosition, [&](Writer& packet) {
         packet.f64(x);
         packet.f64(y);
         packet.f64(z);
@@ -1228,7 +1311,7 @@ bool LiveSession::send_chat(const std::string& message) {
     error_ = "stream: chat message is over 256 bytes";
     return false;
   }
-  if (!send_packet(*connection_, threshold_, kSbPlayChat, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayChat, [&](Writer& packet) {
         packet.string(message);
       })) {
     error_ = "stream: write failed sending chat";
@@ -1253,7 +1336,7 @@ bool LiveSession::dig(int action, int x, int y, int z, int face) {
   if (!alive_ || !connection_)
     return false;
   const uint32_t sequence = static_cast<uint32_t>(next_sequence_++);
-  if (!send_packet(*connection_, threshold_, kSbPlayAction, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayAction, [&](Writer& packet) {
         packet.varint(static_cast<uint32_t>(action));
         packet.i64(pack_block_pos(x, y, z));
         packet.u8(static_cast<uint8_t>(face));
@@ -1270,7 +1353,7 @@ bool LiveSession::place_block(int x, int y, int z, int face, const double cursor
   if (!alive_ || !connection_)
     return false;
   const uint32_t sequence = static_cast<uint32_t>(next_sequence_++);
-  if (!send_packet(*connection_, threshold_, kSbPlayUseItemOn, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayUseItemOn, [&](Writer& packet) {
         packet.varint(0); // hand: main hand
         packet.i64(pack_block_pos(x, y, z));
         packet.varint(static_cast<uint32_t>(face));
@@ -1298,7 +1381,7 @@ bool LiveSession::set_creative_slot(int hotbar_slot, int item_id, int count) {
   stack.count = count;
   // The player menu's hotbar slots are 36..44; the server maps them back to
   // inventory slots 0..8 (world/inventory.h).
-  if (!send_packet(*connection_, threshold_, kSbPlayCreativeSlot, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayCreativeSlot, [&](Writer& packet) {
         packet.u16(static_cast<uint16_t>(36 + hotbar_slot));
         mc::world::write_item_stack(packet, stack);
       })) {
@@ -1313,13 +1396,37 @@ bool LiveSession::close_container() {
   if (!alive_ || !connection_ || !container_.open())
     return false;
   const int window = container_.window;
-  if (!send_packet(*connection_, threshold_, kSbPlayCloseWindow,
+  if (!send_packet(*transport_, threshold_, kSbPlayCloseWindow,
                    [&](Writer& packet) { packet.varint(static_cast<uint32_t>(window)); })) {
     error_ = "stream: write failed closing the container";
     alive_ = false;
     return false;
   }
   container_.clear();
+  return true;
+}
+
+void LiveSession::set_air(int air, int max_air) {
+  vitals_.max_air = std::clamp(max_air, 1, 300);
+  vitals_.air = std::clamp(air, 0, vitals_.max_air);
+}
+
+bool LiveSession::click_player_slot(int slot, int button, int click_type) {
+  if (!alive_ || !connection_ || container_.open())
+    return false;
+  if (slot < -999 || slot >= kPlayerMenuSlots)
+    return false;
+  if (click_type == kClickPickup && button != 0 && button != 1)
+    return false;
+  const std::vector<std::uint8_t> body =
+      write_container_click(0, inventory_.state_id, slot, button, click_type,
+                            inventory_.carried, {});
+  if (!send_packet(*transport_, threshold_, kSbPlayContainerClick,
+                   [&body](Writer& packet) { packet.bytes(body); })) {
+    error_ = "stream: write failed clicking the player inventory";
+    alive_ = false;
+    return false;
+  }
   return true;
 }
 
@@ -1350,7 +1457,7 @@ bool LiveSession::click_container_slot(int slot, int button, int click_type) {
   const std::vector<std::uint8_t> body =
       write_container_click(container_.window, container_.state_id, slot, button, click_type,
                             carried, changed);
-  if (!send_packet(*connection_, threshold_, kSbPlayContainerClick,
+  if (!send_packet(*transport_, threshold_, kSbPlayContainerClick,
                    [&body](Writer& packet) { packet.bytes(body); })) {
     error_ = "stream: write failed clicking a container slot";
     alive_ = false;
@@ -1394,7 +1501,7 @@ bool LiveSession::set_held_slot(int hotbar_slot) {
     return false;
   if (hotbar_slot < 0 || hotbar_slot >= 9)
     return false;
-  if (!send_packet(*connection_, threshold_, kSbPlayCarriedItem, [&](Writer& packet) {
+  if (!send_packet(*transport_, threshold_, kSbPlayCarriedItem, [&](Writer& packet) {
         packet.u16(static_cast<uint16_t>(hotbar_slot));
       })) {
     error_ = "stream: write failed selecting a hotbar slot";

@@ -2086,6 +2086,7 @@ bool Chunk::set_block_state(int x, int y, int z, const BlockStateKey& key) {
     s.random_tick_blocks += new_ticking ? 1 : -1;
   // Heightmaps: marked above only where a write can move one. The rule's two
   // public ways in are `height_at` (a read) and `snapshot` (a copy).
+  bump_block_revision();
   return true;
 }
 
@@ -2122,6 +2123,7 @@ void Chunk::refresh_heightmaps() {
 }
 
 void Chunk::rebuild_after_bulk_write(const int16_t* column_tops) {
+  bump_block_revision();
   // A bulk write reaches every column, so every column is behind: record the
   // top of the column as the highest cell that moved, the same record a single
   // `set_block_state` makes through `mark_heightmap_dirty`. The refresh then

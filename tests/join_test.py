@@ -26,6 +26,7 @@ Acts as a raw Minecraft client and asserts:
 Keep-alive timing is scaled down via PLUSMC_KEEPALIVE_MS/TIMEOUT_MS so the
 cadence/ack paths are exercised quickly. Usage: join_test.py /path/to/plusmc
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -80,21 +81,19 @@ def rd_string(b: bytes, i: int = 0):
 
 
 def offline_uuid(name: str) -> bytes:
-    """Replicates the server's deterministic offline uuid (FNV-1a over
-    'OfflinePlayer:<name>'; see src/server/session.cpp offline_uuid)."""
-    base = "OfflinePlayer:" + name
-    h = 1469598103934665603
-    for ch in base.encode("utf-8"):
-        h ^= ch
-        h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    out = bytearray(16)
-    for i in range(8):
-        out[i] = (h >> (8 * i)) & 0xFF
-    for i in range(8):
-        out[8 + i] = base[i % len(base)].encode("utf-8")[0]
+    """`UUID.nameUUIDFromBytes('OfflinePlayer:' + name)`: MD5 with the version
+    nibble set to 3 and the RFC 4122 variant bits (see src/server/session.cpp)."""
+    out = bytearray(hashlib.md5(("OfflinePlayer:" + name).encode("utf-8")).digest())
     out[6] = (out[6] & 0x0F) | 0x30  # version nibble 3
     out[8] = (out[8] & 0x3F) | 0x80  # RFC 4122 variant
     return bytes(out)
+
+
+# The id a vanilla offline-mode server gives this name, derived from the
+# algorithm's own definition rather than from a capture of this server, so the
+# client-side mirror cannot quietly drift back to an algorithm of its own.
+assert offline_uuid("Notch") == bytes.fromhex("b50ad385829d3141a2167e7d7539ba7f"), \
+    "offline_uuid must match UUID.nameUUIDFromBytes"
 
 
 def decode_player_info_add_entries(body: bytes):

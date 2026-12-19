@@ -384,6 +384,208 @@ void commit_retries_after_a_write() {
     CHECK(same_light(*chunk, *expected));
 }
 
+
+// ---- transactional delta edits and checked v0 fallback ---------------------
+
+class DenyBorrowWorld : public mc::world::MemoryWorld {
+public:
+  void ensure_chunk_stored(int, int) override {}
+  uint64_t chunk_content_version(int, int) const override { return 0; }
+  std::optional<mc::world::ChunkLease> modify_chunk(int, int) override {
+    return std::nullopt;
+  }
+};
+
+class MutateOnDeltaVerifyWorld : public mc::world::MemoryWorld {
+public:
+  explicit MutateOnDeltaVerifyWorld() : MemoryWorld(0, 1) {}
+  uint64_t chunk_content_version(int cx, int cz) const override {
+    uint64_t value = MemoryWorld::chunk_content_version(cx, cz);
+    if (!mutated_ && version_reads_ == 25) {
+      mutated_ = true;
+      // A direct write landing between the snapshot and its verification: it
+      // moves the centre's block revision/version without using the recorder.
+      const_cast<MutateOnDeltaVerifyWorld*>(this)->MemoryWorld::set_block_state(
+          0, 0, 0, 5, 0, block("minecraft:stone"));
+      value = MemoryWorld::chunk_content_version(cx, cz);
+    }
+    ++version_reads_;
+    return value;
+  }
+  void reset_probe() const {
+    version_reads_ = 0;
+    mutated_ = false;
+  }
+  bool mutated() const { return mutated_; }
+
+private:
+  mutable int version_reads_ = 0;
+  mutable bool mutated_ = false;
+};
+
+class NoEnsureWorld : public mc::world::MemoryWorld {
+public:
+  NoEnsureWorld() : MemoryWorld(0, 1) {}
+  void ensure_chunk_stored(int, int) override {}
+};
+
+class GhostNeighborWorld : public mc::world::MemoryWorld {
+public:
+  GhostNeighborWorld() : MemoryWorld(0, 1) {}
+  void ensure_chunk_stored(int cx, int cz) override {
+    if (cx == 0 && cz == 0)
+      MemoryWorld::ensure_chunk_stored(cx, cz);
+  }
+  bool has_chunk(int cx, int cz) const override {
+    if (cx == 1 && cz == 0)
+      return true; // claims a column exists but can never lend it
+    return MemoryWorld::has_chunk(cx, cz);
+  }
+  std::optional<mc::world::ChunkLease> modify_chunk(int cx, int cz) override {
+    if (cx == 1 && cz == 0)
+      return std::nullopt;
+    return MemoryWorld::modify_chunk(cx, cz);
+  }
+};
+
+void seed_small_arena(mc::world::MemoryWorld& world) {
+  for (int cx = -2; cx <= 2; ++cx)
+    for (int cz = -2; cz <= 2; ++cz)
+      world.ensure_chunk_stored(cx, cz);
+  for (int cx = -2; cx <= 2; ++cx)
+    for (int cz = -2; cz <= 2; ++cz)
+      mc::world::relight_world_chunk(cx, cz, world);
+}
+
+void checked_relight_failure_clears_output() {
+  DenyBorrowWorld world;
+  mc::world::LightChange out;
+  out.first_section_y = 3;
+  out.slot_count = 1;
+  out.sky_changed = {1};
+  CHECK(!mc::world::relight_world_chunk_checked(0, 0, world, out));
+  CHECK(out.first_section_y == 0);
+  CHECK(out.slot_count == 0);
+  CHECK(out.sky_changed.empty() && out.block_changed.empty());
+  CHECK(!out.any());
+}
+
+void delta_refusal_preserves_edits_then_fallback_consumes_center() {
+  auto inner = std::make_shared<mc::world::MemoryWorld>(0, 1);
+  mc::world::LightWorld recorder(inner);
+  CHECK(recorder.set_block_state(0, 0, 8, 5, 8, block("minecraft:stone")));
+  CHECK(recorder.has_edits_in_region(0, 0));
+  CHECK(recorder.peek_edits_in_region(0, 0).size() == 1);
+  std::vector<mc::world::ChunkLightChange> out;
+  out.push_back(mc::world::ChunkLightChange{0, 0, mc::world::LightChange{}});
+  // The centre column has no light yet, so the delta must refuse rather than
+  // consuming the tick's edit.
+  CHECK(!mc::world::relight_world_delta(0, 0, recorder, *inner, out));
+  CHECK(out.empty());
+  CHECK(recorder.has_edits_in_region(0, 0));
+  CHECK(recorder.peek_edits_in_region(0, 0).size() == 1);
+
+  mc::world::LightChange change;
+  change.sky_changed = {1};
+  CHECK(mc::world::relight_world_chunk_checked(0, 0, *inner, change));
+  // The whole-chunk fallback succeeded, so session consumes only the centre
+  // column's edits; a neighbour edit would remain for that neighbour's relight.
+  const auto taken = recorder.take_edits_in_chunk(0, 0);
+  CHECK(taken.size() == 1);
+  CHECK(!recorder.has_edits_in_region(0, 0));
+}
+
+void delta_success_matches_full_relight() {
+  auto inner = std::make_shared<mc::world::MemoryWorld>(0, 1);
+  auto reference = std::make_shared<mc::world::MemoryWorld>(0, 1);
+  seed_small_arena(*inner);
+  seed_small_arena(*reference);
+  mc::world::LightWorld recorder(inner);
+  CHECK(recorder.set_block_state(0, 0, 8, 5, 8, block("minecraft:glowstone")));
+  CHECK(reference->set_block_state(0, 0, 8, 5, 8, block("minecraft:glowstone")));
+  std::vector<mc::world::ChunkLightChange> out;
+  CHECK(mc::world::relight_world_delta(0, 0, recorder, *inner, out));
+  CHECK(!recorder.has_edits_in_region(0, 0));
+  CHECK(!out.empty());
+  mc::world::relight_world_chunk(0, 0, *reference);
+  const auto got = inner->load_chunk(0, 0);
+  const auto want = reference->load_chunk(0, 0);
+  CHECK(got.has_value() && want.has_value());
+  if (got && want)
+    CHECK(same_light(*got, *want));
+}
+
+void delta_version_mismatch_rolls_back_and_keeps_edits() {
+  MutateOnDeltaVerifyWorld world;
+  seed_small_arena(world);
+  const auto before = world.load_chunk(0, 0);
+  CHECK(before.has_value());
+  // Use the recorder directly over the probed world, not over a copy.
+  mc::world::LightWorld probe(std::shared_ptr<mc::world::WorldInterface>(
+      &world, [](mc::world::WorldInterface*) {}));
+  CHECK(probe.set_block_state(0, 0, 8, 5, 8, block("minecraft:glowstone")));
+  world.reset_probe();
+  std::vector<mc::world::ChunkLightChange> out;
+  CHECK(!mc::world::relight_world_delta(0, 0, probe, world, out));
+  CHECK(world.mutated());
+  CHECK(out.empty());
+  CHECK(probe.has_edits_in_region(0, 0));
+  const auto after = world.load_chunk(0, 0);
+  CHECK(after.has_value());
+  if (before && after)
+    CHECK(same_light(*before, *after));
+}
+
+void capture_proven_absent_neighbor_is_air() {
+  NoEnsureWorld world;
+  CHECK(world.set_block_state(0, 0, 8, 5, 8, block("minecraft:stone")));
+  mc::world::LightChange got;
+  CHECK(mc::world::relight_world_chunk_checked(0, 0, world, got));
+  NoEnsureWorld reference;
+  CHECK(reference.set_block_state(0, 0, 8, 5, 8, block("minecraft:stone")));
+  mc::world::relight_world_chunk(0, 0, reference);
+  const auto a = world.load_chunk(0, 0);
+  const auto b = reference.load_chunk(0, 0);
+  CHECK(a.has_value() && b.has_value());
+  if (a && b)
+    CHECK(same_light(*a, *b));
+}
+
+void capture_ghost_neighbor_refuses_as_unavailable() {
+  GhostNeighborWorld world;
+  CHECK(world.set_block_state(0, 0, 8, 5, 8, block("minecraft:stone")));
+  const auto before = world.load_chunk(0, 0);
+  CHECK(before.has_value());
+  mc::world::LightChange out;
+  out.sky_changed = {1};
+  CHECK(!mc::world::relight_world_chunk_checked(0, 0, world, out));
+  CHECK(!out.any());
+  const auto after = world.load_chunk(0, 0);
+  CHECK(after.has_value());
+  if (before && after)
+    CHECK(same_light(*before, *after));
+}
+
+void lease_mutation_bumps_content_version() {
+  mc::world::MemoryWorld world(0, 1);
+  CHECK(world.modify_chunk(0, 0).has_value());
+  CHECK(world.modify_chunk(1, 0).has_value());
+  const uint64_t before = world.chunk_content_version(0, 0);
+  const uint64_t neighbour_before = world.chunk_content_version(1, 0);
+  CHECK(before != 0 && neighbour_before != 0);
+  auto lease = world.modify_chunk(0, 0);
+  CHECK(lease.has_value());
+  if (!lease)
+    return;
+  const uint64_t stable = world.chunk_content_version(0, 0);
+  CHECK(stable == before);
+  CHECK(lease->get().set_block_state(3, 5, 4, block("minecraft:stone")));
+  const uint64_t after = world.chunk_content_version(0, 0);
+  CHECK(after != 0 && after != stable);
+  CHECK(world.chunk_content_version(1, 0) == neighbour_before);
+  CHECK(after != neighbour_before);
+}
+
 } // namespace
 
 int main() {
@@ -391,6 +593,13 @@ int main() {
   contract_check();
   versioned_matches_locked_path();
   commit_retries_after_a_write();
+  checked_relight_failure_clears_output();
+  delta_refusal_preserves_edits_then_fallback_consumes_center();
+  delta_success_matches_full_relight();
+  delta_version_mismatch_rolls_back_and_keeps_edits();
+  capture_proven_absent_neighbor_is_air();
+  capture_ghost_neighbor_refuses_as_unavailable();
+  lease_mutation_bumps_content_version();
   concurrent_shape();
   if (failures != 0) {
     std::fprintf(stderr, "light_relight_race_test: %d failure(s)\n", failures);

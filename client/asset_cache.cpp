@@ -2,7 +2,7 @@
 
 #include "asset_cache.h"
 
-#include <zlib.h>
+#include "content/installed_jar.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -27,139 +27,11 @@ namespace fs = std::filesystem;
 
 constexpr const char* kManifestName = "cache.json";
 constexpr const char* kAssetsPrefix = "assets/";
-// Where the title screen expects the six panorama faces inside the cache.
+// Where the title screen expects the six panorama faces inside the installed game.
 constexpr const char* kPanoramaDir = "assets/minecraft/textures/gui/title/background/";
-// A single asset is never this big; a jar entry claiming to be is refused rather
-// than allocated (the same bound the old direct-jar reader used).
-constexpr std::uint64_t kMaxEntryBytes = 128ull * 1024 * 1024;
-
-std::uint16_t rd16(const std::uint8_t* p) {
-  return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
-}
-
-std::uint32_t rd32(const std::uint8_t* p) {
-  return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
-         (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
-}
-
-// A client jar is a normal ZIP. The bounded package reader in modapi caps the
-// whole archive at 256 MB, which a real game jar can exceed, so the client reads
-// the entries it needs with its own small reader.
-struct ZipEntry {
-  std::uint16_t method = 0;
-  std::uint64_t compressed = 0;
-  std::uint64_t uncompressed = 0;
-  std::uint64_t offset = 0;
-};
-
-class ZipFile {
-public:
-  bool open(const fs::path& path, std::string* error) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-      *error = "cannot read " + path.string();
-      return false;
-    }
-    in.seekg(0, std::ios::end);
-    const std::streamoff size = in.tellg();
-    if (size < 22) {
-      *error = "not a zip archive: " + path.string();
-      return false;
-    }
-    in.seekg(0);
-    data_.resize(static_cast<std::size_t>(size));
-    in.read(reinterpret_cast<char*>(data_.data()), size);
-    if (!in) {
-      *error = "short read on " + path.string();
-      return false;
-    }
-    const std::size_t floor = data_.size() > 22 + 65535 ? data_.size() - 22 - 65535 : 0;
-    std::size_t eocd = data_.size();
-    for (std::size_t i = data_.size() - 22;; --i) {
-      if (rd32(&data_[i]) == 0x06054b50u) {
-        eocd = i;
-        break;
-      }
-      if (i == floor)
-        break;
-    }
-    if (eocd == data_.size()) {
-      *error = "no zip directory in " + path.string();
-      return false;
-    }
-    const std::uint32_t count = rd16(&data_[eocd + 10]);
-    const std::uint32_t directory = rd32(&data_[eocd + 16]);
-    if (directory >= data_.size()) {
-      *error = "bad zip directory in " + path.string();
-      return false;
-    }
-    std::size_t pos = directory;
-    for (std::uint32_t i = 0; i < count; ++i) {
-      if (pos + 46 > data_.size() || rd32(&data_[pos]) != 0x02014b50u)
-        break;
-      const std::uint16_t name_len = rd16(&data_[pos + 28]);
-      const std::uint16_t extra_len = rd16(&data_[pos + 30]);
-      const std::uint16_t comment_len = rd16(&data_[pos + 32]);
-      if (pos + 46 + name_len > data_.size())
-        break;
-      ZipEntry entry;
-      entry.method = rd16(&data_[pos + 10]);
-      entry.compressed = rd32(&data_[pos + 20]);
-      entry.uncompressed = rd32(&data_[pos + 24]);
-      entry.offset = rd32(&data_[pos + 42]);
-      names_.emplace_back(reinterpret_cast<const char*>(&data_[pos + 46]), name_len);
-      entries_[names_.back()] = entry;
-      pos += 46 + name_len + extra_len + comment_len;
-    }
-    return true;
-  }
-
-  // Every entry name, in directory order.
-  const std::vector<std::string>& names() const {
-    return names_;
-  }
-
-  bool read(const std::string& name, std::vector<std::uint8_t>* out) const {
-    const auto it = entries_.find(name);
-    if (it == entries_.end())
-      return false;
-    const ZipEntry& entry = it->second;
-    if (entry.uncompressed > kMaxEntryBytes || entry.offset + 30 > data_.size() ||
-        rd32(&data_[entry.offset]) != 0x04034b50u)
-      return false;
-    const std::uint16_t name_len = rd16(&data_[entry.offset + 26]);
-    const std::uint16_t extra_len = rd16(&data_[entry.offset + 28]);
-    const std::size_t start =
-        static_cast<std::size_t>(entry.offset) + 30 + name_len + extra_len;
-    if (start + entry.compressed > data_.size())
-      return false;
-    if (entry.method == 0) {
-      out->assign(data_.begin() + static_cast<std::ptrdiff_t>(start),
-                  data_.begin() + static_cast<std::ptrdiff_t>(start + entry.compressed));
-      return out->size() == entry.uncompressed;
-    }
-    if (entry.method != 8)
-      return false;
-    out->assign(entry.uncompressed == 0 ? 1 : entry.uncompressed, 0);
-    z_stream stream{};
-    if (inflateInit2(&stream, -MAX_WBITS) != Z_OK)
-      return false;
-    stream.next_in = const_cast<Bytef*>(&data_[start]);
-    stream.avail_in = static_cast<uInt>(entry.compressed);
-    stream.next_out = out->data();
-    stream.avail_out = static_cast<uInt>(out->size());
-    const int rc = inflate(&stream, Z_FINISH);
-    const uLong produced = stream.total_out;
-    inflateEnd(&stream);
-    out->resize(static_cast<std::size_t>(produced));
-    return rc == Z_STREAM_END && produced == entry.uncompressed;
-  }
-
-private:
-  std::vector<std::uint8_t> data_;
-  std::vector<std::string> names_;
-  std::map<std::string, ZipEntry> entries_;
-};
+using ZipFile = mc::content::InstalledJar;
+using mc::content::game_roots;
+using mc::content::kMaxEntryBytes;
 
 // A relative asset path, refusing traversal, absolute names and Windows
 // separators. `assets/../escape.txt` has no place in the cache.
@@ -245,23 +117,6 @@ std::string json_escape(std::string_view text) {
   return out;
 }
 
-std::vector<fs::path> game_roots() {
-  std::vector<fs::path> roots;
-  // An explicit install wins outright: a user (or a test) who pins the directory
-  // means that directory, not "that one and then whatever else is lying around".
-  if (const char* env = std::getenv("PLUSMC_MINECRAFT_DIR"); env != nullptr && env[0] != '\0')
-    return {fs::path(env)};
-  if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
-    // Dawn keeps its installs under its cache directory.
-    roots.emplace_back(fs::path(home) / ".dawn" / "cache" / "minecraft");
-    roots.emplace_back(fs::path(home) / "Library" / "Application Support" / "minecraft");
-    roots.emplace_back(fs::path(home) / ".minecraft");
-  }
-  if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr && appdata[0] != '\0')
-    roots.emplace_back(fs::path(appdata) / ".minecraft");
-  return roots;
-}
-
 // The newest client jar in the install, preferring the release the client
 // targets (26.3) when the player has it.
 fs::path find_client_jar(const fs::path& root) {
@@ -296,16 +151,8 @@ bool resolve_root(const std::string& where, fs::path* root, fs::path* jar) {
     const fs::path given(where);
     if (fs::is_regular_file(given, ec)) {
       *jar = given;
-      fs::path probe = given.parent_path();
-      for (int level = 0; level < 4 && !probe.empty(); ++level) {
-        if (fs::is_directory(probe / "assets" / "indexes", ec)) {
-          *root = probe;
-          return true;
-        }
-        probe = probe.parent_path();
-      }
-      *root = given.parent_path();
-      return true;
+      *root = given.parent_path().parent_path().parent_path();
+      return given.extension() == ".jar" && given.parent_path().parent_path().filename() == "versions";
     }
     if (fs::is_directory(given, ec)) {
       *root = given;
@@ -324,83 +171,63 @@ bool resolve_root(const std::string& where, fs::path* root, fs::path* jar) {
   return false;
 }
 
+bool valid_digest(const std::string& hash) {
+  return hash.size() == 40 && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
 // The panorama faces are not in the jar in 26.3 (it ships 1x1 placeholders);
 // they live in the game's asset store, addressed by the version's asset index.
-bool panorama_objects(const fs::path& root, std::vector<fs::path>* objects,
+bool panorama_objects(const fs::path& root, const ZipFile& jar, std::vector<fs::path>* objects,
                       std::string* index_id) {
+  if (jar.index_id.empty() || jar.index_id.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos)
+    return false;
+  const auto index = root / "assets" / "indexes" / (jar.index_id + ".json");
+  std::string text;
   std::error_code ec;
-  std::vector<fs::path> indexes;
-  for (const auto& entry : fs::directory_iterator(root / "assets" / "indexes", ec)) {
-    if (entry.is_regular_file(ec) && entry.path().extension() == ".json")
-      indexes.push_back(entry.path());
+  if (!read_text(index, &text) || sha1_hex(text) != jar.index_digest)
+    return false;
+  pj::J doc;
+  try {
+    doc = pj::J::parse(text);
+  } catch (const std::exception&) {
+    return false;
   }
-  std::sort(indexes.begin(), indexes.end(), [](const fs::path& a, const fs::path& b) {
-    std::error_code inner;
-    return fs::last_write_time(a, inner) > fs::last_write_time(b, inner);
-  });
-  for (const fs::path& index : indexes) {
-    std::string text;
-    if (!read_text(index, &text))
-      continue;
-    pj::J doc;
-    try {
-      doc = pj::J::parse(text);
-    } catch (const std::exception&) {
-      continue;
+  const pj::J* all = doc.find("objects");
+  if (all == nullptr || !all->is_object())
+    return false;
+  std::vector<fs::path> found;
+  bool complete = true;
+  for (int i = 0; i < 6 && complete; ++i) {
+    const std::string name = "minecraft/textures/gui/title/background/panorama_" +
+                             std::to_string(i) + ".png";
+    const pj::J* meta = all->find(name);
+    const pj::J* hash = meta != nullptr ? meta->find("hash") : nullptr;
+    if (hash == nullptr || !hash->is_string() || !valid_digest(hash->as_string())) {
+      complete = false;
+      break;
     }
-    const pj::J* all = doc.find("objects");
-    if (all == nullptr || !all->is_object())
-      continue;
-    std::vector<fs::path> found;
-    bool complete = true;
-    for (int i = 0; i < 6 && complete; ++i) {
-      const std::string name = "minecraft/textures/gui/title/background/panorama_" +
-                               std::to_string(i) + ".png";
-      const pj::J* meta = all->find(name);
-      const pj::J* hash = meta != nullptr ? meta->find("hash") : nullptr;
-      if (hash == nullptr || !hash->is_string() || hash->as_string().size() != 40) {
-        complete = false;
-        break;
-      }
-      const std::string digest = hash->as_string();
-      const fs::path object = root / "assets" / "objects" / digest.substr(0, 2) / digest;
-      if (!fs::is_regular_file(object, ec)) {
-        complete = false;
-        break;
-      }
-      found.push_back(object);
+    const std::string digest = hash->as_string();
+    const fs::path object = root / "assets" / "objects" / digest.substr(0, 2) / digest;
+    if (!fs::is_regular_file(object, ec)) {
+      complete = false;
+      break;
     }
-    if (complete) {
-      *objects = std::move(found);
-      *index_id = index.stem().string();
-      return true;
-    }
+    found.push_back(object);
+  }
+  if (complete) {
+    *objects = std::move(found);
+    *index_id = jar.index_id;
+    return true;
   }
   return false;
 }
 
-// Writes `bytes` at `dest` inside the build directory and returns its digest, so
-// the manifest is written from what actually landed on disk. The whole build
-// directory is renamed into place at the end, so a per-file temp name would only
-// double the syscalls (11k of them on 26.3) without adding safety.
-bool write_asset(const fs::path& dest, const std::vector<std::uint8_t>& bytes,
-                 AssetCacheFile* out) {
-  std::error_code ec;
-  fs::create_directories(dest.parent_path(), ec);
-  std::ofstream file(dest, std::ios::binary | std::ios::trunc);
-  if (!file)
-    return false;
-  if (!bytes.empty())
-    file.write(reinterpret_cast<const char*>(bytes.data()),
-               static_cast<std::streamsize>(bytes.size()));
-  if (!file)
-    return false;
-  out->size = static_cast<std::uint64_t>(bytes.size());
-  out->sha1 = sha1_hex(bytes.data(), bytes.size());
-  return true;
-}
-
 } // namespace
+
+struct AssetSource {
+  ZipFile jar;
+};
 
 std::string default_asset_cache_root() {
   if (const char* env = std::getenv("PLUSMC_ASSET_CACHE"); env != nullptr && env[0] != '\0')
@@ -431,7 +258,8 @@ std::string asset_cache_dir_for(const std::string& root, const std::string& vers
   return (fs::path(root) / version).string();
 }
 
-bool read_asset_cache(const std::string& cache_dir, AssetCacheManifest* manifest,
+bool read_asset_cache(const std::string& cache_dir, const std::string& where,
+                      AssetCacheManifest* manifest,
                       std::string* error) {
   if (cache_dir.empty()) {
     *error = "no asset cache directory";
@@ -452,7 +280,7 @@ bool read_asset_cache(const std::string& cache_dir, AssetCacheManifest* manifest
   }
   AssetCacheManifest out;
   const pj::J* format = doc.find("format");
-  if (format == nullptr || !format->is_number() || format->as_int() < 1) {
+  if (format == nullptr || !format->is_number() || format->as_int() != 2) {
     *error = file.string() + ": unsupported cache format";
     return false;
   }
@@ -466,6 +294,57 @@ bool read_asset_cache(const std::string& cache_dir, AssetCacheManifest* manifest
   out.source_jar = text_field("sourceJar");
   out.source_store = text_field("sourceStore");
   out.generated_at = text_field("generatedAtUtc");
+  // Never use the manifest as authority for where to read. Resolve the live
+  // installation independently, even if the previous jar is still present.
+  // A cache prepared for cache-only runs (`PLUSMC_ASSET_CACHE_BYTES`) carries
+  // its own source snapshot inside the cache directory; that snapshot is used
+  // only when it is provably inside this cache and no live install is present.
+  fs::path root, jar;
+  std::error_code ec;
+  bool cache_snapshot = false;
+  if (!resolve_root(where, &root, &jar)) {
+    const fs::path cache_root = fs::weakly_canonical(fs::path(cache_dir), ec);
+    if (!ec) {
+      const fs::path snap_jar = fs::weakly_canonical(fs::path(out.source_jar), ec);
+      const fs::path snap_store = fs::weakly_canonical(fs::path(out.source_store), ec);
+      const auto inside_cache = [&](const fs::path& p) {
+        const fs::path rel = p.lexically_relative(cache_root);
+        return !rel.empty() && *rel.begin() != "..";
+      };
+      ec.clear();
+      if (inside_cache(snap_jar) && inside_cache(snap_store) &&
+          fs::is_regular_file(snap_jar, ec) && !ec &&
+          fs::is_directory(snap_store, ec) && !ec && snap_store.filename() == "assets" &&
+          snap_store.parent_path().filename() == "source") {
+        jar = snap_jar;
+        root = snap_store.parent_path();
+        cache_snapshot = true;
+      }
+    }
+    if (!cache_snapshot) {
+      *error = "no Minecraft install found";
+      return false;
+    }
+  } else {
+    if (jar.empty())
+      jar = find_client_jar(root);
+    if (jar.empty() || fs::canonical(jar, ec) != out.source_jar || ec ||
+        fs::weakly_canonical(root / "assets", ec) != out.source_store || ec) {
+      *error = "Minecraft installation changed";
+      return false;
+    }
+  }
+  out.source = std::make_shared<AssetSource>();
+  if (!out.source->jar.open(jar, error, {}, true))
+    return false;
+  std::vector<fs::path> faces;
+  std::string index_id;
+  if (!out.asset_index.empty() || !out.source->jar.index_id.empty()) {
+    if (!panorama_objects(root, out.source->jar, &faces, &index_id) || index_id != out.asset_index) {
+      *error = "installed panorama index missing or changed";
+      return false;
+    }
+  }
   const pj::J* files = doc.find("files");
   if (files == nullptr || !files->is_array()) {
     *error = file.string() + ": no files array";
@@ -484,7 +363,19 @@ bool read_asset_cache(const std::string& cache_dir, AssetCacheManifest* manifest
     entry.path = path->as_string();
     entry.size = static_cast<std::uint64_t>(size->as_int());
     entry.sha1 = digest->as_string();
+    if (entry.path.rfind(kAssetsPrefix, 0) != 0 || safe_asset_rel(entry.path).empty() ||
+        !valid_digest(entry.sha1) || entry.size > kMaxEntryBytes) {
+      *error = "invalid asset metadata for " + entry.path;
+      return false;
+    }
     out.files.push_back(std::move(entry));
+  }
+  for (size_t i = 0; i < faces.size(); ++i) {
+    const auto* entry = find_asset_cache_file(out, std::string(kPanoramaDir) + "panorama_" + std::to_string(i) + ".png");
+    if (!entry || entry->sha1 != faces[i].filename()) {
+      *error = "panorama disagrees with installed index";
+      return false;
+    }
   }
   *manifest = std::move(out);
   return true;
@@ -499,29 +390,25 @@ const AssetCacheFile* find_asset_cache_file(const AssetCacheManifest& manifest,
   return nullptr;
 }
 
-bool verify_asset_cache_file(const std::string& cache_dir, const AssetCacheFile& entry,
-                             std::string* error) {
-  const fs::path file = fs::path(cache_dir) / entry.path;
-  std::error_code ec;
-  if (!fs::is_regular_file(file, ec)) {
-    *error = "asset cache is missing " + entry.path;
-    return false;
+bool read_installed_asset(const AssetCacheManifest& manifest, const AssetCacheFile& entry,
+                          std::string* bytes, std::string* error) {
+  if (!manifest.asset_index.empty() && entry.path.rfind(std::string(kPanoramaDir) + "panorama_", 0) == 0) {
+    const auto object = fs::path(manifest.source_store) / "objects" / entry.sha1.substr(0, 2) / entry.sha1;
+    std::error_code ec;
+    if (fs::file_size(object, ec) != entry.size || ec || !read_text(object, bytes)) {
+      *error = "missing or incomplete installed object for " + entry.path;
+      return false;
+    }
+  } else {
+    std::vector<std::uint8_t> data;
+    if (!manifest.source->jar.read(entry.path, &data)) {
+      *error = "installed jar is missing " + entry.path;
+      return false;
+    }
+    bytes->assign(data.begin(), data.end());
   }
-  std::string bytes;
-  if (!read_text(file, &bytes)) {
-    *error = "cannot read " + file.string();
-    return false;
-  }
-  if (static_cast<std::uint64_t>(bytes.size()) != entry.size) {
-    *error = "asset cache file " + entry.path + " is " +
-             std::to_string(bytes.size()) + " bytes, the manifest says " +
-             std::to_string(entry.size);
-    return false;
-  }
-  const std::string digest = sha1_hex(bytes.data(), bytes.size());
-  if (digest != entry.sha1) {
-    *error = "asset cache file " + entry.path + " hashes to " + digest +
-             ", the manifest says " + entry.sha1;
+  if (bytes->size() != entry.size || sha1_hex(bytes->data(), bytes->size()) != entry.sha1) {
+    *error = "installed asset failed verification: " + entry.path;
     return false;
   }
   return true;
@@ -589,7 +476,8 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     *summary = std::move(out);
     return false;
   }
-  out.source_store = (root / "assets").string();
+  std::error_code ec;
+  out.source_store = fs::weakly_canonical(root / "assets", ec).string();
   if (jar.empty())
     jar = find_client_jar(root);
   if (jar.empty()) {
@@ -597,11 +485,12 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     *summary = std::move(out);
     return false;
   }
-  out.source_jar = jar.string();
+  out.source_jar = fs::canonical(jar, ec).string();
 
   ZipFile zip;
   std::string error;
-  if (!zip.open(jar, &error)) {
+  std::vector<std::string> skipped_unsafe;
+  if (!zip.open(jar, &error, {}, true, &skipped_unsafe)) {
     out.error = error;
     *summary = std::move(out);
     return false;
@@ -634,7 +523,7 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     *summary = std::move(out);
     return false;
   }
-  if (version.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+  if (version == "." || version == ".." || version.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
       std::string::npos) {
     out.error = "version id has unsafe characters: " + version;
     *summary = std::move(out);
@@ -645,16 +534,25 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
   const std::string cache_dir = asset_cache_dir_for(
       options.cache_dir.empty() ? default_asset_cache_root() : options.cache_dir, version);
   out.cache_dir = cache_dir;
-  const fs::path build = cache_dir + ".new";
-  std::error_code ec;
-  fs::remove_all(build, ec);
-  fs::create_directories(build, ec);
-  if (ec) {
-    out.error = "cannot create " + build.string() + ": " + ec.message();
+  const fs::path build = fs::path(cache_dir) / "cache.json.new";
+  const auto game = fs::canonical(root, ec);
+  const auto destination = fs::weakly_canonical(fs::absolute(cache_dir), ec);
+  const auto relative = destination.lexically_relative(game);
+  if (ec || (!relative.empty() && *relative.begin() != "..")) {
+    out.error = "choose an asset index directory outside the Minecraft installation";
+    *summary = std::move(out);
+    return false;
+  }
+  fs::create_directories(cache_dir, ec);
+  if (ec || fs::is_symlink(build, ec) ||
+      (fs::exists(build, ec) && fs::hard_link_count(build, ec) != 1)) {
+    out.error = "cannot create asset index in " + cache_dir;
     *summary = std::move(out);
     return false;
   }
 
+  for (const std::string& name : skipped_unsafe)
+    out.warnings.push_back("skipped unsafe jar entry " + name);
   // The jar's own assets: textures, block/item models, blockstates, language
   // files, fonts, shaders. Sorted so the manifest is byte-identical across runs.
   std::map<std::string, AssetCacheFile> files;
@@ -676,12 +574,8 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     }
     AssetCacheFile entry;
     entry.path = rel;
-    if (!write_asset(build / rel, bytes, &entry)) {
-      out.error = "cannot write " + (build / rel).string();
-      fs::remove_all(build, ec);
-      *summary = std::move(out);
-      return false;
-    }
+    entry.size = bytes.size();
+    entry.sha1 = sha1_hex(bytes.data(), bytes.size());
     files[rel] = std::move(entry);
   }
 
@@ -689,36 +583,110 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
   // 26.3, so they come from the game's own store.
   std::vector<fs::path> faces;
   std::string index_id;
-  if (panorama_objects(root, &faces, &index_id)) {
+  if (panorama_objects(root, zip, &faces, &index_id)) {
     out.asset_index = index_id;
     for (int i = 0; i < 6; ++i) {
       std::string bytes;
       if (!read_text(faces[static_cast<std::size_t>(i)], &bytes)) {
-        out.warnings.push_back("cannot read panorama_" + std::to_string(i));
-        continue;
+        out.error = "cannot read installed panorama_" + std::to_string(i);
+        *summary = std::move(out);
+        return false;
       }
       const std::string rel =
           std::string(kPanoramaDir) + "panorama_" + std::to_string(i) + ".png";
       AssetCacheFile entry;
       entry.path = rel;
-      if (!write_asset(build / rel,
-                       std::vector<std::uint8_t>(bytes.begin(), bytes.end()), &entry)) {
-        out.error = "cannot write " + (build / rel).string();
-        fs::remove_all(build, ec);
+      entry.size = bytes.size();
+      entry.sha1 = sha1_hex(bytes.data(), bytes.size());
+      if (entry.sha1 != faces[static_cast<std::size_t>(i)].filename().string()) {
+        out.error = "installed object failed verification: " + rel;
         *summary = std::move(out);
         return false;
       }
       files[rel] = std::move(entry);
     }
   } else {
-    out.warnings.push_back(
-        "no asset index with the six panorama faces under " +
-        (root / "assets" / "indexes").string() +
-        "; the title screen's panorama will not be available from this cache");
+    out.error = "missing or invalid installed panorama index " + zip.index_id;
+    *summary = std::move(out);
+    return false;
+  }
+
+  // Optional cache-only snapshot: copy the jar and the panorama index/objects
+  // into the cache so the client can render after the install is deleted.
+  // Normal caches stay metadata-only; asset_cache_test checks that.
+  const char* cache_bytes_env = std::getenv("PLUSMC_ASSET_CACHE_BYTES");
+  const bool cache_bytes = cache_bytes_env != nullptr && cache_bytes_env[0] != '\0' &&
+                           std::string(cache_bytes_env) != "0";
+  if (cache_bytes) {
+    const fs::path snap_root = fs::path(cache_dir) / "source";
+    const fs::path snap_assets = snap_root / "assets";
+    fs::create_directories(snap_assets, ec);
+    if (ec) {
+      out.error = "cannot create cache source snapshot in " + cache_dir;
+      *summary = std::move(out);
+      return false;
+    }
+    // Keep the installed layout under versions/<profile>/: ZipFile::open binds
+    // the jar to its profile JSON and its digest.
+    const fs::path snap_version = snap_root / "versions" / jar.parent_path().filename();
+    fs::create_directories(snap_version, ec);
+    if (ec) {
+      out.error = "cannot create cache version snapshot: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    for (const auto& entry : fs::directory_iterator(jar.parent_path(), ec)) {
+      if (ec)
+        break;
+      if (!entry.is_regular_file(ec))
+        continue;
+      fs::copy_file(entry.path(), snap_version / entry.path().filename(),
+                    fs::copy_options::overwrite_existing, ec);
+      if (ec)
+        break;
+    }
+    if (ec) {
+      out.error = "cannot copy client version into cache: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    const fs::path snap_jar = snap_version / jar.filename();
+    const fs::path src_index = root / "assets" / "indexes" / (out.asset_index + ".json");
+    const fs::path dst_index = snap_assets / "indexes" / (out.asset_index + ".json");
+    fs::create_directories(dst_index.parent_path(), ec);
+    fs::copy_file(src_index, dst_index, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      out.error = "cannot copy asset index into cache: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    for (const fs::path& face : faces) {
+      const fs::path dst = snap_assets / "objects" / face.parent_path().filename() /
+                           face.filename();
+      fs::create_directories(dst.parent_path(), ec);
+      fs::copy_file(face, dst, fs::copy_options::overwrite_existing, ec);
+      if (ec) {
+        out.error = "cannot copy panorama object into cache: " + ec.message();
+        *summary = std::move(out);
+        return false;
+      }
+    }
+    out.source_jar = fs::canonical(snap_jar, ec).string();
+    if (ec) {
+      out.error = "cannot resolve cache source jar: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
+    out.source_store = fs::canonical(snap_assets, ec).string();
+    if (ec) {
+      out.error = "cannot resolve cache source store: " + ec.message();
+      *summary = std::move(out);
+      return false;
+    }
   }
 
   std::string manifest = "{\n";
-  manifest += "  \"format\": 1,\n";
+  manifest += "  \"format\": 2,\n";
   manifest += "  \"version\": \"" + json_escape(version) + "\",\n";
   manifest += "  \"assetIndex\": \"" + json_escape(out.asset_index) + "\",\n";
   manifest += "  \"sourceJar\": \"" + json_escape(out.source_jar) + "\",\n";
@@ -736,20 +704,14 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     bytes_total += entry.size;
   }
   manifest += "\n  ]\n}\n";
-  if (!write_text(build / kManifestName, manifest)) {
-    out.error = "cannot write " + (build / kManifestName).string();
-    fs::remove_all(build, ec);
+  if (!write_text(build, manifest)) {
+    out.error = "cannot write " + build.string();
     *summary = std::move(out);
     return false;
   }
-
-  // Commit: the new tree replaces the old one in a single rename, so a reader
-  // never sees a cache that is half of two builds.
-  fs::remove_all(cache_dir, ec);
-  fs::rename(build, cache_dir, ec);
+  fs::rename(build, fs::path(cache_dir) / kManifestName, ec);
   if (ec) {
-    out.error = "cannot move " + build.string() + " to " + cache_dir + ": " + ec.message();
-    fs::remove_all(build, ec);
+    out.error = "cannot save asset index: " + ec.message();
     *summary = std::move(out);
     return false;
   }

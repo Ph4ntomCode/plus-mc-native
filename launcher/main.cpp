@@ -22,8 +22,7 @@ void usage(const char* program) {
       "  --size WxH            window and render size (minimum 900x700)\n"
       "  --render-smoke PATH   render one frame to a PPM without opening a window\n"
       "  --frames N            render N frames and exit (default: run until closed)\n"
-      "  --view NAME           start on home, servers, content or settings\n"
-      "  --add-server          open the add-server dialog on start\n"
+      "  --view NAME           start on home, mods, profile, activity or settings\n"
       "  --help                show this message\n",
       program);
 }
@@ -101,13 +100,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.initial_view = argv[++i];
-      if (options.initial_view != "home" && options.initial_view != "servers" &&
-          options.initial_view != "content" && options.initial_view != "settings") {
-        std::fprintf(stderr, "%s: --view needs home, servers, content or settings\n", argv[0]);
+      if (options.initial_view == "mods") options.initial_view = "content";
+      if (options.initial_view != "home" && options.initial_view != "activity" &&
+          options.initial_view != "profile" && options.initial_view != "content" && options.initial_view != "settings") {
+        std::fprintf(stderr, "%s: --view needs home, mods, profile, activity or settings\n", argv[0]);
         return 2;
       }
-    } else if (arg == "--add-server") {
-      options.open_add_server = true;
     } else {
       std::fprintf(stderr, "%s: unknown argument %s\n", argv[0], arg.c_str());
       usage(argv[0]);

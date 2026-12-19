@@ -82,7 +82,7 @@ std::string manifest_json(const Advert& advert) {
   std::sort(packs.begin(), packs.end(),
             [](const Pack* a, const Pack* b) { return a->id < b->id; });
 
-  std::string json = "{\"version\":1,\"channel\":";
+  std::string json = "{\"version\":1,\"delivery\":\"client-v1\",\"channel\":";
   json += quoted(kChannel);
   json += ",\"url\":";
   json += quoted(advert.url);
@@ -148,17 +148,24 @@ bool parse_answer(std::string_view data, const std::vector<std::string>& expecte
   // server will not treat that as consent to the one it is actually running.
   std::set<std::string> acknowledged;
   const J* hashes = member(doc, "sha256");
-  if (hashes != nullptr && hashes->is_array()) {
-    for (const J& hash : hashes->array_items()) {
-      if (hash.type() == J::Type::String)
-        acknowledged.insert(hash.as_string());
-    }
+  if (hashes == nullptr || !hashes->is_array()) {
+    *reason = "the launcher acknowledged a different pack";
+    return true;
   }
-  for (const auto& hash : expected_sha256) {
-    if (acknowledged.count(hash) == 0) {
+  // Require an exact acknowledgement: accepting a superset would let a
+  // launcher claim it installed an unrelated archive alongside the one the
+  // server actually verified. Reject non-string and duplicate entries too,
+  // rather than silently normalizing a malformed answer.
+  for (const J& hash : hashes->array_items()) {
+    if (hash.type() != J::Type::String || !acknowledged.insert(hash.as_string()).second) {
       *reason = "the launcher acknowledged a different pack";
       return true;
     }
+  }
+  const std::set<std::string> expected(expected_sha256.begin(), expected_sha256.end());
+  if (acknowledged != expected) {
+    *reason = "the launcher acknowledged a different pack";
+    return true;
   }
   *accepted = true;
   return true;

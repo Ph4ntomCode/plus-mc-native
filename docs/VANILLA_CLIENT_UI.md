@@ -293,8 +293,8 @@ HUD constants already confirmed in the vanilla client source:
 
 ### 4.1 Select World and Multiplayer, 26.3
 
-Both are `HeaderAndFooterLayout` screens drawn over the blurred, dimmed
-panorama (`0xC0101010`), with no title art and no dirt overlay. Every number
+Both are `HeaderAndFooterLayout` screens drawn over the blurred panorama with
+26.3's `menu_background.png` veil (black, alpha 64), with no title art. Every number
 below comes from the 26.3 classes themselves (`SelectWorldScreen`,
 `JoinMultiplayerScreen`), and every label from the jar's own `en_us.json`
 (except the deliberate Cancel noted below).
@@ -319,6 +319,14 @@ Multiplayer — header 33 high, footer 60:
   100×20 at `cx-154`, `cx-50`, `cx+54`;
 - second row at `H-28`: `Edit`, `Delete`, `Refresh`, `Cancel`, 74×20 at
   `cx-154`, `cx-76`, `cx+2`, `cx+80`.
+
+The native client owns this screen and its dialogs. It uses the same SDL window
+and event loop as the title. The launcher stays hidden until the client exits.
+The list reads PlusMC's saved servers. Click a row or use the arrow keys to
+select it. Double-click or choose Join Server to connect. Direct Connection
+leaves the saved list untouched. F5 refreshes status. Escape closes the current
+dialog or returns from the list to the title. See the [launcher guide](LAUNCHER_UI.md#installing-server-mods)
+for required packs. LAN discovery is still open.
 
 Both rows are 308 logical pixels wide. The lists draw 26.3's
 `menu_list_background.png` (16×16 black at alpha 112) across the whole content
@@ -376,28 +384,12 @@ it is laid out like an older menu, not like 26.3.
 
 ## 6. What +MC should actually ship
 
-There is one mode, and no fallback art. The client reads the user's own client
-jar/cache through the prepared asset cache and draws only what it finds there:
-
-- `textures/gui/title/minecraft.png` and `edition.png`;
-- `textures/gui/title/background/panorama_0..5.png`;
-- `textures/gui/sprites/widget/button*.png`;
-- the GUI font and the Language/Accessibility/Friends icon sprites.
-
-This gives the exact 26.3 look without committing or redistributing Mojang
-assets. `docs/NATIVE-CLIENT.md` already defines this policy: the cache is built
-locally from the player's legal copy.
-
-If the cache is absent, incomplete or fails hash validation, the client does not
-draw a substitute menu and does not invent substitute art: the loader names the
-missing or mismatched file, tells the player to run `plusmc-client
---prepare-assets` against their own install, and the run exits non-zero. A
-generated lookalike would carry exactly the risk the local-cache policy exists to
-avoid, so there is no Mode B. The menu is unavailable, not approximated.
-
-Do not commit the downloaded reference textures or the wiki screenshot. They
-live under `build-buffy/` only for measurement; that directory is not a shipped
-asset source.
+Read title textures, panorama faces, button sprites, fonts and icons directly
+from the player's installed jar and matching asset store. Validate the profile
+and required objects. Report missing resources and stop if validation fails.
+Never ship reference textures or use an extracted tree. The [local index](NATIVE-CLIENT.md#6-installed-resources)
+contains references and integrity metadata only. The separate desktop launcher
+uses original artwork.
 
 ### Feature mapping
 

@@ -271,7 +271,11 @@ struct AnvilWorld::Impl {
   // drops its version (`evict_lru_locked`), and the re-read mints a new one —
   // conservative on purpose, because the relight cannot know that the column it
   // reads from disk is the one it copied.
-  std::map<LruKey, uint64_t> versions;
+  struct VersionState {
+    uint64_t version = 0;
+    uint64_t revision = 0;
+  };
+  std::map<LruKey, VersionState> versions;
   uint64_t next_version = 1;
   // This store's identity for the relight's cross-call copy reuse
   // (world/world_interface.h's `content_store_token`): unique for the process'
@@ -282,12 +286,17 @@ struct AnvilWorld::Impl {
     return next.fetch_add(1, std::memory_order_relaxed);
   }();
 
-  uint64_t version_locked(const LruKey& key) {
+  uint64_t version_locked(const LruKey& key, uint64_t revision) {
     const auto it = versions.find(key);
-    if (it != versions.end())
-      return it->second;
+    if (it != versions.end()) {
+      if (it->second.revision == revision)
+        return it->second.version;
+      const uint64_t minted = next_version++;
+      it->second = VersionState{minted, revision};
+      return minted;
+    }
     const uint64_t minted = next_version++;
-    versions.emplace(key, minted);
+    versions.emplace(key, VersionState{minted, revision});
     return minted;
   }
 
@@ -1070,12 +1079,12 @@ uint64_t AnvilWorld::chunk_content_version(int cx, int cz) const {
     return 0;
   std::lock_guard<std::recursive_mutex> lock(impl_->mu);
   const std::pair<int, int> key = std::make_pair(cx, cz);
-  if (impl_->dirty_store.find(key) != impl_->dirty_store.end())
-    return impl_->version_locked(key);
+  if (const auto dirty = impl_->dirty_store.find(key); dirty != impl_->dirty_store.end())
+    return impl_->version_locked(key, dirty->second->block_revision_snapshot());
   const auto it = impl_->lru_map.find(key);
   if (it == impl_->lru_map.end() || !it->second->second)
     return 0;
-  return impl_->version_locked(key);
+  return impl_->version_locked(key, it->second->second->block_revision_snapshot());
 }
 
 // The lease this returns is unpinned on purpose (`ChunkLease` builds one with a
@@ -1198,7 +1207,7 @@ bool AnvilWorld::set_block_state(int cx, int cz, int x, int y, int z, const Bloc
   // `chunk_content_version`), while re-typing the same state leaves a copy
   // valid. The write is under the same mutex the relight's exclusion takes, so
   // the bump and the copy cannot interleave.
-  impl_->versions[ckey] = impl_->next_version++;
+  impl_->versions[ckey] = {impl_->next_version++, mutated.block_revision_snapshot()};
 
   // A real block change removes any block entity that lived there — vanilla
   // drops the block entity with the block, so a broken chest must not leave its

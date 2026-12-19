@@ -1,0 +1,8 @@
+# The prefix-only descriptor fixture for tests/plugin_loader_test.py.
+name = "truncated"
+version = "1.0.0"
+api = 1
+library = "truncated"
+entry = "pmc_truncated_plugin_entry"
+author = "+MC"
+description = "Test fixture: descriptor omits the optional on_unload tail."

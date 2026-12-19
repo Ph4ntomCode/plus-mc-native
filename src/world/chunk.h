@@ -284,6 +284,24 @@ constexpr int kBiomeCellsPerSection = 64;
 struct Chunk {
   int x = 0;
   int z = 0;
+  // Monotonic per-column mutation counter, incremented by every direct block
+  // write (including writes through a live `modify_chunk` lease, which bypass
+  // the store's own write methods). Stores compare it with the revision that
+  // minted a `chunk_content_version`, so a lease mutation invalidates the
+  // cached light-input version instead of letting a two-phase relight commit
+  // stale light.
+  uint64_t block_revision = 0;
+#if defined(__GNUC__) || defined(__clang__)
+  uint64_t block_revision_snapshot() const {
+    return __atomic_load_n(&block_revision, __ATOMIC_ACQUIRE);
+  }
+  void bump_block_revision() {
+    __atomic_fetch_add(&block_revision, 1, __ATOMIC_RELEASE);
+  }
+#else
+  uint64_t block_revision_snapshot() const { return block_revision; }
+  void bump_block_revision() { ++block_revision; }
+#endif
   // The store's LRU stamp for this column (`MemoryWorld`): the tick of the last
   // read or borrow. It lives on the column rather than in a side map so a read
   // costs one hash lookup instead of two — the hit it already made, and a

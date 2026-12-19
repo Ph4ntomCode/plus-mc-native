@@ -30,6 +30,7 @@
 
 #include "core/json_util.h"
 #include "core/log.h"
+#include "core/md5.h"
 #include "net/byte_buffer.h"
 #include "net/cipher_stream.h"
 #include "pluginapi/plugin_host.h"
@@ -42,6 +43,7 @@
 #include "server/content_channel.h"
 #include "server/outbound_mailbox.h"
 #include "server/entity_packets.h"
+#include "server/view_chunk_cache.h"
 #include "server/hosting.h"
 #include "server/mods_advert.h"
 #include "server/online_auth.h"
@@ -81,6 +83,7 @@
 #include "world/fluid.h"
 #include "world/interaction.h"
 #include "world/inventory.h"
+#include "world/inventory_save.h"
 #include "world/item.h"
 #include "world/item_entity.h"
 #include "world/item_registry.h"
@@ -133,9 +136,12 @@ std::shared_ptr<mc::world::LightWorld> light_world();
 // thread) and a plugin read (any thread) never touch the registry lock, and the
 // box is shared by the session and its registry entry, so a reader may hold it
 // after either is gone.
+std::atomic<uint64_t> g_inventory_revision{1};
 struct InventoryMirror {
   std::mutex mutex;
   std::shared_ptr<const std::vector<mc::world::ItemStack>> snapshot;
+  std::shared_ptr<std::atomic<bool>> connected = std::make_shared<std::atomic<bool>>(true);
+  uint64_t revision = g_inventory_revision.fetch_add(1);
 };
 
 // The outbound broadcast queue: see server/outbound_mailbox.h, and
@@ -315,7 +321,7 @@ struct Player {
   // The six slots `ServerEntity.sendPairingData` sends a new tracker as Set
   // Equipment, in `EquipmentSlot.VALUES` order — the hands, then the four
   // armour slots — mirrored here because the join burst has to describe an
-  // existing player to a client that arrives later, and `broadcast_equipment`
+  // existing player to a client that arrives later, and `diff_equipment`
   // (the *change* path) is the one writer that keeps them in step with what has
   // been sent. PlayState's `sent_mainhand`/`sent_offhand`/`sent_armor` are the
   // same diff's other side; these are the registry's copy of the wire, exactly
@@ -380,6 +386,42 @@ struct Player {
 std::mutex g_players_mutex;
 std::vector<Player> g_players;
 
+// Join command permissions are evaluated before the canonical Player enters
+// the registry. Keep the connection's already validated identity available on
+// its session thread; other threads resolve identities of active sessions.
+struct SessionIdentity {
+  std::string name;
+  std::string uuid;
+};
+thread_local const SessionIdentity* g_session_identity = nullptr;
+std::mutex g_session_identities_mutex;
+std::vector<const SessionIdentity*> g_session_identities;
+
+struct SessionIdentityScope {
+  SessionIdentity identity;
+  const SessionIdentity* previous = g_session_identity;
+  SessionIdentityScope(const std::string& name, const uint8_t uuid[16])
+      : identity{name, format_uuid(uuid)} {
+    for (char& c : identity.name)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    {
+      std::lock_guard<std::mutex> lock(g_session_identities_mutex);
+      g_session_identities.push_back(&identity);
+    }
+    g_session_identity = &identity;
+  }
+  ~SessionIdentityScope() {
+    g_session_identity = previous;
+    std::lock_guard<std::mutex> lock(g_session_identities_mutex);
+    const auto position = std::find(g_session_identities.begin(), g_session_identities.end(),
+                                    &identity);
+    if (position != g_session_identities.end())
+      g_session_identities.erase(position);
+  }
+  SessionIdentityScope(const SessionIdentityScope&) = delete;
+  SessionIdentityScope& operator=(const SessionIdentityScope&) = delete;
+};
+
 // Hands one server-authored packet to every player in play.
 //
 // The registry lock is held only while the recipients' mailboxes are copied out
@@ -388,32 +430,19 @@ std::vector<Player> g_players;
 // pump thread is the only writer of that session's transport. A peer that has
 // stopped reading fills only its own box. Returns the number of recipients, so
 // a caller that reports a player count does not read the registry unlocked.
-size_t fan_out_players(const std::vector<uint8_t>& payload) {
-  std::vector<std::pair<std::shared_ptr<OutboundMailbox>, int>> recipients;
+size_t fan_out_players(const std::vector<uint8_t>& payload, mc::net::Stream* skip = nullptr) {
+  std::vector<FanOutRecipient> recipients;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     recipients.reserve(g_players.size());
     for (const Player& player : g_players) {
-      if (player.outbox)
-        recipients.emplace_back(player.outbox, player.threshold);
+      if (player.outbox && player.io != skip)
+        recipients.push_back({player.outbox, player.threshold, player.threshold});
     }
   }
-  // One deflate per distinct threshold (the thresholds in play are one in
-  // practice), then one copy into each mailbox.
-  std::vector<std::pair<int, std::vector<uint8_t>>> frames;
-  for (const auto& recipient : recipients) {
-    const std::shared_ptr<OutboundMailbox>& box = recipient.first;
-    const int threshold = recipient.second;
-    auto it = std::find_if(frames.begin(), frames.end(), [threshold](const auto& entry) {
-      return entry.first == threshold;
-    });
-    if (it == frames.end()) {
-      frames.emplace_back(threshold, mc::protocol::encode_frame(payload, threshold));
-      it = frames.end() - 1;
-    }
-    box->enqueue(it->second);
-  }
-  return recipients.size();
+  // The payload is the same for every player; the frame still differs by
+  // threshold, so that is the build key.
+  return queue_to_recipients(recipients, [&payload](int) { return payload; });
 }
 
 // Every player in play, canonical and translated, as names or UUID strings.
@@ -516,6 +545,24 @@ void adopt_saved_stats(Player& p) {
   for (const auto& [key, value] : found->second.stats)
     p.stats.set_value(key, value);
   log::debug(p.name, " adopted ", found->second.stats.size(), " saved stat(s)");
+}
+
+// UUID-keyed full inventories, guarded by g_players_mutex. Mirror copying
+// follows the existing players -> mirror lock order.
+std::map<std::string, mc::world::PlayerInventoryState> g_inventory_store;
+void store_player_inventory(const Player& p) {
+  if (!p.inventory_mirror) return;
+  std::lock_guard<std::mutex> lock(p.inventory_mirror->mutex);
+  if (!p.inventory_mirror->snapshot) return;
+  const std::string key = format_uuid(p.uuid);
+  g_inventory_store[key] = {key, *p.inventory_mirror->snapshot};
+}
+void adopt_saved_inventory(Player& p) {
+  const auto found = g_inventory_store.find(format_uuid(p.uuid));
+  if (found == g_inventory_store.end()) return;
+  std::lock_guard<std::mutex> lock(p.inventory_mirror->mutex);
+  p.inventory_mirror->snapshot =
+      std::make_shared<const std::vector<mc::world::ItemStack>>(found->second.slots);
 }
 
 // ---- the scoreboard (Phase 4 milestone M) ----
@@ -652,24 +699,41 @@ std::atomic<int64_t> g_clock_ticks{0};
 // Small helpers
 // ---------------------------------------------------------------------------
 
+// `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`: the MD5 of that UTF-8
+// string, with the version nibble set to 3 and the RFC 4122 variant bits. This
+// is the identity *every* vanilla/Paper offline-mode server derives, so
+// player data, whitelists and ops keyed by it stay portable between +MC and
+// those servers. A deterministic hash of our own (FNV-1a lived here) is a
+// different identity for the same player: the client may not check it, but the
+// next offline server the player visits will not recognise them.
 std::string offline_uuid(const std::string& name) {
-  // Deterministic offline uuid. (Vanilla uses UUID v3 over MD5; we use FNV-1a —
-  // any uuid is acceptable offline, the client does not validate it.)
-  std::string base = "OfflinePlayer:" + name;
-  uint64_t h = 1469598103934665603ULL;
-  for (char ch : base) {
-    h ^= static_cast<unsigned char>(ch);
-    h *= 1099511628211ULL;
-  }
-  uint8_t out[16];
-  for (int i = 0; i < 8; ++i)
-    out[i] = static_cast<uint8_t>(h >> (8 * i));
-  for (int i = 0; i < 8; ++i)
-    out[8 + i] = static_cast<uint8_t>(
-        static_cast<unsigned char>(base[static_cast<size_t>(i) % base.size()]));
+  const std::string base = "OfflinePlayer:" + name;
+  uint8_t out[16] = {};
+  // A digest failure is an OpenSSL build problem, not player input. Zeros are
+  // a deliberately unusable identity rather than a silent second algorithm.
+  (void)mc::core::md5_digest(base, out);
   out[6] = static_cast<uint8_t>((out[6] & 0x0F) | 0x30); // version nibble 3
   out[8] = static_cast<uint8_t>((out[8] & 0x3F) | 0x80); // RFC 4122 variant
   return std::string(reinterpret_cast<const char*>(out), 16);
+}
+
+// `StringUtil.isValidPlayerName`: one to sixteen characters from
+// `[A-Za-z0-9_]`. This is not cosmetic. The name is interpolated into the chat
+// prefix (`<name> ...`), the tab list, the server log, the ops list and the
+// offline UUID, so a client-chosen name containing a newline forges log lines
+// and one containing a space or a bracket can impersonate another player's
+// prefix. Online mode takes the name from the verified profile, but offline
+// mode takes it from whatever Login Start said.
+bool is_valid_player_name(std::string_view name) {
+  if (name.empty() || name.size() > 16)
+    return false;
+  for (const char c : name) {
+    const bool allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                         (c >= '0' && c <= '9') || c == '_';
+    if (!allowed)
+      return false;
+  }
+  return true;
 }
 
 // The old process-wide write lock, kept as an A/B arm rather than a memory:
@@ -1070,7 +1134,7 @@ constexpr uint8_t kArmorSlotIds[mc::world::kArmorSlots] = {kEquipmentFeet, kEqui
 // when it joins — `ServerEntity.sendPairingData` sends one for every tracked
 // entity, and it skips the empty slots (a *change* to an empty stack is an
 // entry; an absence is not). Built from the registry's mirrors, which
-// `broadcast_equipment` keeps, so the newcomer's first view of that player is
+// `publish_equipment` keeps, so the newcomer's first view of that player is
 // what everyone else already sees rather than what it next changes to. Returns
 // nothing when there is nothing to say, since vanilla sends no packet then.
 std::vector<uint8_t> make_pairing_equipment(const Player& p) {
@@ -1117,6 +1181,7 @@ std::vector<uint8_t> make_remove_entities(const Player& p) {
 // mob's viewer set. The same teardown invariant as `Player::viewers` — a
 // viewer set may only hold a stream while its session is in the registry.
 void forget_tracked_viewer_locked(mc::net::Stream* io);
+void discard_stack_actions(int32_t entity_id);
 
 // Drops `io` from the registry and tells every survivor the player left —
 // Remove Entities (0x4d) then Player Info Remove (0x45), vanilla's leave burst.
@@ -1130,17 +1195,18 @@ void drop_registry_entry(mc::net::Stream& io, const Player& p, bool announced) {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     for (auto it = g_players.begin(); it != g_players.end();) {
       if (it->io == &io) {
+        if (it->inventory_mirror)
+          it->inventory_mirror->connected->store(false);
         // The entry's advancement progress outlives the entry: the store keeps it
         // for the next join (and the file for the next boot).
         store_player_advancements(*it);
         store_player_stats(*it);
+        store_player_inventory(*it);
         it = g_players.erase(it);
       } else {
         ++it;
       }
     }
-    const std::vector<uint8_t> despawn = make_remove_entities(p);
-    const std::vector<uint8_t> remove = make_player_remove(p);
     forget_tracked_viewer_locked(&io);
     // A translated viewer has no canonical Player entry, so it needs its own
     // translated leave burst (and its tracked-canonical set cleaned up).
@@ -1157,6 +1223,7 @@ void drop_registry_entry(mc::net::Stream& io, const Player& p, bool announced) {
   // with it every other session — for the send timeout.
   fan_out_players(despawn);
   fan_out_players(remove);
+  discard_stack_actions(p.entity_id);
   // Fire after the registry lock is released: a handler may call an accessor,
   // which takes the same lock. `p` is the registry entry's own copy, so the
   // name outlives the erased vector entry. A join that failed before it was
@@ -1265,8 +1332,8 @@ LoginAuth run_login_auth(mc::net::Stream& stream, const SessionSettings& setting
     log::debug("login: malformed login start");
     return out;
   }
-  if (out.name.empty() || out.name.size() > 16) {
-    log::debug("login: bad name length");
+  if (!is_valid_player_name(out.name)) {
+    log::debug("login: invalid player name");
     return out;
   }
 
@@ -1475,7 +1542,8 @@ bool run_login_plugin_exchange(mc::net::Stream& stream, const SessionSettings& s
     }
     log::info("mods: ", reason);
     if (settings.mods_required) {
-      *kick = "This server requires its content pack; join with the +MC launcher";
+      *kick = "This server requires its content pack (" + settings.mods_pack_label +
+              "). Join with the +MC launcher.";
       return false;
     }
   }
@@ -2371,6 +2439,10 @@ int placement_source_slot(const PlayState& st, uint32_t hand) {
   return -1;
 }
 
+// Defined with the rest of the survival/equipment code below; a wear changes a
+// stack the other clients track, so the wear paths here have to publish it.
+void publish_equipment_change(PlayState& st);
+
 // `EnchantmentHelper.processDurabilityChange`'s one uniform draw per point, out
 // of the session's own thread-local stream (vanilla draws from `level.random`).
 // A wear runs on the session's thread and never under the registry lock.
@@ -2400,6 +2472,11 @@ bool damage_main_hand_tool(PlayState& st) {
   // which `ItemStack.hurtAndBreak` reaches when the item hits its max damage.
   if (broke)
     award_item_stat(st.name, mc::world::kStatBroken, item);
+  // `LivingEntity.detectEquipmentUpdates` compares whole stacks, so the
+  // `minecraft:damage` component this wear added — or the empty hand a break
+  // left — is equipment news for every other client, not only for the owner's
+  // slot update.
+  publish_equipment_change(st);
   return broke;
 }
 
@@ -2427,6 +2504,9 @@ bool damage_item_at(PlayState& st, int slot) {
   // steel wears out and a new one is not conjured.
   if (broke)
     award_item_stat(st.name, mc::world::kStatBroken, item);
+  // ...and the same whole-stack resend: a use that left the flint and steel
+  // worn is a change the other clients are tracking.
+  publish_equipment_change(st);
   return broke;
 }
 
@@ -2485,18 +2565,17 @@ template <typename Fn> bool with_me(PlayState& st, Fn&& fn) {
   return false;
 }
 
-// Whether two inventories agree in every field `inventory_get` exposes. The
+// Whether two inventories agree in every field the stack snapshot preserves. The
 // menu revision is *not* usable as the dirty flag: several legitimate mutations
 // (an item pickup's content resync, a tool wearing down) move the slots without
-// bumping it, so the snapshot compares the exposed fields instead. Components
-// are deliberately not compared — they are not part of ABI 1's answer, and a
-// change to one alone does not make the snapshot wrong.
+// bumping it, so the snapshot compares the full stacks. Unexposed components
+// matter too: replacing a snapshot must not overwrite intervening engine work.
 bool same_exposed_items(const std::vector<mc::world::ItemStack>& a,
                         const std::vector<mc::world::ItemStack>& b) {
   if (a.size() != b.size())
     return false;
   for (size_t i = 0; i < a.size(); ++i)
-    if (a[i].item != b[i].item || a[i].count != b[i].count || a[i].damage != b[i].damage)
+    if (a[i].count != b[i].count || !a[i].same_item(b[i]))
       return false;
   return true;
 }
@@ -2506,16 +2585,17 @@ bool same_exposed_items(const std::vector<mc::world::ItemStack>& a,
 // inventory from its own thread, so the mirror (shared with the registry entry)
 // gets a whole copy under its own lock. An idle packet costs 41 field
 // comparisons, not a copy.
-void publish_inventory_snapshot(PlayState& st) {
+void publish_inventory_snapshot(PlayState& st, bool advance = false) {
   if (!st.inventory_mirror)
     return;
   const std::vector<mc::world::ItemStack>& live = st.inventory.slots();
   std::lock_guard<std::mutex> lock(st.inventory_mirror->mutex);
   std::shared_ptr<const std::vector<mc::world::ItemStack>>& snapshot =
       st.inventory_mirror->snapshot;
-  if (snapshot && same_exposed_items(*snapshot, live))
+  if (!advance && snapshot && same_exposed_items(*snapshot, live))
     return;
   snapshot = std::make_shared<const std::vector<mc::world::ItemStack>>(live);
+  st.inventory_mirror->revision = g_inventory_revision.fetch_add(1);
 }
 
 // IntMath.saturatedAdd, as Player.giveExperienceLevels uses it.
@@ -2738,6 +2818,7 @@ std::atomic<uint64_t> g_item_payloads{0};
 std::atomic<uint64_t> g_item_sends{0};
 std::atomic<uint64_t> g_item_pairings{0};
 std::atomic<uint64_t> g_item_viewers_peak{0};
+std::atomic<uint64_t> g_item_kept{0};
 
 void note_viewer_peak(std::atomic<uint64_t>& peak, size_t count) {
   uint64_t current = peak.load(std::memory_order_relaxed);
@@ -3124,6 +3205,17 @@ inline mc::sim::RegionPos region_of_block(const mc::sim::RegionGrid& grid, int x
   return grid.region_of(tick_chunk_of(x), tick_chunk_of(z));
 }
 
+// A slice plan's regions are sorted and unique (canonical order), so a lane's
+// region lookup is a binary search with no per-tick map allocation. Returns
+// SIZE_MAX when the region has no slice.
+inline size_t region_slice_index(const std::vector<mc::sim::RegionPos>& regions,
+                                 mc::sim::RegionPos region) {
+  const auto it = std::lower_bound(regions.begin(), regions.end(), region);
+  if (it == regions.end() || !(*it == region))
+    return std::numeric_limits<size_t>::max();
+  return static_cast<size_t>(it - regions.begin());
+}
+
 // `Level.randValue` for one region: the same lazy seed the level start uses,
 // derived from the region's own stream rather than from the shared weather RNG.
 inline void seed_region_level_rand(RegionLaneScratch& scratch, uint64_t salt,
@@ -3479,9 +3571,6 @@ void tick_experience_orbs(int64_t delta_ticks,
             return std::make_pair(tick_chunk_of(static_cast<int>(std::floor(orb.x))),
                                   tick_chunk_of(static_cast<int>(std::floor(orb.z))));
           });
-      std::map<mc::sim::RegionPos, size_t> slice_of_region;
-      for (size_t s = 0; s < plan.slices.size(); ++s)
-        slice_of_region.emplace(plan.slices[s].region, s);
       RegionTickState& state = region_tick_state();
       std::vector<mc::world::OrbTickReport> reports(plan.slices.size());
       for (int64_t i = 0; i < delta_ticks; ++i) {
@@ -3489,10 +3578,10 @@ void tick_experience_orbs(int64_t delta_ticks,
           if (op.take_xp_delay > 0)
             --op.take_xp_delay;
         state.scheduler.run(plan.regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-          const auto found = slice_of_region.find(region);
-          if (found == slice_of_region.end())
+          const size_t index = region_slice_index(plan.regions, region);
+          if (index == std::numeric_limits<size_t>::max())
             return;
-          reports[found->second] = mc::world::tick_orbs(plan.slices[found->second].entities, env);
+          reports[index] = mc::world::tick_orbs(plan.slices[index].entities, env);
         });
         for (size_t s = 0; s < plan.slices.size(); ++s) {
           for (const mc::world::OrbCollection& c : reports[s].collections)
@@ -6150,18 +6239,14 @@ void tick_item_entities_world(int64_t delta_ticks,
             return std::make_pair(tick_chunk_of(static_cast<int>(std::floor(item.x))),
                                   tick_chunk_of(static_cast<int>(std::floor(item.z))));
           });
-      std::map<mc::sim::RegionPos, size_t> slice_of_region;
-      for (size_t s = 0; s < plan.slices.size(); ++s)
-        slice_of_region.emplace(plan.slices[s].region, s);
       RegionTickState& state = region_tick_state();
       std::vector<mc::world::ItemTickReport> reports(plan.slices.size());
       for (int64_t i = 0; i < delta_ticks; ++i) {
         state.scheduler.run(plan.regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-          const auto found = slice_of_region.find(region);
-          if (found == slice_of_region.end())
+          const size_t index = region_slice_index(plan.regions, region);
+          if (index == std::numeric_limits<size_t>::max())
             return;
-          reports[found->second] =
-              mc::world::tick_item_entities(plan.slices[found->second].entities, env);
+          reports[index] = mc::world::tick_item_entities(plan.slices[index].entities, env);
         });
         for (size_t s = 0; s < plan.slices.size(); ++s)
           merge_item_report(syncs, data_updates, removed, pickups, plan.slices[s].entities,
@@ -6200,9 +6285,11 @@ void tick_item_entities_world(int64_t delta_ticks,
   static std::map<int32_t, ItemSync> pending_syncs;
   for (const int32_t id : removed)
     pending_syncs.erase(id);
-  mc::world::schedule_movement_syncs(
-      pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
-      [](const ItemSync&) { return mc::protocol::kItemEntityTypeId; });
+  g_item_kept.fetch_add(
+      mc::world::schedule_movement_syncs(
+          pending_syncs, syncs, last_tick, g_entity_sync_rates.load(std::memory_order_relaxed),
+          [](const ItemSync&) { return mc::protocol::kItemEntityTypeId; }),
+      std::memory_order_relaxed);
   // The population as the sweep reads it, copied under the item lock so the
   // sweep itself needs only the registry lock (lock order items -> players).
   std::vector<ItemTrack> tracked_items;
@@ -7513,14 +7600,10 @@ void tick_mobs_regions(MobBatch& batch, const mc::world::MobEnvironment& base_en
   }
   std::vector<MobBatch> slice_batches(slices.size());
   std::vector<std::vector<mc::world::MobBirth>> slice_births(slices.size());
-  std::map<mc::sim::RegionPos, size_t> slice_of_region;
-  for (size_t s = 0; s < slices.size(); ++s)
-    slice_of_region.emplace(slices[s].region, s);
   state.scheduler.run(regions, [&](mc::sim::RegionPos region, unsigned lane) {
-    const auto found = slice_of_region.find(region);
-    if (found == slice_of_region.end())
+    const size_t index = region_slice_index(regions, region);
+    if (index == std::numeric_limits<size_t>::max())
       return;
-    const size_t index = found->second;
     Slice& slice = slices[index];
     RegionLaneScratch& scratch = state.scratch[lane];
     scratch.random.seed(mc::sim::region_tick_seed(kMobSeedSalt, region, tick_base));
@@ -9648,60 +9731,18 @@ mc::world::BlockRandomPos& level_rand() {
 // key list (one entry per player, ~200 bytes at 200 players), sorts it, and
 // reuses the view set when it has not moved. Walking within one chunk is free,
 // which is the common case; crossing a boundary rebuilds exactly once.
-std::vector<std::pair<int, int>> player_view_chunks() {
-  // A player's contribution to the set, in the form that decides it. Not the
-  // player's name or entity id: two players standing on the same chunk with the
-  // same view distance contribute the same square.
-  struct ViewKey {
-    int cx = 0;
-    int cz = 0;
-    int distance = 0;
-    bool operator==(const ViewKey&) const = default;
-    bool operator<(const ViewKey& other) const {
-      if (cx != other.cx)
-        return cx < other.cx;
-      if (cz != other.cz)
-        return cz < other.cz;
-      return distance < other.distance;
-    }
-  };
-  std::vector<ViewKey> keys;
+std::shared_ptr<const mc::server::ViewChunks> player_view_chunks_shared() {
+  std::vector<mc::server::ViewChunkKey> keys;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     keys.reserve(g_players.size());
     for (const Player& p : g_players)
-      keys.push_back(ViewKey{static_cast<int>(std::floor(p.x / 16.0)),
-                             static_cast<int>(std::floor(p.z / 16.0)), p.view_distance});
+      keys.push_back(mc::server::ViewChunkKey{
+          static_cast<int>(std::floor(p.x / 16.0)),
+          static_cast<int>(std::floor(p.z / 16.0)), p.view_distance});
   }
-  std::sort(keys.begin(), keys.end());
-
-  // The memo. Guarded because it is module state, not because two tick threads
-  // are expected: the server has one tick thread, and a test that calls the
-  // tick from another thread must still not see a torn vector.
-  static std::mutex cache_mutex;
-  static std::vector<ViewKey> cached_keys;
-  static std::vector<std::pair<int, int>> cached_chunks;
-  std::lock_guard<std::mutex> lock(cache_mutex);
-  if (keys == cached_keys)
-    return cached_chunks;
-
-  std::vector<std::pair<int, int>> chunks;
-  size_t count = 0;
-  for (const ViewKey& key : keys) {
-    const size_t side = static_cast<size_t>(2 * key.distance + 1);
-    count += side * side;
-  }
-  chunks.reserve(count);
-  for (const ViewKey& key : keys) {
-    for (int dx = -key.distance; dx <= key.distance; ++dx)
-      for (int dz = -key.distance; dz <= key.distance; ++dz)
-        chunks.emplace_back(key.cx + dx, key.cz + dz);
-  }
-  std::sort(chunks.begin(), chunks.end());
-  chunks.erase(std::unique(chunks.begin(), chunks.end()), chunks.end());
-  cached_keys = std::move(keys);
-  cached_chunks = chunks;
-  return chunks;
+  static mc::server::ViewChunkCache cache;
+  return cache.chunks_for(std::move(keys));
 }
 
 // The world a random tick mutates (world/random_tick.h's `RandomTickLevel`),
@@ -9915,7 +9956,15 @@ void tick_light(int64_t delta_ticks, const std::shared_ptr<mc::world::LightWorld
       return;
     }
     delta_changes[i].clear();
-    changes[i] = mc::world::relight_world_chunk(cx, cz, *world);
+    changes[i] = mc::world::LightChange{};
+    // The checked form tells us whether the centre actually committed light:
+    // only then are the center chunk's logged edits superseded by the
+    // whole-chunk result and may be removed. Edits belonging to the dirty
+    // neighbours stay in the log for their own fallback, and a failed relight
+    // leaves every edit intact.
+    if (!mc::world::relight_world_chunk_checked(cx, cz, *world, changes[i]))
+      return;
+    light->take_edits_in_chunk(cx, cz);
     // The relight wrote through the recorder's inner world, so the cached body
     // for this chunk — if there is one — is now the wrong light, packet or no
     // packet. `note_relight` moves the token as well as dropping the body: a
@@ -10276,33 +10325,27 @@ void tick_potions_world(int64_t delta_ticks,
             return std::make_pair(tick_chunk_of(static_cast<int>(std::floor(c.x))),
                                   tick_chunk_of(static_cast<int>(std::floor(c.z))));
           });
-      std::map<mc::sim::RegionPos, size_t> bottle_slice, cloud_slice;
-      for (size_t s = 0; s < bottles.slices.size(); ++s)
-        bottle_slice.emplace(bottles.slices[s].region, s);
-      for (size_t s = 0; s < clouds.slices.size(); ++s)
-        cloud_slice.emplace(clouds.slices[s].region, s);
       RegionTickState& state = region_tick_state();
       std::vector<mc::world::PotionTickReport> bottle_reports(bottles.slices.size());
       std::vector<mc::world::CloudTickReport> cloud_reports(clouds.slices.size());
       for (int64_t i = 0; i < delta_ticks; ++i) {
         state.scheduler.run(bottles.regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-          const auto found = bottle_slice.find(region);
-          if (found == bottle_slice.end())
+          const size_t index = region_slice_index(bottles.regions, region);
+          if (index == std::numeric_limits<size_t>::max())
             return;
-          bottle_reports[found->second] =
-              mc::world::tick_potions(bottles.slices[found->second].entities, env);
+          bottle_reports[index] = mc::world::tick_potions(bottles.slices[index].entities, env);
         });
         for (size_t s = 0; s < bottles.slices.size(); ++s)
           merge_potion_report(syncs, removed, impacts, bottles.slices[s].entities,
                               bottle_reports[s]);
         state.scheduler.run(clouds.regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-          const auto found = cloud_slice.find(region);
-          if (found == cloud_slice.end())
+          const size_t index = region_slice_index(clouds.regions, region);
+          if (index == std::numeric_limits<size_t>::max())
             return;
-          std::vector<mc::world::AreaEffectCloud>& slice = clouds.slices[found->second].entities;
+          std::vector<mc::world::AreaEffectCloud>& slice = clouds.slices[index].entities;
           for (mc::world::AreaEffectCloud& cloud : slice)
             ++cloud.age;
-          cloud_reports[found->second] = mc::world::tick_clouds(slice, env);
+          cloud_reports[index] = mc::world::tick_clouds(slice, env);
         });
         for (size_t s = 0; s < clouds.slices.size(); ++s)
           merge_cloud_report(cloud_syncs, clouds_removed, applications, clouds.slices[s].entities,
@@ -10750,9 +10793,6 @@ void tick_projectiles_world(int64_t delta_ticks,
             return std::make_pair(tick_chunk_of(static_cast<int>(std::floor(p.x))),
                                   tick_chunk_of(static_cast<int>(std::floor(p.z))));
           });
-      std::map<mc::sim::RegionPos, size_t> slice_of_region;
-      for (size_t s = 0; s < plan.slices.size(); ++s)
-        slice_of_region.emplace(plan.slices[s].region, s);
       RegionTickState& state = region_tick_state();
       // One environment per lane, its two draws bound to that lane's stream. The
       // rest of the environment (the target snapshot and the `hurt` sink) is
@@ -10767,13 +10807,12 @@ void tick_projectiles_world(int64_t delta_ticks,
       std::vector<mc::world::ProjectileTickReport> reports(plan.slices.size());
       for (int64_t i = 0; i < delta_ticks; ++i) {
         state.scheduler.run(plan.regions, [&](mc::sim::RegionPos region, unsigned lane) {
-          const auto found = slice_of_region.find(region);
-          if (found == slice_of_region.end())
+          const size_t index = region_slice_index(plan.regions, region);
+          if (index == std::numeric_limits<size_t>::max())
             return;
           state.scratch[lane].random.seed(
               mc::sim::region_tick_seed(kProjectileSeedSalt, region, tick_base + i));
-          reports[found->second] =
-              mc::world::tick_projectiles(plan.slices[found->second].entities, envs[lane]);
+          reports[index] = mc::world::tick_projectiles(plan.slices[index].entities, envs[lane]);
         });
         for (size_t s = 0; s < plan.slices.size(); ++s)
           merge_projectile_report(syncs, removed, impacts, plan.slices[s].entities, reports[s]);
@@ -11481,17 +11520,13 @@ void tick_primed_tnt_world(int64_t delta_ticks,
             return std::make_pair(tick_chunk_of(static_cast<int>(std::floor(tnt.x))),
                                   tick_chunk_of(static_cast<int>(std::floor(tnt.z))));
           });
-      std::map<mc::sim::RegionPos, size_t> slice_of_region;
-      for (size_t s = 0; s < plan.slices.size(); ++s)
-        slice_of_region.emplace(plan.slices[s].region, s);
       RegionTickState& state = region_tick_state();
       std::vector<std::vector<mc::world::PrimedTnt>> slice_blasts(plan.slices.size());
       state.scheduler.run(plan.regions, [&](mc::sim::RegionPos region, unsigned /*lane*/) {
-        const auto found = slice_of_region.find(region);
-        if (found == slice_of_region.end())
+        const size_t index = region_slice_index(plan.regions, region);
+        if (index == std::numeric_limits<size_t>::max())
           return;
-        slice_blasts[found->second] =
-            advance_tnt_slice(plan.slices[found->second].entities, env, delta_ticks);
+        slice_blasts[index] = advance_tnt_slice(plan.slices[index].entities, env, delta_ticks);
       });
       for (size_t s = 0; s < plan.slices.size(); ++s) {
         merge_tnt_slice(plan.slices[s].entities, slice_blasts[s], syncs, fuses, tracked);
@@ -13476,8 +13511,7 @@ void apply_window_click(PlayState& st, int slot, int button, int click_type, boo
 // Defined with the rest of the survival/equipment code below; a click that
 // touches an armour slot has to push the new numbers immediately.
 void send_player_attributes(PlayState& st);
-void broadcast_equipment(PlayState& st);
-void push_armor_change(PlayState& st);
+void publish_equipment_change(PlayState& st);
 
 void handle_window_click(PlayState& st, mc::net::Reader& r) {
   uint32_t container_id = 0;
@@ -13594,7 +13628,7 @@ void handle_window_click(PlayState& st, mc::net::Reader& r) {
   // armour bar from, and what the other players see. LivingEntity does this
   // from detectEquipmentUpdates on every tick; here it is after the click that
   // moved the piece.
-  push_armor_change(st);
+  publish_equipment_change(st);
   send_cursor_item(st);
 }
 
@@ -13838,7 +13872,7 @@ void handle_set_creative_slot(PlayState& st, mc::net::Reader& r) {
   // The creative screen's armour slots (5..8) write here too, so the attribute
   // modifiers and the other players' view have to follow a write as well as a
   // click.
-  push_armor_change(st);
+  publish_equipment_change(st);
 }
 
 // ServerboundContainerButtonClickPacket (0x11): [varint container id][varint
@@ -13897,7 +13931,7 @@ void handle_set_carried_item(PlayState& st, mc::net::Reader& r) {
   // changed and tells the tracking players — that Set Equipment is the only
   // packet that says what this player is holding. The inventory has not moved,
   // so no container path fires here and the push has to be explicit.
-  broadcast_equipment(st);
+  publish_equipment_change(st);
 }
 
 // --- Command execution (Milestone D) ---
@@ -14011,6 +14045,7 @@ struct CommandTreeNode {
   // wire properties so completion does not have to decode them again.
   std::string resource_registry;
   bool executable = false;
+  bool server_suggestions = false;
   std::vector<uint32_t> children;
 };
 
@@ -14744,11 +14779,10 @@ void append_plugin_nodes(CommandTree& tree, uint32_t parent,
 // command root is executable. A name a built-in already owns is skipped: the
 // dispatcher resolves plugin routes first, so a duplicate root would show the
 // client two entries for one command.
-void append_plugin_commands(CommandTree& tree) {
+void append_plugin_commands(CommandTree& tree, const std::vector<std::string>& native_names,
+                            const std::vector<std::string>& extra_names = {}) {
   const std::vector<mc::wasm::CommandRegistration> registrations =
       mc::server::wasm_plugins().command_registrations();
-  if (registrations.empty())
-    return;
   const auto lower = [](std::string text) {
     for (char& c : text)
       c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -14793,14 +14827,99 @@ void append_plugin_commands(CommandTree& tree) {
       tree.nodes[node].children = tree.nodes[primary].children;
     }
   }
+
+  // Native snapshots contain copied grammar only; owner pointers and callback
+  // addresses remain inside the lifecycle-protected host.
+  const auto native_trees = mc::plugins::host().command_trees();
+  for (const std::string& name : native_names) {
+    const std::string normalized = lower(name);
+    if (normalized.empty() || !taken.insert(normalized).second ||
+        tree.nodes.size() + 1 > kMaxPluginNodes)
+      continue;
+    const auto found = std::find_if(native_trees.begin(), native_trees.end(),
+        [&](const auto& registration) { return registration.name == normalized; });
+    if (found == native_trees.end()) {
+      tree.literal(0, normalized.c_str(), true);
+      continue;
+    }
+    if (tree.nodes.size() + 1 + found->nodes.size() > kMaxPluginNodes)
+      continue;
+    const uint32_t root = tree.literal(0, normalized.c_str(), found->executable);
+    std::vector<uint32_t> indices;
+    for (const auto& node : found->nodes) {
+      const uint32_t parent = node.parent == UINT32_MAX ? root : indices[node.parent];
+      const bool executable = (node.flags & PMC_COMMAND_EXECUTABLE) != 0;
+      if (node.type == PMC_COMMAND_LITERAL) {
+        indices.push_back(tree.literal(parent, node.name.c_str(), executable));
+        continue;
+      }
+      const bool min = (node.flags & PMC_COMMAND_HAS_MIN) != 0;
+      const bool max = (node.flags & PMC_COMMAND_HAS_MAX) != 0;
+      CommandParser parser = CommandParser::kBool;
+      std::vector<uint8_t> properties;
+      switch (node.type) {
+        case PMC_COMMAND_INT32:
+          parser = CommandParser::kInteger;
+          properties = integer_properties(min, static_cast<int32_t>(node.min_integer),
+                                          max, static_cast<int32_t>(node.max_integer));
+          break;
+        case PMC_COMMAND_INT64:
+          parser = CommandParser::kLong;
+          properties = long_properties(min, node.min_integer, max, node.max_integer);
+          break;
+        case PMC_COMMAND_FLOAT:
+          parser = CommandParser::kFloat;
+          properties = float_properties(min, static_cast<float>(node.min_decimal),
+                                        max, static_cast<float>(node.max_decimal));
+          break;
+        case PMC_COMMAND_DOUBLE:
+          parser = CommandParser::kDouble;
+          properties = double_properties(min, node.min_decimal, max, node.max_decimal);
+          break;
+        case PMC_COMMAND_WORD:
+        case PMC_COMMAND_QUOTED:
+        case PMC_COMMAND_GREEDY:
+          parser = CommandParser::kString;
+          properties = string_properties(node.type - PMC_COMMAND_WORD);
+          break;
+        default: break;
+      }
+      indices.push_back(tree.argument(parent, node.name.c_str(), parser,
+                                      std::move(properties), executable));
+      tree.nodes.back().server_suggestions = found->server_suggestions;
+    }
+  }
+
+  // Extra roots (unmodified Paper plugin commands) have no grammar snapshot
+  // here: each is a literal with one greedy `args` argument that asks the
+  // client for server suggestions. The session relays those suggestions to
+  // the same plugin command map. A name already taken by a built-in, wasm or
+  // native command is skipped, matching dispatch precedence.
+  for (const std::string& name : extra_names) {
+    const std::string normalized = lower(name);
+    if (normalized.empty() || tree.nodes.size() + 2 > kMaxPluginNodes ||
+        !taken.insert(normalized).second)
+      continue;
+    const uint32_t root = tree.literal(0, normalized.c_str(), true);
+    const uint32_t args = tree.argument(root, "args", CommandParser::kString,
+                                        string_properties(2), true);
+    tree.nodes[args].server_suggestions = true;
+  }
+}
+
+std::vector<std::string> extra_command_names(const SessionSettings& settings) {
+  if (!settings.plugin_command_names) return {};
+  return settings.plugin_command_names();
 }
 
 // The root literals from the same tree a canonical client receives in
 // `commands`: built-ins plus every plugin registration and alias that fit the
 // packet cap. Sorted so `/help` is stable across plugin load order.
-std::vector<std::string> advertised_command_names() {
+std::vector<std::string> advertised_command_names(std::string_view player,
+                                                  const SessionSettings& settings) {
   CommandTree tree = build_command_tree();
-  append_plugin_commands(tree);
+  append_plugin_commands(tree, mc::plugins::host().command_names_for_player(player),
+                         extra_command_names(settings));
   std::vector<std::string> names;
   names.reserve(tree.nodes[0].children.size());
   for (const uint32_t child : tree.nodes[0].children) {
@@ -14817,6 +14936,8 @@ void write_command_tree(mc::net::Writer& writer, const CommandTree& tree) {
     uint8_t flags = static_cast<uint8_t>(node.type);
     if (node.executable)
       flags |= 0x04;
+    if (node.server_suggestions)
+      flags |= 0x10;
     writer.u8(flags);
     writer.varint(static_cast<uint32_t>(node.children.size()));
     for (uint32_t child : node.children)
@@ -14828,32 +14949,59 @@ void write_command_tree(mc::net::Writer& writer, const CommandTree& tree) {
       writer.varint(static_cast<uint32_t>(node.parser));
       for (uint8_t byte : node.properties)
         writer.u8(byte);
+      if (node.server_suggestions)
+        writer.string("minecraft:ask_server");
     }
   }
   writer.varint(0); // root index
 }
 
-// The encoded body of the command packet — the node list and the root index,
-// everything but the packet id. It is identical for every player and changes
-// only when a package registers a command, so it is encoded once per plugin
-// generation: rebuilding several hundred nodes (and their strings) on every
-// login is exactly the per-join work a large network cannot afford.
-std::shared_ptr<const std::vector<uint8_t>> command_tree_body(bool with_plugins) {
+// Cache the command body by registration generation and the permitted native
+// roots. Players with different access cannot share an unfiltered packet; the
+// bounded single snapshot still reuses encoded data for identical access sets.
+std::shared_ptr<const std::vector<uint8_t>> command_tree_body(
+    bool with_plugins, std::string_view player, bool commands_allowed,
+    const SessionSettings& settings) {
   static std::mutex mutex;
   static std::shared_ptr<const std::vector<uint8_t>> builtin_body;
   static std::shared_ptr<const std::vector<uint8_t>> plugin_body;
-  static std::uint64_t plugin_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::shared_ptr<const std::vector<uint8_t>> empty_body;
+  static std::uint64_t wasm_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::uint64_t native_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::vector<std::string> cached_native_names;
+  static std::vector<std::string> cached_extra_names;
+  // Permission and Paper command providers may call into host code, so
+  // evaluate outside the cache mutex as well as outside the host mutex.
+  const auto native_names = with_plugins && commands_allowed
+      ? mc::plugins::host().command_names_for_player(player)
+      : std::vector<std::string>{};
+  const auto extra_names = with_plugins && commands_allowed
+      ? extra_command_names(settings)
+      : std::vector<std::string>{};
   std::lock_guard<std::mutex> lock(mutex);
+  if (!commands_allowed) {
+    if (!empty_body) {
+      mc::net::Writer writer;
+      write_command_tree(writer, CommandTree{});
+      empty_body = std::make_shared<const std::vector<uint8_t>>(std::move(writer).take());
+    }
+    return empty_body;
+  }
   if (with_plugins) {
-    const std::uint64_t generation = mc::server::wasm_plugins().command_generation();
-    if (plugin_body && plugin_generation == generation)
+    const auto wasm = mc::server::wasm_plugins().command_generation();
+    const auto native = mc::plugins::host().command_generation();
+    if (plugin_body && wasm_generation == wasm && native_generation == native &&
+        cached_native_names == native_names && cached_extra_names == extra_names)
       return plugin_body;
     CommandTree tree = build_command_tree();
-    append_plugin_commands(tree);
+    append_plugin_commands(tree, native_names, extra_names);
     mc::net::Writer writer;
     write_command_tree(writer, tree);
     plugin_body = std::make_shared<const std::vector<uint8_t>>(std::move(writer).take());
-    plugin_generation = generation;
+    wasm_generation = wasm;
+    native_generation = native;
+    cached_native_names = native_names;
+    cached_extra_names = extra_names;
     return plugin_body;
   }
   if (!builtin_body) {
@@ -14864,11 +15012,13 @@ std::shared_ptr<const std::vector<uint8_t>> command_tree_body(bool with_plugins)
   return builtin_body;
 }
 
-// `with_plugins` is false for a translated connection: its command path refuses
-// everything except /time and /weather, so advertising a plugin command there
-// would offer input the connection then rejects.
-std::vector<uint8_t> make_command_tree_packet(int packet_id, bool with_plugins = true) {
-  const std::shared_ptr<const std::vector<uint8_t>> body = command_tree_body(with_plugins);
+// Translated connections request built-ins only, matching their dispatch path.
+std::vector<uint8_t> make_command_tree_packet(int packet_id, const SessionSettings& settings,
+                                             bool with_plugins = true,
+                                             std::string_view player = {},
+                                             bool commands_allowed = true) {
+  const std::shared_ptr<const std::vector<uint8_t>> body =
+      command_tree_body(with_plugins, player, commands_allowed, settings);
   mc::net::Writer writer;
   writer.varint(static_cast<uint32_t>(packet_id));
   writer.bytes(*body);
@@ -16365,80 +16515,86 @@ void send_player_attributes(PlayState& st) {
   write(*st.io, st.threshold, make_update_attributes(eid, values));
 }
 
-// The equipment everyone else can see (Set Equipment). Vanilla sends this from
-// ServerEntity when a slot changes; the diff against `sent_armor` is what makes
-// that "when it changes" — and why taking a piece *off* reaches the others as
-// an empty stack (an entry can carry one; ServerEntity sends those too).
-void broadcast_equipment(PlayState& st) {
+// The six tracked slots as one diff. The `sent_*` mirrors move with it, so the
+// next call compares against what this one published — even when there is no
+// session to send to yet, which is why the diff is separate from the send.
+struct EquipmentChange {
   std::vector<EquipmentEntry> entries;
-  // The diff, in `EquipmentSlot.VALUES` order — mainhand, offhand, then the four
-  // armour slots. `LivingEntity.detectEquipmentUpdates` walks exactly that list
-  // every tick and `handleEquipmentChanges` sends the changed entries to the
-  // tracking players; `ServerEntity.sendPairingData` sends the same set to a new
-  // tracker, skipping the empty ones. The two *hands* are the half this server
-  // never sent: `kEquipmentMainHand` and `kEquipmentOffHand` were named
-  // constants with no writer, so every other client drew a player holding
-  // nothing no matter what was in their hand, and a hotbar switch was invisible
-  // to everyone but the player who made it.
-  auto diff = [&](uint8_t slot, const mc::world::ItemStack& now, mc::world::ItemStack& sent) {
-    if (now.item == sent.item && now.count == sent.count)
+  // Whether a *slot identity* moved. That is what dirties the attribute map;
+  // a wear moves no modifier, so it changes the equipment and not the numbers.
+  bool armor_identity_changed = false;
+};
+
+// `LivingEntity.detectEquipmentUpdates`' diff, in `EquipmentSlot.VALUES` order:
+// mainhand, offhand, then the four armour slots. `handleEquipmentChanges` sends
+// the changed entries to the tracking players; `ServerEntity.sendPairingData`
+// sends the same set to a new tracker, skipping the empty ones. Taking a piece
+// *off* is an entry carrying an empty stack, as it is for ServerEntity.
+EquipmentChange diff_equipment(PlayState& st) {
+  EquipmentChange change;
+  auto diff = [&](uint8_t slot, bool armor, const mc::world::ItemStack& now,
+                  mc::world::ItemStack& sent) {
+    // `ItemStack.matches`, not item-and-count: a piece that was merely worn
+    // keeps its item id and count, and vanilla still resends it because the
+    // `minecraft:damage` component moved. This is what keeps another client's
+    // durability bar in step with the owner's.
+    if (now.same_item(sent) && now.count == sent.count)
       return;
+    if (armor && (now.item != sent.item || now.count != sent.count))
+      change.armor_identity_changed = true;
     sent = now;
-    entries.push_back(EquipmentEntry{slot, now});
+    change.entries.push_back(EquipmentEntry{slot, now});
   };
-  diff(kEquipmentMainHand, st.inventory.get(st.held_slot), st.sent_mainhand);
-  diff(kEquipmentOffHand, st.inventory.get(mc::world::kOffhandSlot), st.sent_offhand);
+  diff(kEquipmentMainHand, false, st.inventory.get(st.held_slot), st.sent_mainhand);
+  diff(kEquipmentOffHand, false, st.inventory.get(mc::world::kOffhandSlot), st.sent_offhand);
   for (int i = 0; i < mc::world::kArmorSlots; ++i)
-    diff(kArmorSlotIds[i], st.inventory.get(mc::world::kArmorFirstSlot + i), st.sent_armor[i]);
-  if (entries.empty())
+    diff(kArmorSlotIds[i], true, st.inventory.get(mc::world::kArmorFirstSlot + i),
+         st.sent_armor[i]);
+  return change;
+}
+
+// Sends one equipment diff. Vanilla does not send a player its own equipment,
+// but this is also where the registry's copy of the six slots moves, and the
+// join burst reads that copy to describe a player who is already in the world.
+// The packet is queued into every other player's outbound mailbox, not written
+// under `g_players_mutex`: a peer that has stopped reading fills its own box and
+// holds nobody else's session.
+void publish_equipment(PlayState& st, const EquipmentChange& change) {
+  if (change.entries.empty())
     return;
   const int32_t eid = current_entity_id(st);
   if (eid < 0)
     return;
-  const std::vector<uint8_t> payload = make_set_equipment(eid, entries);
-  std::lock_guard<std::mutex> lock(g_players_mutex);
-  for (Player& pl : g_players) {
-    if (pl.io == st.io) {
-      // vanilla does not send a player its own equipment — but this is where
-      // the registry's copy of the six slots moves with the wire, which is what
-      // the join burst reads (a player who is holding something when someone
-      // joins is described with it). `diff` has just left the PlayState mirrors
-      // holding the live values for all six slots, changed or not.
+  const std::vector<uint8_t> payload = make_set_equipment(eid, change.entries);
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (Player& pl : g_players) {
+      if (pl.io != st.io)
+        continue;
       pl.mainhand = st.sent_mainhand;
       pl.offhand = st.sent_offhand;
       for (int i = 0; i < mc::world::kArmorSlots; ++i)
         pl.armor[i] = st.sent_armor[i];
       notify_legacy_canonical_equipment_locked(pl);
-      continue;
+      break;
     }
-    write(*pl.io, pl.threshold, payload);
   }
+  fan_out_players(payload, st.io);
 }
 
-// LivingEntity.detectEquipmentUpdates, as the session sees it: when the four
-// armour slots no longer match what was last pushed, send the client its new
-// armour attributes (the bar's numbers) and everyone else the new equipment.
-// Anything that can move an armour stack calls this: a menu click, a creative
-// slot write, a respawn (which empties the slots).
-void push_armor_change(PlayState& st) {
-  bool armor_changed = false;
-  for (int i = 0; i < mc::world::kArmorSlots && !armor_changed; ++i) {
-    const mc::world::ItemStack& live = st.inventory.get(mc::world::kArmorFirstSlot + i);
-    armor_changed = live.item != st.sent_armor[i].item || live.count != st.sent_armor[i].count;
-  }
-  // The two hands are the same diff in vanilla — `EquipmentSlot.VALUES` starts
-  // with them — and they carry no attribute modifiers, so a hand that moved
-  // moves the equipment packet without moving the numbers.
-  const mc::world::ItemStack& held = st.inventory.get(st.held_slot);
-  const mc::world::ItemStack& off = st.inventory.get(mc::world::kOffhandSlot);
-  const bool hands_changed = held.item != st.sent_mainhand.item ||
-                             held.count != st.sent_mainhand.count ||
-                             off.item != st.sent_offhand.item || off.count != st.sent_offhand.count;
-  if (!armor_changed && !hands_changed)
-    return;
-  if (armor_changed)
+// LivingEntity.detectEquipmentUpdates, as the session sees it: diff, send the
+// owner its new armour attributes when a slot identity moved, and publish the
+// rest. Anything that can move a stack calls this: a menu click, a creative
+// slot write, a respawn (which empties the slots), a hit that wears a piece and
+// a tool that wears on a block. The attribute resend is identity-only because
+// `AttributeMap` marks itself dirty when a modifier moves, and a wear moves
+// none — resending the armour bar on every hit would be a packet vanilla does
+// not send.
+void publish_equipment_change(PlayState& st) {
+  const EquipmentChange change = diff_equipment(st);
+  if (change.armor_identity_changed)
     send_player_attributes(st);
-  broadcast_equipment(st);
+  publish_equipment(st, change);
 }
 
 // damage_event (0x19) + the drowning bubbles, to everyone; vanilla's
@@ -16545,6 +16701,18 @@ void kill_player(PlayState& st, const mc::world::DamageSource& source) {
   if (st.block_menu())
     close_open_window(st, true);
   log::info(st.name, " died (", source.type ? source.type->name : "unknown", ")");
+
+  mc::plugins::EntityDeathEvent plugin_death;
+  plugin_death.entity_id = current_entity_id(st);
+  plugin_death.type = "minecraft:player";
+  plugin_death.x = px;
+  plugin_death.y = py;
+  plugin_death.z = pz;
+  if (st.has_last_attacker) {
+    plugin_death.killer_entity_id = st.last_attacker.causing_entity_id;
+    plugin_death.killer_name = st.last_attacker.causing_name;
+  }
+  mc::plugins::fire_player_death(st.name, plugin_death);
 }
 
 // The dimension type id of the overworld, from the client-config registry
@@ -16622,17 +16790,12 @@ bool hurt_armor_piece(PlayState& st, int inv_slot, int amount) {
     return false;
   const bool broke = stack.damage_by(wear);
   st.inventory.set(inv_slot, stack);
-  if (broke) {
+  if (broke)
     award_item_stat(st.name, mc::world::kStatBroken, item);
-    // `ServerPlayer.onEquippedItemBroken` leaves the slot empty, and a piece
-    // that *vanished* is the one equipment change this server has to publish
-    // outside a click: `push_armor_change`'s diff is item identity and count, so
-    // the armour bar and the other players' view follow it. (A piece that was
-    // merely *damaged* does not move that diff — Vanilla's
-    // `detectEquipmentUpdates` compares whole stacks, so it would resend the Set
-    // Equipment packet; this engine's diff does not, which docs/PHASE4.md names.)
-    push_armor_change(st);
-  }
+  // The equipment publish is the caller's: `wear_armor_on_hit` runs this for
+  // all four slots and publishes once at the end, so a full set is one Set
+  // Equipment (vanilla's `handleEquipmentChanges` sends the changed entries
+  // together), and the Thorns path publishes its one piece itself.
   sync_slot(st, inv_slot);
   return broke;
 }
@@ -16677,6 +16840,8 @@ void wear_armor_on_hit(PlayState& st, const mc::world::DamageSource& source, flo
       continue;
     hurt_armor_piece(st, slot, amount);
   }
+  // One diff after the whole loop: every piece the hit wore, in one packet.
+  publish_equipment_change(st);
 }
 
 // /damage and /kill, fall damage, drowning, starvation. `extra_event` is the
@@ -16686,9 +16851,23 @@ void wear_armor_on_hit(PlayState& st, const mc::world::DamageSource& source, flo
 // only care that the damage went where it was aimed, so the value is optional
 // to them.
 bool damage_player(PlayState& st, const mc::world::DamageSource& source, float amount,
-                   uint8_t extra_event = 0xFF) {
-  if (st.death_announced)
+                   uint8_t extra_event = 0xFF, bool* plugin_cancelled = nullptr) {
+  if (plugin_cancelled != nullptr)
+    *plugin_cancelled = false;
+  if (st.death_announced || !st.survival.is_alive() || source.type == nullptr ||
+      !std::isfinite(amount) || amount <= 0.0f)
     return false;
+  mc::plugins::PlayerDamageEvent event;
+  event.entity_id = current_entity_id(st);
+  event.type = source.type->name;
+  event.amount = amount;
+  event.attacker_entity_id = source.causing_entity_id;
+  event.direct_entity_id = source.direct_entity_id;
+  if (mc::plugins::fire_player_damage(st.name, event)) {
+    if (plugin_cancelled != nullptr)
+      *plugin_cancelled = true;
+    return false;
+  }
   const mc::world::SurvivalContext ctx = survival_context(st);
   const mc::world::DamageResult result = mc::world::apply_damage(st.survival, source, amount, ctx);
   if (!result.accepted)
@@ -17149,8 +17328,10 @@ void respawn_player(PlayState& st) {
   do_teleport(st, st.settings->spawn_x, st.settings->spawn_y, st.settings->spawn_z, 0.0f, 0.0f);
   send_player_attributes(st);
   // The armour went with the drops, so the other players are told the slots are
-  // empty (the diff against `sent_armor` still holds the old pieces).
-  broadcast_equipment(st);
+  // empty (the diff against `sent_armor` still holds the old pieces). The
+  // attribute resend above is unconditional here — the fresh survival state's
+  // numbers are the point — so this publishes the diff without asking again.
+  publish_equipment(st, diff_equipment(st));
   maybe_send_health(st);
   bump_state_id(st);
   send_container_content(st);
@@ -17555,6 +17736,7 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
     }
   });
   if (info->name == std::string_view("minecraft:shield")) {
+    mc::plugins::fire_player_item_use(st.name, std::string(info->name));
     st.shield_blocking = true;
     return;
   }
@@ -17577,6 +17759,7 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
     // ServerPlayerGameMode.useItem's first gate: a spectator's use is a PASS.
     if (gamemode == 3)
       return;
+    mc::plugins::fire_player_item_use(st.name, std::string(info->name));
     // The component is read off the stack before the shrink, which is where
     // vanilla reads it (`createPotion(level, owner, itemStack)`).
     mc::world::StackPotionContents contents;
@@ -17609,6 +17792,7 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
       return; // a spectator's use is a PASS
     if (gamemode != 1 && arrow_ammo_slot(st) < 0)
       return; // InteractionResult.FAIL: no arrow, nothing to draw
+    mc::plugins::fire_player_item_use(st.name, std::string(info->name));
     st.bow_draw_ticks = 0;
     st.bow_draw_item = held.item;
     st.bow_draw_slot = st.held_slot;
@@ -17621,6 +17805,7 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
           mc::world::thrown_projectile_kind(info->name)) {
     if (gamemode == 3)
       return;
+    mc::plugins::fire_player_item_use(st.name, std::string(info->name));
     throw_item_entity(st, *thrown, yaw, pitch);
     // `SnowballItem.use` / `EggItem.use` / `EnderpearlItem.use`: the award
     // comes after the entity is added to the level.
@@ -17647,6 +17832,7 @@ void handle_use_item(PlayState& st, mc::net::Reader& r) {
       !mc::world::can_eat(st.survival, (info->flags & mc::world::kItemCanAlwaysEat) != 0,
                           gamemode == 1 || gamemode == 3))
     return; // Player.canEat: full and not always-edible
+  mc::plugins::fire_player_item_use(st.name, std::string(info->name));
   st.use_ticks_left = info->consume_ticks;
   st.use_item_id = held.item;
   st.use_hotbar_slot = st.held_slot;
@@ -17699,8 +17885,10 @@ void apply_thorns_to_attacker(PlayState& st, int32_t mob_entity_id) {
     // `change_item_damage` (this piece — 2 durability). The item half does not
     // depend on the attacker's own hurt landing, so it lands first and the
     // attacker's damage may still be refused below.
-    if (effect.item_damage > 0)
+    if (effect.item_damage > 0) {
       hurt_armor_piece(st, inventory_slot_of_enchant_bit(st, effect.slot), effect.item_damage);
+      publish_equipment_change(st);
+    }
     const mc::world::GeneratedDamageType* type = mc::world::damage_type_by_name(effect.damage_type);
     if (type == nullptr)
       continue;
@@ -17878,8 +18066,9 @@ void drain_explosion_damage(PlayState& st) {
     source.direct_entity_id = hit.tnt_entity_id;
     source.causing_entity_id = owned ? hit.owner_entity_id : -1;
     source.causing_name = hit.owner_name;
-    damage_player(st, source, hit.damage);
-    if (st.death_announced)
+    bool plugin_cancelled = false;
+    damage_player(st, source, hit.damage, 0xFF, &plugin_cancelled);
+    if (plugin_cancelled || st.death_announced)
       continue; // a corpse is not pushed anywhere
     write(*st.io, st.threshold, make_set_entity_motion(eid, hit.push_x, hit.push_y, hit.push_z));
   }
@@ -19735,6 +19924,7 @@ enum class PlayerActionKind : uint8_t {
   kGamemode,  // `/gamemode <mode> <player>`
   kGive,      // `/give <player> <item> [count]`
   kItemSet,   // a plugin's `inventory_set`: slot, item_id, item_count
+  kStackReplace, // revision-checked native stack components
   kXp,        // `/xp <add|set|query> <player> <amount> [points|levels]`
   kEffect,    // `/effect clear|give <player> …`
   kEnchant,   // `/enchant <player> <enchantment> [level]`
@@ -19768,6 +19958,9 @@ struct PendingPlayerAction {
   std::optional<mc::world::StackPotionContents> potion;
   // kItemSet: the player-inventory slot (0..40) the stack lands in.
   int slot = 0;
+  mc::world::ItemStack replacement_stack;
+  uint64_t expected_inventory_revision = 0;
+  std::shared_ptr<mc::plugins::StackReceipt> stack_receipt;
   // /xp
   uint8_t xp_op = 0; // 0 add, 1 set, 2 query
   int xp_amount = 0;
@@ -19785,6 +19978,21 @@ struct PendingPlayerAction {
 };
 std::mutex g_player_action_mutex;
 std::vector<PendingPlayerAction> g_pending_player_actions;
+
+void discard_stack_actions(int32_t entity_id) {
+  std::lock_guard<std::mutex> lock(g_player_action_mutex);
+  g_pending_player_actions.erase(
+      std::remove_if(g_pending_player_actions.begin(), g_pending_player_actions.end(),
+                     [entity_id](const PendingPlayerAction& action) {
+                       if (!action.stack_receipt || action.target_entity_id != entity_id)
+                         return false;
+                       int pending = PMC_STACK_PENDING;
+                       action.stack_receipt->status.compare_exchange_strong(pending,
+                                                                            PMC_STACK_NO_PLAYER);
+                       return true;
+                     }),
+      g_pending_player_actions.end());
+}
 
 // One line of feedback for the *sender* of a cross-session command, drained in
 // that player's own tick so the reply reaches the client that typed the command
@@ -19913,6 +20121,14 @@ bool queue_player_action(const std::string& target, PendingPlayerAction action) 
     return false;
   action.target_entity_id = target_id;
   std::lock_guard<std::mutex> lock(g_player_action_mutex);
+  g_pending_player_actions.erase(
+      std::remove_if(g_pending_player_actions.begin(), g_pending_player_actions.end(),
+                     [](const PendingPlayerAction& pending) {
+                       return pending.stack_receipt &&
+                              (pending.stack_receipt->session.expired() ||
+                               pending.stack_receipt->status.load() != PMC_STACK_PENDING);
+                     }),
+      g_pending_player_actions.end());
   g_pending_player_actions.push_back(std::move(action));
   return true;
 }
@@ -19992,8 +20208,8 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
       } else {
         // `LivingEntity.kill` is the generic_kill hit, exactly as the self form
         // runs it.
-        damage_player(st, source_of_type("generic_kill"), 3.4028235e38f);
-        reply = "Killed " + st.name;
+        const bool killed = damage_player(st, source_of_type("generic_kill"), 3.4028235e38f);
+        reply = (killed ? "Killed " : "Could not kill ") + st.name;
       }
       break;
     case PlayerActionKind::kDamage: {
@@ -20036,7 +20252,39 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
     case PlayerActionKind::kGive:
       reply = give_item_to_player(st, action.item_id, action.potion, action.item_count);
       break;
+    case PlayerActionKind::kStackReplace:
     case PlayerActionKind::kItemSet: {
+      std::unique_lock<std::mutex> receipt_lock;
+      if (action.kind == PlayerActionKind::kStackReplace) {
+        // Publish mutations since the last packet before comparing the token.
+        publish_inventory_snapshot(st);
+        if (action.stack_receipt)
+          receipt_lock = std::unique_lock<std::mutex>(action.stack_receipt->mutex);
+        if (!action.stack_receipt ||
+            action.stack_receipt->status.load() != PMC_STACK_PENDING)
+          break;
+        uint64_t revision = 0;
+        {
+          std::lock_guard<std::mutex> lock(st.inventory_mirror->mutex);
+          revision = st.inventory_mirror->revision;
+        }
+        if (revision != action.expected_inventory_revision) {
+          action.stack_receipt->status.store(PMC_STACK_STALE);
+          break;
+        }
+        // Preserve components outside this API when updating the same item.
+        mc::world::ItemStack next = st.inventory.get(action.slot);
+        if (next.item != action.replacement_stack.item ||
+            (!action.replacement_stack.variant_id.empty() &&
+             next.variant_id != action.replacement_stack.variant_id))
+          next = action.replacement_stack;
+        next.count = action.replacement_stack.count;
+        next.damage = action.replacement_stack.damage;
+        next.enchantments = action.replacement_stack.enchantments;
+        if (next.count == 0)
+          next.clear();
+        st.inventory.set(action.slot, next);
+      } else {
       // A plugin's write, applied here — on the inventory's own thread — so it
       // is exactly a menu mutation: the stack moves, the revision advances, and
       // the client is sent the slot under whichever menu it is looking at. The
@@ -20048,6 +20296,7 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
       else
         st.inventory.set(action.slot,
                          mc::world::ItemStack::of_id(action.item_id, action.item_count));
+      }
       bump_state_id(st);
       const int menu_slot = menu_slot_of_inventory(st, action.slot);
       if (menu_slot >= 0) {
@@ -20062,7 +20311,10 @@ void drain_player_actions(PlayState& st, float yaw, float pitch) {
       }
       // An armour or hand slot is drawn on every client, not only this one, and
       // an armour change moves the attribute modifiers too.
-      push_armor_change(st);
+      publish_equipment_change(st);
+      publish_inventory_snapshot(st, action.kind == PlayerActionKind::kStackReplace);
+      if (action.stack_receipt)
+        action.stack_receipt->status.store(PMC_STACK_APPLIED);
       break;
     }
     case PlayerActionKind::kXp: {
@@ -20548,7 +20800,7 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
       send_feedback(st, "Usage: /help");
       return true;
     }
-    const std::vector<std::string> commands = advertised_command_names();
+    const std::vector<std::string> commands = advertised_command_names(st.name, *st.settings);
     std::string text = "Commands:";
     for (std::size_t i = 0; i < commands.size(); ++i) {
       text += i == 0 ? " " : ", ";
@@ -20570,7 +20822,7 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     bump_state_id(st);
     (void)send_container_content(st);
     (void)send_cursor_item(st);
-    push_armor_change(st);
+    publish_equipment_change(st);
     publish_inventory_snapshot(st);
     send_feedback(st, "Cleared your inventory");
     log::info(st.name, " clear");
@@ -21103,8 +21355,8 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
     }
     // Float.MAX_VALUE is the raw amount; the pipeline's own clamps keep it from
     // doing anything strange (a NaN/Inf amount becomes Float.MAX_VALUE there).
-    damage_player(st, source_of_type("generic_kill"), 3.4028235e38f);
-    send_feedback(st, "Killed " + st.name);
+    const bool killed = damage_player(st, source_of_type("generic_kill"), 3.4028235e38f);
+    send_feedback(st, (killed ? "Killed " : "Could not kill ") + st.name);
     return true;
   }
   if (cmd == "damage") {
@@ -21834,7 +22086,18 @@ bool handle_command(PlayState& st, const std::string& raw_line) {
   // Native plugins are offered only the lines no built-in accepted, so a
   // plugin can add commands but cannot shadow the engine's own (PLUGIN_API.md).
   if (mc::plugins::dispatch_command(st.name, toks,
-                                    [&st](const std::string& text) { send_feedback(st, text); }))
+                                    [&st](const std::string& text) { send_feedback(st, text); },
+                                    line))
+    return true;
+  // The Paper bridge gets the lines no built-in or native plugin accepted. An
+  // unmodified Paper plugin runs the command on Paper's server thread, and its
+  // chat replies come back through the same feedback path. A line Paper does
+  // not know has already sent its own unknown-command reply, so the observer
+  // returns true when it produced output; a line with no output returns false
+  // and the server reports it as unknown.
+  if (mc::plugins::fire_player_command(
+          st.name, line,
+          [&st](const std::string& text) { send_feedback(st, text); }))
     return true;
   send_feedback(st, "Unknown command '/" + cmd + "'");
   return true;
@@ -21889,7 +22152,7 @@ void handle_chat_message(PlayState& st, mc::net::Reader& r) {
     log::info("<", st.name, "> chat cancelled by a plugin");
     return;
   }
-  log::info("<", st.name, "> ", msg);
+  log::info("<", st.name, "> ", mc::log::printable(msg));
   broadcast_system_chat("<" + st.name + "> " + msg);
 }
 
@@ -22212,23 +22475,32 @@ void add_argument_completions(const CommandTreeNode& node, std::string_view pref
   }
 }
 
-// The tree the completion walker sees: the built-in surface plus any plugin
-// commands registered at the time. Plugin suggestions are tried first in
-// `handle_tab_complete`, so this is the fallback for plugin commands that do not
-// install a suggestion handler. The snapshot is cached by generation so a
-// keystroke does not rebuild several hundred nodes while the tree is unchanged.
-std::shared_ptr<const CommandTree> completion_tree() {
+// The fallback tree shares snapshots only when both registrations and the
+// caller's permitted native roots match. Permission changes therefore take
+// effect on the next request without waiting for a registration generation.
+std::shared_ptr<const CommandTree> completion_tree(std::string_view player,
+                                                   const SessionSettings& settings) {
   static std::mutex mutex;
   static std::shared_ptr<const CommandTree> cached;
-  static std::uint64_t cached_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::uint64_t wasm_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::uint64_t native_generation = std::numeric_limits<std::uint64_t>::max();
+  static std::vector<std::string> cached_native_names;
+  static std::vector<std::string> cached_extra_names;
+  const auto native_names = mc::plugins::host().command_names_for_player(player);
+  const auto extra_names = extra_command_names(settings);
   std::lock_guard<std::mutex> lock(mutex);
-  const std::uint64_t generation = mc::server::wasm_plugins().command_generation();
-  if (!cached || cached_generation != generation) {
+  const auto wasm = mc::server::wasm_plugins().command_generation();
+  const auto native = mc::plugins::host().command_generation();
+  if (!cached || wasm_generation != wasm || native_generation != native ||
+      cached_native_names != native_names || cached_extra_names != extra_names) {
     auto tree = std::make_shared<CommandTree>();
     *tree = build_command_tree();
-    append_plugin_commands(*tree);
+    append_plugin_commands(*tree, native_names, extra_names);
     cached = std::move(tree);
-    cached_generation = generation;
+    wasm_generation = wasm;
+    native_generation = native;
+    cached_native_names = native_names;
+    cached_extra_names = extra_names;
   }
   return cached;
 }
@@ -22238,8 +22510,8 @@ std::shared_ptr<const CommandTree> completion_tree() {
 // A three-part coordinate argument keeps the walker on its node for all three
 // components, so `/tp ~ |` completes the next coordinate rather than the
 // optional rotation.
-bool builtin_suggest(std::string_view input, std::uint32_t cursor,
-                     BuiltinCompletion* completion) {
+bool builtin_suggest(std::string_view player, std::string_view input, std::uint32_t cursor,
+                     BuiltinCompletion* completion, const SessionSettings& settings) {
   if (completion == nullptr)
     return false;
   *completion = BuiltinCompletion{};
@@ -22271,7 +22543,7 @@ bool builtin_suggest(std::string_view input, std::uint32_t cursor,
   }
   const std::string partial = text.substr(start);
 
-  const std::shared_ptr<const CommandTree> tree_holder = completion_tree();
+  const std::shared_ptr<const CommandTree> tree_holder = completion_tree(player, settings);
   const CommandTree& tree = *tree_holder;
   std::uint32_t node_index = 0;
   std::uint32_t coordinate_components_left = 0;
@@ -22362,6 +22634,11 @@ void handle_tab_complete(PlayState& st, mc::net::Reader& r) {
   if (!r.varint(&transaction) || !r.string(&command))
     return;
   const std::uint32_t cursor = static_cast<std::uint32_t>(command.size());
+  if (st.settings->require_op_for_commands &&
+      !mc::server::list_contains_name(st.settings->ops, st.name)) {
+    send_command_suggestions(st, transaction, cursor, 0, {});
+    return;
+  }
   mc::server::WasmCommandSuggestion suggestion;
   if (mc::server::wasm_plugins().suggest(command, cursor, wasm_command_sender(st), &suggestion)) {
     if (!suggestion.error.empty()) {
@@ -22372,10 +22649,55 @@ void handle_tab_complete(PlayState& st, mc::net::Reader& r) {
                              suggestion.values, suggestion.tooltips);
     return;
   }
+  mc::plugins::NativeCommandSuggestion native_suggestion;
+  if (mc::plugins::host().suggest_command(st.name, command, cursor, &native_suggestion)) {
+    send_command_suggestions(st, transaction, native_suggestion.start,
+                             native_suggestion.length, native_suggestion.values);
+    return;
+  }
   BuiltinCompletion completion;
-  if (builtin_suggest(command, cursor, &completion))
+  if (builtin_suggest(st.name, command, cursor, &completion, *st.settings)) {
     send_command_suggestions(st, transaction, completion.start, completion.length,
                              completion.values);
+    return;
+  }
+  // A command argument the built-in tree does not know may belong to an
+  // unmodified Paper plugin. Only ask Paper after the built-in tree declines,
+  // so a built-in command's own completions keep precedence.
+  if (st.settings->command_suggestion_provider) {
+    const std::uint32_t limit =
+        std::min<std::uint32_t>(cursor, static_cast<std::uint32_t>(command.size()));
+    std::string text(command.substr(0, limit));
+    std::uint32_t slash = 0;
+    if (!text.empty() && text[0] == '/') {
+      text.erase(0, 1);
+      slash = 1;
+    }
+    if (text.find_first_of(" \t\r\n") != std::string::npos) {
+      std::vector<std::string> values;
+      bool answered = false;
+      try {
+        answered = st.settings->command_suggestion_provider(st.name, text, &values);
+      } catch (const std::exception& failure) {
+        log::warn(st.name, " Paper command suggestion failed: ", failure.what());
+      } catch (...) {
+        log::warn(st.name, " Paper command suggestion failed");
+      }
+      if (answered && !values.empty()) {
+        std::size_t start = text.size();
+        if (!text.empty() && !std::isspace(static_cast<unsigned char>(text.back()))) {
+          const std::size_t space = text.find_last_of(" \t\r\n");
+          start = space == std::string::npos ? 0 : space + 1;
+        }
+        const std::string partial = text.substr(start);
+        send_command_suggestions(st, transaction,
+                                 static_cast<std::uint32_t>(start) + slash,
+                                 static_cast<std::uint32_t>(partial.size()), values);
+        return;
+      }
+    }
+  }
+  send_command_suggestions(st, transaction, cursor, 0, {});
 }
 
 void handle_chat_command_signed(PlayState& st, mc::net::Reader& r) {
@@ -22854,12 +23176,18 @@ const PlayHandler* find_play_handler(const char* name) {
 // of the empty spawn column, not a simulated player.
 // Translated play peers, in the order they joined. A translated client is not a canonical
 // `Player` (canonical broadcasts encode 26.3 packets), so chat fan-out needs
-// its own registry. Every write happens under this mutex, and a session erases
-// its entry before returning, which makes the stream pointer safe to use.
+// its own registry. Chat goes through `outbox`, never to the socket under this
+// mutex, for the same reason the canonical fan-out does; the entity, block and
+// item relays below still write under it. A session erases its entry before
+// returning, which makes the stream pointer safe to use.
 struct LegacyPeer {
   mc::net::Stream* io = nullptr;
   int threshold = -1;
   std::string name;
+  // This session's outbound chat queue. Set before the entry is registered, so
+  // a broadcast that finds the entry finds a box; the session's own pump is the
+  // only writer of what is queued here.
+  std::shared_ptr<OutboundMailbox> outbox;
   // The translated connection's `/reply` correspondent, mirrored here because
   // its PlayState is local to the connection and another session updates this
   // entry when it sends a direct message.
@@ -22923,6 +23251,27 @@ void capture_legacy_player_state(const PlayState& st, LegacyPeer& peer) {
 }
 std::mutex g_legacy_peers_mutex;
 std::vector<LegacyPeer> g_legacy_peers;
+
+// The translated half of a chat fan-out, queued exactly like the canonical one
+// (`fan_out_players`): the recipients' mailboxes are copied under
+// `g_legacy_peers_mutex`, and the frame is built and appended outside it. A
+// translated client that has stopped reading fills only its own box, so it
+// cannot delay the caller or another player's chat. Built once per distinct
+// protocol: each release has its own System Chat packet id and body.
+size_t fan_out_legacy_chat(const std::string& rendered) {
+  std::vector<FanOutRecipient> recipients;
+  {
+    std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
+    recipients.reserve(g_legacy_peers.size());
+    for (const LegacyPeer& peer : g_legacy_peers) {
+      if (peer.outbox)
+        recipients.push_back({peer.outbox, peer.protocol, peer.threshold});
+    }
+  }
+  return queue_to_recipients(recipients, [&rendered](int protocol) {
+    return make_legacy_system_chat(protocol, rendered);
+  });
+}
 
 std::vector<std::string> online_player_entries(bool uuids) {
   // The registry lock order: canonical players before translated peers.
@@ -24172,6 +24521,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
                      const std::string& name, const uint8_t uuid[16],
                      const std::vector<ProfileProperty>& properties, int client_protocol,
                      const ClientConfigData& cc) {
+  const SessionIdentityScope session_identity(name, uuid);
   auto entry_index = [&](std::string_view registry, std::string_view entry) -> int {
     for (const auto& [id, entries] : cc.registries) {
       if (id != registry)
@@ -25618,7 +25968,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
 
   // 1.21.11, 26.1 and 26.2 all use wire id 0x10 for the same command-tree
   // shape; the translated table supplies the id for this client.
-  if (!write(io, threshold, make_command_tree_packet(commands_id, false)))
+  if (!write(io, threshold, make_command_tree_packet(
+          commands_id, settings, false, name,
+          !settings.require_op_for_commands ||
+              mc::server::list_contains_name(settings.ops, name))))
     return false;
 
   // Center the client's cache on spawn and tell it its radius before the
@@ -25777,6 +26130,10 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
   } keepalive_joiner{keepalive_stop, keepalive_thread};
   log::info("translated ", client_protocol, " ", name, " entered play (entity ", entity_id, ", ",
             side * side, " translated terrain chunks at view distance ", view_distance, ")");
+  // The chat queue this session owns. Created before registration so a
+  // broadcast that finds the entry finds a box, and drained only by the pump
+  // below (see server/outbound_mailbox.h).
+  auto outbox = std::make_shared<OutboundMailbox>();
   // A translated connection is an observer to the canonical simulation but a
   // real player entity to the other translated connections. Track it in the
   // translated peer registry, pair it with the peers that were already in play,
@@ -25787,6 +26144,7 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     self.io = &io;
     self.threshold = threshold;
     self.name = name;
+    self.outbox = outbox;
     self.protocol = client_protocol;
     self.entity_id = entity_id;
     std::memcpy(self.uuid, uuid, 16);
@@ -25860,6 +26218,18 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     }
     g_legacy_peers.push_back(std::move(self));
   }
+
+  // The play loop below is this session's writer for queued chat. A broadcast
+  // only enqueues, so this socket is written on this session's own thread and
+  // never under the registry lock — and no pump thread is needed, because the
+  // loop already wakes every `kTranslatedIdleTickMs` (50 ms) and drains the
+  // queue on every turn. The box is closed on every exit path so a broadcast
+  // that found the registry entry just before the session ended is refused
+  // instead of queueing into a box nobody will drain.
+  struct OutboxCloser {
+    OutboundMailbox& box;
+    ~OutboxCloser() { box.close(); }
+  } outbox_closer{*outbox};
 
   auto broadcast_legacy_player_position = [&]() {
     if (!t0_play && !t1_play)
@@ -26085,6 +26455,22 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     return true;
   };
 
+  // One turn of the loop writes everything the chat queue holds. A queued line
+  // therefore waits for the rest of the current turn plus at most one idle tick
+  // — and for any write or partial frame read this loop is already inside, since
+  // this loop is now the only writer. A peer that has stopped reading can hold
+  // this loop for the send timeout, but only its own session: the broadcast that
+  // queued the frame has already returned. A failed write ends the session here,
+  // exactly like any other write on this transport.
+  auto drain_outbox = [&]() -> bool {
+    if (!outbox->pump(io))
+      return false; // the box is closed (session ending) or the write failed
+    if (const uint64_t dropped = outbox->take_dropped(); dropped > 0)
+      log::debug("translated <", name, "> dropped ", dropped,
+                 " broadcast packet(s) while not reading");
+    return true;
+  };
+
   // Vanilla's tick advances a use (`LivingEntity.updateUsingItem`) at 20 Hz
   // whether or not a frame arrives, so the countdown runs on the wall clock the
   // loop already idles at, the same clock `tick_survival_on_packet` reads.
@@ -26165,6 +26551,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
     // movement packet was never taken: t0-config's block break spawned the item
     // and then everything went quiet, because the delay had not run out when
     // that one move packet arrived and no later move ever came.
+    //
+    if (!drain_outbox())
+      break;
     if (!io.wait_readable(kTranslatedIdleTickMs)) {
       if (t0_play || t1_play)
         pickup_legacy_items();
@@ -26252,16 +26641,9 @@ bool run_legacy_play(mc::net::Stream& io, int threshold, const SessionSettings& 
         log::info("translated <", name, "> chat cancelled by a plugin");
         continue;
       }
-      log::info("translated <", name, "> ", message);
+      log::info("translated <", name, "> ", mc::log::printable(message));
       const std::string line = "<" + name + "> " + message;
-      {
-        std::lock_guard<std::mutex> lock(g_legacy_peers_mutex);
-        for (const LegacyPeer& peer : g_legacy_peers) {
-          const std::vector<uint8_t> payload = make_legacy_system_chat(peer.protocol, line);
-          if (!payload.empty())
-            write(*peer.io, peer.threshold, payload);
-        }
-      }
+      fan_out_legacy_chat(line);
       broadcast_system_chat(line);
     } else if (pkt_name == "swing") {
       // ServerboundSwingPacket: [hand VarInt] on both translated families.
@@ -26515,6 +26897,7 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
               const std::string& name, const uint8_t uuid[16],
               const std::vector<ProfileProperty>& properties, const std::string& address,
               const std::string& locale) {
+  const SessionIdentityScope session_identity(name, uuid);
   const auto& cc = settings.client_config;
   const int32_t entity_id = static_cast<int32_t>(g_next_entity_id.fetch_add(1));
 
@@ -26581,7 +26964,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   // after Login and before the chunk burst; the client accepts it anywhere in
   // Play, but sending it here means the input is already highlighted when the
   // loading screen drops.
-  if (!write(io, threshold, make_command_tree_packet(kPlayCommandsId)))
+  if (!write(io, threshold, make_command_tree_packet(
+          kPlayCommandsId, settings, true, name,
+          !settings.require_op_for_commands ||
+              mc::server::list_contains_name(settings.ops, name))))
     return false;
 
   // Set Default Spawn Position. 776 schema (RespawnData): global position
@@ -26728,8 +27114,15 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
     // `PlayerAdvancements` is built from the player's save: the rows their last
     // session left are adopted before the entry goes live, so the first flush
     // after the join answers the client with `reset` and the restored tree.
+    for (const auto& existing : g_players) {
+      if (std::memcmp(existing.uuid, me.uuid, sizeof(me.uuid)) == 0) {
+        send_play_disconnect_json(io, threshold, "This player is already connected");
+        return false;
+      }
+    }
     adopt_saved_advancements(me);
     adopt_saved_stats(me);
+    adopt_saved_inventory(me);
     g_players.push_back(me);
     // The entry the tracking sets live in (the local copy above stays the leave
     // path's, which is a value and not a reference on purpose).
@@ -27033,6 +27426,10 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.name = name;
   st.locale = me.locale;
   st.inventory_mirror = inventory_mirror;
+  {
+    std::lock_guard<std::mutex> lock(inventory_mirror->mutex);
+    if (inventory_mirror->snapshot) st.inventory.slots() = *inventory_mirror->snapshot;
+  }
   st.ka_last_rx_ms = monotonic_ms();
   st.ka_last_sent_ms = monotonic_ms();
   // Chunk streaming starts from the spawn batch already sent above: seed the
@@ -27069,8 +27466,9 @@ bool run_play(mc::net::Stream& io, int threshold, const SessionSettings& setting
   st.health_word_sent = st.survival.health;
   maybe_send_health(st);
   // Tell everyone else what this player is wearing (ServerEntity.sendPairingData
-  // sends Set Equipment next to the spawn packet).
-  broadcast_equipment(st);
+  // sends Set Equipment next to the spawn packet). The attribute set above is
+  // the join's own, so this publishes the diff without asking again.
+  publish_equipment(st, diff_equipment(st));
   // The orbs already lying in the world, paired with this new viewer
   // (ServerEntity.sendPairingData). A client that joins after a payout has no
   // way to learn about them otherwise.
@@ -27265,9 +27663,11 @@ bool plugin_line_ok(const std::string& text) {
   return !text.empty() && text.size() <= kMaxPluginMessageBytes;
 }
 
-// One chat line to one player, canonical or translated. The write happens
-// while the registry locks are held (the order every other sender uses), so a
-// recipient cannot tear its transport down between the lookup and the write.
+// One chat line to one player, canonical or translated. The canonical write
+// happens while the registry lock is held (the order every other sender uses),
+// so a recipient cannot tear its transport down between the lookup and the
+// write; a translated recipient is queued instead, because its own pump is the
+// only writer of its socket.
 int deliver_player_message(const std::string& player, const std::string& text,
                            bool overlay = false) {
   if (!plugin_line_ok(text))
@@ -27286,17 +27686,27 @@ int deliver_player_message(const std::string& player, const std::string& text,
   // action-bar overlay has no translated form here.
   if (overlay)
     return -1;
-  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
-  for (const LegacyPeer& peer : g_legacy_peers) {
-    if (!mc::server::cmd::name_equals_ci(peer.name, player))
-      continue;
-    const std::vector<uint8_t> payload = make_legacy_system_chat(peer.protocol, text);
-    if (payload.empty())
-      return -1;
-    write(*peer.io, peer.threshold, payload);
-    return 0;
+  std::shared_ptr<OutboundMailbox> outbox;
+  int recipient_threshold = -1;
+  int recipient_protocol = 0;
+  {
+    std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
+    for (const LegacyPeer& peer : g_legacy_peers) {
+      if (!mc::server::cmd::name_equals_ci(peer.name, player))
+        continue;
+      outbox = peer.outbox;
+      recipient_threshold = peer.threshold;
+      recipient_protocol = peer.protocol;
+      break;
+    }
   }
-  return -1;
+  if (!outbox)
+    return -1;
+  const std::vector<uint8_t> payload = make_legacy_system_chat(recipient_protocol, text);
+  if (payload.empty())
+    return -1;
+  outbox->enqueue(mc::protocol::encode_frame(payload, recipient_threshold));
+  return 0;
 }
 
 int deliver_player_message(const std::string& player, const mc::net::ComponentNode& text,
@@ -27325,13 +27735,9 @@ void broadcast_system_chat(const std::string& rendered) {
 void broadcast_server_message(const std::string& rendered) {
   fan_out_players(system_chat_line(rendered));
   // Translated play peers have their own registry and their own System Chat
-  // packet id, so the canonical broadcast above cannot reach them.
-  std::lock_guard<std::mutex> peers_lock(g_legacy_peers_mutex);
-  for (const LegacyPeer& peer : g_legacy_peers) {
-    const std::vector<uint8_t> translated = make_legacy_system_chat(peer.protocol, rendered);
-    if (!translated.empty())
-      write(*peer.io, peer.threshold, translated);
-  }
+  // packet id, so the canonical broadcast above cannot reach them. Same queue
+  // as the canonical half, so a stalled translated client delays neither.
+  fan_out_legacy_chat(rendered);
 }
 
 // The `announce_to_chat` half of a completion. Like a death message it goes to
@@ -27481,14 +27887,15 @@ std::string item_tracking_report() {
   if (payloads == 0)
     return std::string();
   const uint64_t sends = g_item_sends.load();
-  char text[224];
+  char text[256];
   std::snprintf(text, sizeof(text),
                 "shutdown: item tracking: %llu payloads built, %llu client writes (%.2f per "
-                "payload), %llu pairings, peak %llu viewers",
+                "payload), %llu pairings, peak %llu viewers, %llu kept",
                 static_cast<unsigned long long>(payloads), static_cast<unsigned long long>(sends),
                 static_cast<double>(sends) / static_cast<double>(payloads),
                 static_cast<unsigned long long>(g_item_pairings.load()),
-                static_cast<unsigned long long>(g_item_viewers_peak.load()));
+                static_cast<unsigned long long>(g_item_viewers_peak.load()),
+                static_cast<unsigned long long>(g_item_kept.load()));
   return std::string(text);
 }
 
@@ -27511,6 +27918,33 @@ std::string cloud_tracking_report() {
 int online_player_count() {
   std::lock_guard<std::mutex> lock(g_players_mutex);
   return static_cast<int>(g_players.size());
+}
+
+bool lookup_player_uuid(const std::string& name, std::string* out) {
+  if (out == nullptr)
+    return false;
+  std::string normalized = name;
+  for (char& c : normalized)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (g_session_identity != nullptr && g_session_identity->name == normalized) {
+    *out = g_session_identity->uuid;
+    return true;
+  }
+  // Permission checks can originate while a gameplay registry lock is held.
+  // The separate identity registry never acquires those gameplay locks.
+  std::lock_guard<std::mutex> lock(g_session_identities_mutex);
+  const SessionIdentity* found = nullptr;
+  for (const SessionIdentity* identity : g_session_identities) {
+    if (identity->name != normalized)
+      continue;
+    if (found != nullptr)
+      return false; // Concurrent duplicate login: no unambiguous identity.
+    found = identity;
+  }
+  if (found == nullptr)
+    return false;
+  *out = found->uuid;
+  return true;
 }
 
 bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out) {
@@ -28444,6 +28878,48 @@ EntityResult plugin_entity_despawn(int32_t entity_id) {
   return EntityResult::NotFound;
 }
 
+// A live entity that is not a mob or a player: an item, an orb, primed TNT, a
+// projectile, a thrown potion or an area-effect cloud. Damage does not apply to
+// any of them, but they are still live entities, so the answer is Unsupported
+// rather than NotFound. Each registry is locked and released on its own, the
+// same discipline `plugin_get_entity` follows.
+static bool plugin_entity_is_non_living(int32_t entity_id) {
+  {
+    std::lock_guard<std::mutex> lock(g_items_mutex);
+    for (const mc::world::ItemEntity& item : g_items)
+      if (item.entity_id == entity_id && !item.removed)
+        return true;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_orbs_mutex);
+    for (const mc::world::ExperienceOrb& orb : g_orbs)
+      if (orb.entity_id == entity_id && !orb.removed)
+        return true;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_tnt_mutex);
+    for (const mc::world::PrimedTnt& tnt : g_primed_tnt)
+      if (tnt.entity_id == entity_id)
+        return true;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_thrown_mutex);
+    for (const mc::world::Projectile& projectile : g_thrown_projectiles)
+      if (projectile.entity_id == entity_id && !projectile.removed)
+        return true;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_potions_mutex);
+    for (const mc::world::PotionProjectile& projectile : g_projectiles)
+      if (projectile.entity_id == entity_id && !projectile.removed)
+        return true;
+    for (const mc::world::AreaEffectCloud& cloud : g_clouds)
+      if (cloud.entity_id == entity_id && !cloud.removed)
+        return true;
+  }
+  return false;
+}
+
 EntityResult plugin_entity_damage(int32_t entity_id, float amount) {
   if (entity_id <= 0 || !std::isfinite(amount) || amount <= 0.0f)
     return EntityResult::Invalid;
@@ -28477,6 +28953,8 @@ EntityResult plugin_entity_damage(int32_t entity_id, float amount) {
     plugin_send_to_viewers_locked(health_eid, packets);
     return EntityResult::Ok;
   }
+  if (plugin_entity_is_non_living(entity_id))
+    return EntityResult::Unsupported;
   // A player's health belongs to their own session thread: queue the same
   // `kDamage` action `/damage <player> <amount>` uses, with no sender so the
   // target is not sent a command reply line.
@@ -28705,6 +29183,122 @@ InventoryResult plugin_inventory_set(const std::string& player, int slot, const 
   return InventoryResult::Ok;
 }
 
+int plugin_inventory_stack_get(const std::string& player, int slot,
+                               mc::plugins::StackView* out) {
+  if (!out || slot < 0 || slot >= mc::world::kPlayerInventorySize)
+    return PMC_STACK_INVALID;
+  std::shared_ptr<InventoryMirror> mirror;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& pl : g_players)
+      if (mc::server::cmd::name_equals_ci(pl.name, player)) {
+        mirror = pl.inventory_mirror;
+        break;
+      }
+  }
+  if (!mirror)
+    return PMC_STACK_NO_PLAYER;
+  mc::world::ItemStack stack;
+  {
+    std::lock_guard<std::mutex> lock(mirror->mutex);
+    out->revision = mirror->revision;
+    if (mirror->snapshot && static_cast<size_t>(slot) < mirror->snapshot->size())
+      stack = (*mirror->snapshot)[static_cast<size_t>(slot)];
+  }
+  out->item = stack.empty() ? 0 : stack.item;
+  out->count = stack.empty() ? 0 : stack.count;
+  out->damage = stack.empty() ? 0 : stack.damage;
+  out->max_stack_size = stack.empty() ? 0 : stack.max_stack_size();
+  out->name = stack.empty() ? "" : std::string(mc::world::ItemRegistry::instance().name_of(stack.item));
+  out->variant_id = stack.variant_id;
+  out->enchantments.clear();
+  for (const auto& enchantment : stack.enchantments) {
+    const auto* entry = mc::world::enchantment_by_id(enchantment.enchantment);
+    if (!entry)
+      return PMC_STACK_FAILED;
+    out->enchantments.push_back({entry->name, enchantment.level});
+  }
+  return PMC_STACK_APPLIED;
+}
+
+int plugin_inventory_stack_replace(
+    const std::string& player, int slot, const mc::plugins::StackView& value,
+    const std::shared_ptr<mc::plugins::StackReceipt>& receipt) {
+  if (!receipt || slot < 0 || slot >= mc::world::kPlayerInventorySize ||
+      value.count < 0 || value.damage < 0 || value.revision == 0 ||
+      value.enchantments.size() > mc::world::kMaxEnchantmentsPerStack)
+    return PMC_STACK_INVALID;
+  mc::world::ItemStack stack;
+  if (value.count == 0) {
+    if (!value.name.empty() || value.damage != 0 || !value.enchantments.empty())
+      return PMC_STACK_INVALID;
+  } else {
+    const auto& registry = mc::world::ItemRegistry::instance();
+    const auto id = registry.id_of(value.name);
+    if (!id || registry.is_empty_stack(*id) || registry.name_of(*id) != value.name)
+      return PMC_STACK_UNKNOWN_ITEM;
+    const auto* item = registry.by_id(*id);
+    if (value.count > registry.max_stack_size(*id) ||
+        (value.damage != 0 && (!registry.is_damageable(*id) || value.damage >= item->max_damage)))
+      return PMC_STACK_INVALID;
+    stack = mc::world::ItemStack::of_id(*id, value.count);
+    stack.damage = value.damage;
+    stack.variant_id = value.variant_id;
+    stack.variant_label = value.variant_label;
+    std::set<int32_t> seen;
+    for (const auto& enchantment : value.enchantments) {
+      const auto* entry = mc::world::enchantment_by_name(enchantment.name);
+      if (!entry || enchantment.name != entry->name || enchantment.level < 1 ||
+          enchantment.level > 255 ||
+          !seen.insert(mc::world::enchantment_id_of(*entry)).second)
+        return PMC_STACK_INVALID;
+      stack.set_enchantment(mc::world::enchantment_id_of(*entry), enchantment.level);
+    }
+  }
+  std::shared_ptr<InventoryMirror> mirror;
+  int32_t entity_id = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const Player& pl : g_players)
+      if (mc::server::cmd::name_equals_ci(pl.name, player)) {
+        mirror = pl.inventory_mirror;
+        entity_id = pl.entity_id;
+        break;
+      }
+  }
+  if (!mirror)
+    return PMC_STACK_NO_PLAYER;
+  {
+    std::lock_guard<std::mutex> lock(mirror->mutex);
+    if (mirror->revision != value.revision)
+      return PMC_STACK_STALE;
+  }
+  {
+    std::lock_guard<std::mutex> lock(receipt->mutex);
+    receipt->session = mirror->connected;
+  }
+  PendingPlayerAction action;
+  action.kind = PlayerActionKind::kStackReplace;
+  action.target_entity_id = entity_id;
+  action.slot = slot;
+  action.replacement_stack = std::move(stack);
+  action.expected_inventory_revision = value.revision;
+  action.stack_receipt = receipt;
+  {
+    std::lock_guard<std::mutex> lock(g_player_action_mutex);
+    g_pending_player_actions.erase(
+        std::remove_if(g_pending_player_actions.begin(), g_pending_player_actions.end(),
+                       [](const PendingPlayerAction& pending) {
+                         return pending.stack_receipt &&
+                                (pending.stack_receipt->session.expired() ||
+                                 pending.stack_receipt->status.load() != PMC_STACK_PENDING);
+                       }),
+        g_pending_player_actions.end());
+    g_pending_player_actions.push_back(std::move(action));
+  }
+  return PMC_STACK_PENDING;
+}
+
 // Registers the world the tick loop advances (main.cpp owns the world; this is
 // the same pointer every session gets in its SessionSettings).
 void set_server_world(std::shared_ptr<mc::world::WorldInterface> world) {
@@ -28859,6 +29453,24 @@ bool load_stats_state(const std::filesystem::path& world_dir) {
   return true;
 }
 
+bool save_inventory_state(const std::filesystem::path& world_dir) {
+  mc::world::InventoryState state;
+  {
+    std::lock_guard<std::mutex> lock(g_players_mutex);
+    for (const auto& player : g_players) store_player_inventory(player);
+    for (const auto& [uuid, row] : g_inventory_store) state.players.push_back(row);
+  }
+  return mc::world::write_inventory_state(world_dir, state);
+}
+bool load_inventory_state(const std::filesystem::path& world_dir) {
+  mc::world::InventoryState state;
+  if (!mc::world::read_inventory_state(world_dir, &state)) return false;
+  std::lock_guard<std::mutex> lock(g_players_mutex);
+  g_inventory_store.clear();
+  for (auto& row : state.players) g_inventory_store.emplace(row.uuid, std::move(row));
+  return true;
+}
+
 // ---- the scoreboard's save file --------------------------------------------
 //
 // The board (`g_scoreboard`) is server-wide and lives under `g_scoreboard_mutex`;
@@ -28917,8 +29529,11 @@ void tick_world(int64_t delta_ticks) {
   // `ServerChunkCache.tickChunks` collects the ticking chunks once and calls
   // `tickChunk` on each, so the precipitation half and the block half of one
   // tick see the *same* set.
-  const std::vector<std::pair<int, int>> view_chunks =
-      world ? player_view_chunks() : std::vector<std::pair<int, int>>{};
+  const std::shared_ptr<const mc::server::ViewChunks> view_chunks_ptr =
+      world ? player_view_chunks_shared() : nullptr;
+  const std::vector<std::pair<int, int>> empty_view_chunks;
+  const std::vector<std::pair<int, int>>& view_chunks =
+      view_chunks_ptr ? *view_chunks_ptr : empty_view_chunks;
   // Experience orbs first, and *before* the world check: an orb is an entity,
   // not a container, and the void world has nothing to land on but still has to
   // let them fall, merge and expire. Passed as a shared_ptr so the tick holds

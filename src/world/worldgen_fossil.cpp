@@ -3,6 +3,7 @@
 // `FossilFeature.place`, over the generated `worldgen_fossil_table.h`. The
 // header names the stage's two approximations (neighbouring columns in the
 // height/empty-corner scans, and dropped out-of-column writes).
+#include "world/installed_templates.h"
 #include "world/worldgen_fossil.h"
 
 #include <algorithm>
@@ -171,8 +172,8 @@ uint32_t place_template(Chunk& chunk, const WgFossilTemplate& tpl, const WgFossi
   // vanilla's does.
   (void)rng.next_int(1);
   uint32_t placed = 0;
-  for (uint32_t i = 0; i < tpl.block_count; ++i) {
-    const WgFossilBlock& block = kWgFossilBlocks[tpl.block_offset + i];
+  const auto fossil = installed_fossil(tpl);
+  for (const WgFossilBlock& block : *fossil) {
     const WgState& template_state = kWgFossilStates[block.state];
     if (rng.next_float() > integrity)
       continue;

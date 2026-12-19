@@ -1,263 +1,80 @@
-# +MC launcher — UI direction
+# PlusMC launcher
 
-**Status: design signed off. The native SDL3 Settings slice is in `launcher/`
-(`plusmc-launcher`); the Home/server workflow is still prototype-only.**
+On macOS, open `dist/desktop/PlusMC.app`. **Play** opens the PlusMC native client at its title screen. **Multiplayer** takes you straight to the same in-game server list you can reach from the title screen. Neither button joins a server automatically. **Lobby** is the optional social area.
 
-Preview: [`design/launcher/index.html`](../design/launcher/index.html) — self-contained
-HTML/CSS/JS, no build step.
+![PlusMC Home with the Twilight woodland background](evidence/launcher-13b/desktop/home.png)
 
-```
-?theme=default|shallow-blue   choose the Default or Shallow Blue theme
-                              (dawn and horizon remain aliases)
-?accent=b49ad9                set a custom UI accent
-?view=content                 open a view directly
-?prompt=1                     show the content-update prompt
-?add=1                        show the add-server dialog
-?clean=1                      hide the prototype-only theme switch
-```
+The launcher adapts [OneClient 2.14.1](../launcher/desktop/NOTICE.md) with PlusMC's fox and woodland scenes. **Versions** shows the bundled 26.3 client. Use the Home and Versions buttons, scroll down or up, or press Page Down or Page Up. A short trackpad swipe previews the next page and settles back when released. You can reverse direction during a transition. Escape returns to Home.
 
-Screenshots: `design/launcher/preview-default-wide.png`,
-`preview-shallow-blue-wide.png`, `preview-default-narrow.png`,
-`preview-shallow-blue-narrow.png`, `preview-default-content.png`,
-`preview-default-content-narrow.png`, `preview-servers.png`,
-`preview-default-prompt.png`, `preview-settings.png`,
-`preview-settings-shallow.png`, `preview-settings-custom.png`,
-`preview-settings-narrow.png`, `preview-theme-switch.png`.
+## Joining a server
 
-## 1. What this is, and what it is not
+1. Choose **Multiplayer** on Home, or **Play** and then **Play Multiplayer** on the title screen. The launcher hides while the native client runs.
+2. Choose **Add Server**, enter a name and address, then choose **Done**. For a one-time visit, use **Direct Connection** instead. The default port is 25565.
+3. Select an entry and choose **Join Server**, or double-click it. **Refresh** (F5) checks the saved servers. **Edit** and **Delete** work on the selected entry.
+4. Press Escape or **Cancel** to close a dialog or return from the list to the title. **Quit Game** brings the launcher back.
 
-The launcher is a native C++ binary with a server-first workflow. It does not
-have accounts, a mod catalogue, a server browser, cosmetics, or custom profile
-art today. The design is deliberately built around the real actions:
+The list uses PlusMC's saved servers. LAN discovery is unavailable and the input fields accept printable ASCII. Joining a world starts a separate PlusMC client process. Singleplayer remains a placeholder.
 
-- keep one profile per `host:port`;
-- probe the server, install/update its optional content pack, launch the native
-  client;
-- keep installed revisions and roll back;
-- make the active revision change only after the client exits cleanly.
+## Installing server mods
 
-No custom icons, banners, skins or store items in v1. Every server uses a small
-generated pixel cover. The server row reserves the image slot, so custom art can
-replace the generated cover later without changing the layout. Profile art is
-left out of Settings until a real editor exists, rather than shown as a fake
-control.
+1. If you need to add a server, use **Multiplayer → Add Server**, return to the title screen and choose **Quit Game**.
+2. Open **Browse** in the launcher and select a saved server. Confirm the address and choose **Check for mods**. The offer appears in the same window.
+3. Obtain the author's public key through a trusted channel. Use **Choose key**, review the offer and choose **Install** or **Update**. If the offer changes, check again before installing.
+4. Return to **Home → Multiplayer** to join the server. A required pack must be installed before joining. For an optional pack, the game asks whether to join without it.
 
-## 2. Shape
+Use **Roll back** to restore the previous verified revision or **Remove** to delete the active revision. Both actions ask for confirmation. Renaming a server preserves the key. Changing its address clears the key and pack information.
 
-```
-┌──────────┬──────────────────────────────────────────────────────────────┐
-│ +MC      │ Home / Sundown                   Search ⌘K             ···  │
-│          ├───────────────────┬──────────────────────────────────────────┤
-│ Home     │ Servers       +   │  ┌────────────────────────────────────┐  │
-│ Servers  │ Sundown      31   │  │                                    │  │
-│ Content  │ Moss & Stone 44   │  │         pixel scene                 │  │
-│ Settings │ The Archive   —   │  │                                    │  │
-│          │ + Add server      │  │  Sundown                    [Play] │  │
-│          │ 3 profiles · 2 online │ └────────────────────────────────┘  │
-│          │                   │  Status · Players · Version · Last played│
-│ Alex     │                   │  Content pack 1.3.2 active · 1.4.0 ready│
-│          │                   │  Recent activity                         │
-└──────────┴───────────────────┴──────────────────────────────────────────┘
+## Profiles and appearance
+
+Open the profile icon in the upper right or the sliders beside Play. Enter an offline name and choose **Save name**. Use 1–16 ASCII letters, digits or underscores. Select **Autumn** or **Twilight** to change the woodland background. Preferences persist in `~/.plusmc/launcher.toml`.
+
+### Signing in to Minecraft
+
+1. Open **Profile**. If prompted, enter the **Application (client) ID** from the [PlusMC app registration](../launcher/desktop/README.md#online-profiles) and choose **Save ID**. Keep personal profile IDs, passwords and client secrets out of this field.
+2. Choose **Sign in with Microsoft** and select your account in the macOS sign-in window. The window closes when Microsoft returns you to PlusMC. If the window is unavailable, choose **Use device code**, then **Copy code** and **Open Microsoft**.
+3. Once the Java Edition profile is verified, check the name and **Online** label on Home or Versions. Choose **Multiplayer** to open the server list. The optional Poly+ lobby has a separate connection.
+4. **Sign out** returns to your saved offline name. A session that expires while the launcher is open requires another sign-in or an explicit switch to **Use offline mode**. Closing PlusMC ends the session.
+
+## Online lobby
+
+The local package needs a [registered PlusMC application ID](../launcher/desktop/README.md#online-profiles) for Microsoft sign-in. The hosted Poly+ connection has only been tested with a simulated service. Offline play and the in-game list work without a lobby account.
+
+1. Sign in to Minecraft using the steps above.
+2. Open **Lobby** on Home or use the people icon. Read **Terms** and **Privacy**. Choose **Accept and connect** to share your presence with Poly+ for this session.
+3. Use **Create party**, enter a player name and choose **Invite** or **Add friend**. The lobby also shows requests, invitations and party chat. **Wardrobe** manages Poly+ outfits. The native game does not display Polyfrost cosmetics.
+4. **Disconnect** ends the lobby connection. **Profile → Sign out** also clears the online profile. Expired sessions require a new sign-in.
+
+Use the bell to open **Updates → Check for updates**. A configured build verifies a signed PlusMC release and opens the folder containing its installer. Installation is manual. This local build has no production release feed or verification key.
+
+## Finding the game
+
+Install and run Java Edition through your usual launcher first. PlusMC looks for Dawn and the standard Minecraft directories, preferring 26.3. For a custom location, launch from a terminal with `PLUSMC_MINECRAFT_DIR` set to the folder containing `versions` and `assets`.
+
+```sh
+PLUSMC_MINECRAFT_DIR="/path/to/minecraft" dist/desktop/PlusMC.app/Contents/MacOS/plusmc-home
 ```
 
-The persistent server rail replaces a landing-page hero and a separate grid of
-server cards. One selected server owns the detail side. This is closer to Prism
-than to a one-button console, but the detail side keeps the theme's strong scene
-and one obvious Play action.
+The game installation must remain available. PlusMC reads the installed profile, jar, index and objects in place. It saves file references, sizes and hashes in `cache.json`. If validation fails, repair the profile in your usual launcher. An old cache or loose jar cannot substitute for the installation. The server mod folder holds separately signed mod content. The launcher scenery and icon are original artwork.
 
-### Home
+Hosting a server also requires separate [protocol tables](../tools/vanilla-data/README.md). Template structures and fossils use the host's installed 26.2 profile. Joining as a player does not require installing that extra version.
 
-- **Server rail:** compact rows with a 30 px generated cover, name, status line
-  and latency. Selected row gets a quiet accent bar. Add-server is a row, not a
-  giant dashed card.
-- **Scene:** one authored pixel landscape, version/address and the only filled
-  Play button.
-- **Status strip:** four plain columns, not four floating cards.
-- **Content strip:** `Sundown Core`, `1.3.2 active`, `1.4.0 available`, with an
-  outline Update button and a plain Manage link.
-- **Recent:** download/verification, last session, revision activation and key
-  verification. This is the audit trail in the product, not a marketing panel.
+## Build and verify
 
-### Pack moment
+Use the [project build dependencies](../README.md#build), SDL3, FreeType, libcurl headers, Rust with Cargo, and the macOS developer tools. Run from the repository root. Tests need loopback networking. The packaging command expects a fresh output path and creates a locally signed app. These commands use Cargo's default target directory.
 
-The whole prototype describes one moment:
-
-| Surface | State |
-|---|---|
-| Home | `1.3.2` active; `1.4.0` downloaded, verified, available |
-| Content | same; update banner offers `1.4.0`, active facts say `1.3.2` |
-| Revisions | `1.3.2` active, `1.2.0` previous, `1.4.0` downloaded but not active |
-| Prompt | updating from `1.3.2` to `1.4.0`; primary **Update and play**; secondary **Play without mods**; cancel |
-| Note | the active revision stays `1.3.2` until the client exits 0 |
-
-The old contradiction (`Pack ready` + `1.4.0` active + an install prompt) is
-gone. A first-time install uses the same dialog with **Install and play**; a
-required pack removes the vanilla choice and says the server requires it.
-
-## 3. Themes and Settings
-
-Both themes share the layout, type and information, and change the surface
-temperature, accent and scene grading.
-
-- **Default** — warm charcoal and brown-black panels, a coral-orange accent, a
-  plum-to-peach sunset, terracotta ridges and a lit cabin window. This is the
-  default theme; its internal id remains `dawn`.
-- **Shallow Blue** — blue-black and steel panels, an ice-cyan accent, a cold
-  dusk sky, a pale moon and blue-grey ridges. Its internal id remains `horizon`.
-
-The switch is a prototype control at the bottom of Home; it is hidden on every
-other view and is not part of the proposed product UI. `?clean=1` hides it for
-screenshots, and `?theme=` sets the theme directly.
-
-### Settings
-
-Settings is the native end of the prototype: no bordered cards, no icon
-headers, and no explanatory paragraph under every section.
-
-- Sections sit directly on the app background, separated by 1 px rules.
-- Each row is an inline label/control pair, like macOS System Settings.
-- Theme choices are visual mini-mockups with a clear active ring and check.
-- An accent row supports five presets (plus a native colour picker in the
-  prototype) and an editable hex field in the native slice. **Reset** returns
-  to the selected theme's built-in accent. The chosen
-  accent is stored locally (the native slice writes it to `launcher.toml`; the
-  prototype can also receive `?accent=`).
-- Client and cache paths use one joined field plus **Browse…** button, so every
-  control column ends on the same right edge.
-- Storage has a small usage bar and a **Clear unused** action in the prototype;
-  the native slice currently has the cache path picker and leaves usage
-  reporting for the content-cache integration.
-- Profile art is omitted until it has a real editor, not shown as a fake control.
-- The Offline name setting updates the sidebar profile name and avatar initial;
-  the collapsed profile chip keeps the name in its tooltip.
-- Section headers are brighter and larger than row labels; inputs are darker
-  than their surroundings with an inset edge so they read as interactive.
-- The prototype-only Home theme switch is hidden on Settings and every other
-  view, and `?clean=1` removes it entirely. The browser chrome and traffic
-  lights belong to the eventual desktop shell; they are not part of this page.
-
-## 4. Visual system
-
-### Colour
-
-Default:
-
-| Token | Value |
-|---|---|
-| app | `#0d0a09` |
-| panel | `#16110f` |
-| line | `#30241f` |
-| text / muted | `#f0e8df` / `#a08f84` |
-| accent | `#e58a61` |
-| scene | plum `#1e1228` → peach `#ffc487` |
-
-Shallow Blue:
-
-| Token | Value |
-|---|---|
-| app | `#090e12` |
-| panel | `#101a21` |
-| line | `#20323b` |
-| text / muted | `#e7f0f3` / `#91a3ab` |
-| accent | `#6fc6d8` |
-| scene | navy `#050d17` → pale ice `#a9c9d2` |
-
-Surfaces are opaque. There is no backdrop blur or glass highlight except the
-modal scrim. Radii are 6–9 px, not 22–24 px. The scene is the only loud surface.
-
-### Type
-
-- Avenir Next / platform UI face, 9–13 px for metadata and controls, 24 px page
-  titles, 33 px server title. Monospace only for addresses, hashes, versions and
-  packet-ish details.
-- No marketing copy and no greeting. The server name is the heading.
-- Micro-labels are sentence case; not every label is an uppercase kicker.
-
-### Motion
-
-150 ms fades and a 5 px modal rise. No bouncing, no glow, no floating cards.
-`prefers-reduced-motion` removes transitions.
-
-### Scene
-
-The landscape is inline SVG, not an image: stepped ridges, blocky clouds, a
-pixel sun/moon and a small cabin with one lit window. Default and Shallow Blue
-swap CSS custom properties only. The scene is deterministic and ships with the
-launcher, so there is no external art dependency.
-
-## 5. States to design for
-
-- First run: empty rail with "Add your first server", short host:port hint.
-- Offline/probe failed: keep the row, show the last error and Retry/Edit.
-- No pack: Play launches directly; content panel says Vanilla.
-- Optional pack not installed: Play/Install opens the 3-action prompt.
-- Required pack not installed: 2-action prompt; no silent vanilla path.
-- Active pack + update: current state in this prototype.
-- Failed launch: previous active revision remains; show the failure in Recent
-  and in Content.
-- Removing the last revision: confirm, then vanilla.
-
-## 6. Implementation path
-
-1. **Static prototype** (this slice): no build step; used to settle hierarchy,
-   density, palette and prompt.
-2. **Shell decision** (made): keep `plusmc-launch` as the engine and add a
-   separate native SDL3 `plusmc-launcher` for the GUI. One stack, no webview
-   runtime, and the CLI stays scriptable for tests and server integration.
-3. **Settings slice** (landed): the committed Settings layout, theme cards,
-   accent presets/hex/reset, offline name, saved preferences and the two native
-   paths (§8).
-4. **Integration**: JSON output for every action, state read from the profile
-   directory, one process per launch, and the same active-marker rule.
-5. **Packaging**: `.app`, Windows installer and Linux package are 14E work.
-
-## 7. Open choices
-
-- Default is the shipped default; Shallow Blue is the alternate theme.
-- One global accent for both themes (current) or a separate saved accent per
-  theme.
-- Density: the rail can be hidden for a narrower, one-server window; the
-  prototype hides it below 900 px.
-- Whether custom profile art is worth the storage/editor work after the first
-  launcher release.
-
-## 8. Native Settings slice
-
-`plusmc-launcher` is the new GUI target; `plusmc-launch` remains the headless
-engine. The first slice owns only Settings, so the other rail rows are visible
-but say they are not wired yet.
-
-```
-./build/plusmc-launcher
-./build/plusmc-launcher --settings ./launcher.toml
-./build/plusmc-launcher --render-smoke settings.ppm
-SDL_VIDEODRIVER=dummy ./build/plusmc-launcher --window --frames 2
+```sh
+cmake -S . -B build-13b -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLUSMC_CLIENT_WINDOW=ON
+cmake --build build-13b
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ctest --test-dir build-13b -R '^(launcher.*|asset-.*|client-window|vanilla-assets|vanilla-data-.*|mod-package.*)$' --output-on-failure
+cargo build --manifest-path launcher/desktop/Cargo.toml --locked
+cargo test --manifest-path launcher/desktop/Cargo.toml --locked
+python3 launcher/package_macos.py build-13b dist/desktop/PlusMC.app --desktop launcher/desktop/target/debug/plusmc-home
+codesign --verify --deep --strict dist/desktop/PlusMC.app
+python3 tools/check_game_resources.py --version 26.3 --bundle dist/desktop/PlusMC.app
 ```
 
-- Preferences live at `~/.plusmc/launcher.toml` (override with `--settings`).
-  Theme, custom accent, offline name, client executable and cache path are
-  written atomically; a missing file loads defaults, a malformed one is shown
-  in the footer and is not overwritten until the user makes a change.
-- Theme and accent changes apply immediately and save on the same action. The
-  accent is one global override; **Reset** returns to the selected theme's
-  built-in accent. `dawn` and `horizon` remain accepted aliases in the file.
-- **Browse…** beside the client and cache fields calls SDL's native open-file /
-  open-folder dialogs. The callback may run off the UI thread, so its result is
-  handed to the main loop through a mutex and applied there.
-- The typography uses the platform's UI face (Avenir Next on macOS) through
-  FreeType when CMake finds it. Without FreeType the shell falls back to
-  `client/pixel_font`, so the target still builds and renders headlessly.
-- The scene cards are drawn deterministically in software from the same tokens
-  and mini-landscape as the prototype; no external art is loaded.
+The app, window and navigation bar share an original 16 × 16 fox. To edit it, change the sprite in `launcher/generate_icon.py` and run `python3 launcher/generate_icon.py` on macOS with Pillow installed. It checks all ten icon slots through the macOS decoder and updates the SDL header and artwork. Rebuild and package to a fresh path after a change.
 
-Headless checks (also registered with CTest):
+![Fox at three sizes on dark and light backgrounds](evidence/launcher-13b/fox.png)
 
-```
-./build/plusmc-launcher-settings-test
-python3 tests/launcher_ui_test.py ./build/plusmc-launcher
-```
-
-They cover the configuration round trip, both palettes, a custom accent,
-byte-identical renders, the dummy-driver window path, the minimum size and the
-unusable-driver error. Native dialog interaction itself needs a desktop session
-and is not exercised by the headless test.
+Run `./build-13b/plusmc-launcher` for the older standalone SDL interface. See [the desktop verification record](evidence/launcher-13b/desktop/README.md) for screenshots, packaged client checks and limitations.

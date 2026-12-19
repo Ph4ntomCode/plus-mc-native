@@ -205,6 +205,7 @@ public:
     // the same rule `clear()` has always had.
     pin_counts_.clear();
     content_version_.clear();
+    content_revision_.clear();
     resident_bytes_ = 0;
   }
 
@@ -355,6 +356,10 @@ private:
   // (the counter only counts up), so a relight holding the old one can never
   // mistake the rebuilt column for the one it copied.
   mutable std::unordered_map<int64_t, uint64_t> content_version_;
+  // The column's `block_revision` when that version was minted/refreshed.
+  // Direct lease writes do not pass through set_block_state, so the next
+  // version read notices the revision change and mints a fresh number.
+  mutable std::unordered_map<int64_t, uint64_t> content_revision_;
   mutable uint64_t next_content_version_ = 1;
   // This store's identity (world/world_interface.h's `content_store_token`).
   static uint64_t mint_store_token();

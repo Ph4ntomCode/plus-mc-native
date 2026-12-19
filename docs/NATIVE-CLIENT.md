@@ -1,6 +1,6 @@
 # Native C++ client (no JVM at runtime)
 
-**Status: planned, not implemented.** This is a separate product from the +MC server
+**Status: playable preview.** This is a separate product from the +MC server
 and from the stock Minecraft Java client. The server continues to speak the Java
 Edition protocol; this client implements that protocol natively in C++.
 
@@ -12,8 +12,7 @@ repository. It is not a wrapper around a Java client and it is not a Bedrock cli
 ## 1. Goals
 
 - A native executable that starts without a JVM, Java libraries, or a Java launcher.
-- One-time preparation may use Java to run vanilla's data generator and to read the
-  player's own client jar; after that, gameplay has no Java dependency.
+- Read game resources in place from the player’s installed Java Edition profile.
 - Connect to +MC canonical 777 first, then the T1 1.21.11 protocol 774.
 - Reuse the server's generated protocol tables, packet-name vocabulary, data loaders and
   world/chunk code where the client and server share a concern.
@@ -28,7 +27,7 @@ repository. It is not a wrapper around a Java client and it is not a Bedrock cli
 
 - Running Fabric, Forge, NeoForge, Paper plugins or any other Java mod in the client.
 - Shipping Mojang textures, sounds, models, language files or other game assets in this
-  repository. Preparation reads the user's legal copy; the cache is generated locally.
+  repository. The local index contains references and integrity metadata only.
 - Reimplementing Bedrock or its protocol.
 - Full vanilla parity in the first milestone. The client grows through vertical slices,
   like the server did.
@@ -43,13 +42,11 @@ There are three different artifacts people call "the client":
 | Artifact | Runtime | Status |
 |---|---|---|
 | Stock Minecraft Java client | JVM + `client-*.jar` | Works with +MC today; used by the real-client tests |
-| Native +MC client | C++ executable, no JVM | Planned in this document |
+| Native +MC client | C++ executable, no JVM | Native preview |
 | Bedrock client | Native, different protocol and assets | Out of scope |
 
-The native client may read a vanilla client jar **once** during preparation because that
-is where the user's textures, models, sounds and language files live. The preparation
-tool converts them into a versioned asset cache. The game executable reads only that
-cache; it does not load Java classes, start a JVM, or require a Java installation.
+The native client opens the installed jar and asset store at runtime. It reads
+resource bytes in memory and never starts a JVM or loads Java classes.
 
 The client implements the Java Edition network protocol directly. A Java server does not
 know or care whether the peer is a Java client or this native client; it sees the same
@@ -66,7 +63,7 @@ client/
 ├─ app/                 native entry point, command line, crash handling
 ├─ platform/            window, input, gamepad, clipboard, audio device
 ├─ render/              renderer abstraction, texture atlas, chunk/entity passes
-├─ assets/              prepared-cache reader, resource handles, hot reload in dev
+├─ assets/              installed resource reader, resource handles, hot reload in dev
 ├─ net/                 status/login/configuration/play state machine
 ├─ world/               chunk decode, palette, light, collision, block entities
 ├─ game/                player state, prediction, inventory, interaction, chat
@@ -83,8 +80,7 @@ Candidate stack, pinned by the 14A decision gate:
 - **Rendering:** start with an OpenGL 4.1 baseline (the macOS ceiling) behind a thin
   renderer interface; evaluate bgfx on macOS/Linux/Windows before committing to a
   cross-platform backend. No Rust renderer dependency is required.
-- **Assets:** a prepared, memory-mappable cache. The game does not parse the vanilla jar
-  at startup.
+- **Assets:** verify the installation and decode textures and models in memory.
 - **Threading:** one render thread and a bounded worker pool for meshing, asset decode
   and chunk preparation. Network reads stay off the render thread.
 
@@ -99,7 +95,7 @@ second set of hand-written packet ids.
 - **Canonical first:** connect to a +MC 26.3 / 777 server. This is the same protocol the
   server already tests with real vanilla clients, so a native client has a known peer.
 - **Offline first:** complete status, login, configuration and play in offline mode.
-  Online-mode authentication comes after the protocol path is stable.
+  Online-mode login has simulated service coverage and an encrypted packet test. Live verification is pending.
 - **Then T1:** add 1.21.11 / 774 after the canonical path. T1 is a server translation
   target, not a second native protocol architecture; the client can simply speak 774
   when connecting to a server that advertises it.
@@ -109,25 +105,21 @@ second set of hand-written packet ids.
   bad registry indices disconnect with a readable reason. The client is a network
   parser and gets the same fuzz/ownership discipline as the server.
 
-## 6. One-time preparation and assets
+## 6. Installed resources
 
-The existing `tools/vanilla_assets.py` and `tools/vanilla-data` are the starting point.
-They already document the Horizon-style prepare step: use Java once to run vanilla's
-data generator, then convert the user's client jar into assets the native client can
-read.
+Use the [launcher](LAUNCHER_UI.md) or `plusmc-client --window`. An explicit
+`--assets` path selects a game directory or a jar inside `versions/<profile>`.
+`PLUSMC_MINECRAFT_DIR` pins the root for automatic discovery. The profile must
+supply the client digest and its asset index ID and digest. The title also
+requires the panorama objects from the corresponding asset store.
 
-Preparation output is versioned and hash-addressed:
-
-- texture atlas source images and animation strips;
-- block/item models, blockstate variants and item display transforms;
-- fonts and language strings needed by the client UI;
-- sound definitions and audio files;
-- registry and protocol metadata generated for the same release.
-
-The cache is not committed. A cache built for one release is not silently used for
-another; the client records the source jar hash, release id and asset schema version.
-Missing or bad entries fall back to explicit placeholder resources and a logged reason,
-never to an unverified file.
+`plusmc-client --prepare-assets` builds a format 2 index at
+`<cache>/<version>/cache.json`. Set the root with `--cache` or
+`PLUSMC_ASSET_CACHE`. The index contains paths, sizes and hashes. A client run
+still checks the current installation and verifies the resources it uses.
+Loose jars, old extracted trees and missing installations cannot supply assets.
+To diagnose missing objects run `python3 tools/vanilla_assets.py --strict --json`.
+See [the resource rule](../NOTICE.md#mojang-data).
 
 ## 7. Milestones
 
@@ -168,48 +160,19 @@ client has no window, asset cache or JVM.
   opens a window and presents frames, `--render-smoke frame.ppm` renders one frame
   offscreen. Rendering goes through a software surface, so the same pixels come out
   with or without a display and `ctest -R client-window` checks the frame headless.
-  The scene is a placeholder (sky gradient, sun, a ground of the game's own block
-  textures from the prepared cache, HUD bar) until chunk meshing below lands.
-  `--window` opens on the title screen
-  instead — wordmark, `in cpp` subtitle, tilted splash, and the game's button
-  column (`Singleplayer`, `Play Multiplayer`, `Options...`, `Quit Game`) with the
-  multiplayer screen behind it — and `--scene` draws the placeholder world.
-  `docs/PHASE14.md` §2/§2b track the details.
-- Prepared asset cache and texture atlas.
+  Home Play opens the title. Play Multiplayer opens the native server list in
+  the same SDL window, with no launcher controls. Escape returns to the title. `--scene` is a separate renderer test.
 
-  **Status (14B-3):** the cache is in. `plusmc-client --prepare-assets` reads the
-  player's client jar and asset store once and writes `<root>/<version>/assets/**`
-  with a `cache.json` naming every file's size and SHA-1, under the user's own
-  data directory (`$PLUSMC_ASSET_CACHE`, `~/Library/Application Support/plusMC`,
-  `%APPDATA%/plusMC` or `$XDG_DATA_HOME/plusmc`); the build is written to
-  `<version>.new` and renamed into place, so an interrupted preparation cannot
-  look complete. The frame loop reads only that cache and never parses the jar:
-  a missing cache is prepared from the install on first use, an edited entry is
-  detected by its digest and rebuilt (or, with no install left, the menu run
-  fails and names it), and a warm title-screen frame is 0.49 s against 4.7 s for
-  a run that prepares first. `ctest -R asset-cache` proves the layout, the
-  digests, the traversal-skips and the no-assets refusal with a synthetic jar.
-  Details and the measured numbers: `docs/PHASE14.md` §2c.
-
-  **Status (14B-4):** the texture atlas is in. `client/atlas.cpp` packs the
-  cache's `textures/block/*.png` into a 256×256 RGBA atlas, a 16×16 grid of 16×16
-  tiles in sorted path order, with a four-level mip chain built per tile so no
-  filter crosses a tile boundary; every file is hash-checked against the cache
-  manifest before it is decoded, the jar is never opened, animated strips
-  contribute their first frame and non-16×16 images are skipped. The scene's
-  ground is drawn from it (`--render-smoke`, `--scene`), sampling level 0–2 by row
-  height, and `--atlas-smoke [--atlas-mip N]` renders the atlas itself one texel
-  per pixel. The atlas is built only for runs that draw blocks: that guard saves
-  ~0.15 s of startup the title screen cannot use. `ctest -R asset-atlas` checks
-  the atlas texel for texel against the cache's PNGs, mip 1 against an
-  independently computed average, and the scene with the jar and store deleted.
-  Details and numbers: `docs/PHASE14.md` §2d.
+- **14B-3 and 14B-4.** Installed resource verification and in-memory texture
+  atlas generation are implemented. `--atlas-smoke --json` reports a digest
+  and dimensions. The synthetic `asset-cache` and `asset-atlas` tests cover
+  integrity, mip generation and the missing-installation refusal.
 
   **Status (14B-5):** chunk meshing is in, on the real window path. `--world`
   joins a server, keeps the spawn chunk batch, decodes each section's paletted
   containers off the wire (`client/chunk_data.cpp`), resolves the registry ids
   through the shared block-state table, and turns sections into per-face quads
-  with the cache atlas' texture for that face and light from the cell the face
+  with the atlas texture for that face and light from the cell the face
   looks into (`client/chunk_mesh.cpp`). The camera is the synchronise-position
   packet's (eye height 1.62, its yaw and pitch), and `client/raster.cpp` draws the
   frame with a perspective-correct, z-buffered CPU rasteriser — sky gradient, mip
@@ -219,7 +182,7 @@ client has no window, asset cache or JVM.
   overhang is dimmer than open ground. Chunks are meshed in column order, so a
   batch is one quad list and one frame every run (`frame_stable` says so).
   `--world-smoke <ppm>` renders one such frame offscreen for the tests. The atlas grid grows with the
-  cache (a real 26.3 cache is 1251 block textures, so 512×656 rather than the
+  cache (a real 26.3 installation is 1251 block textures, so 512×656 rather than the
   256×256 a 16×16 grid could hold), which 14B-4's fixed grid had silently made
   most of the world untextured. `ctest -R world-mesh` checks the batch decode, the
   quads, the camera, the textures and shades in the frame, determinism (two frames
@@ -317,7 +280,7 @@ keeps the 46 menu slots the server describes with `container_set_content` and
 component codec the 26.3 registry can write (a clientbound patch value has no
 length prefix, so an unknown codec is refused rather than guessed at);
 `client/hotbar.h` draws the nine slots from that store — the selected slot's
-outline, each stack's block texture from the same prepared-cache atlas the
+outline, each stack's block texture from the same in-memory atlas the
 terrain uses, and the stack's count — and keys 1..9 select a slot. A content
 packet for another window (a chest, a furnace) is decoded and dropped: those
 screens are the next slice. `ctest -R client-inventory` (stack codecs, the menu,
@@ -334,7 +297,7 @@ the content packet fills it (a chest is 27 slots then the player's 36, 63 in
 all) without touching the player menu, a slot update rewrites it, and
 `container_close` clears it. `client/container_screen.{h,cpp}` draws the screen:
 a centred titled panel, the window's own 9-wide grid, then the player's main rows
-and hotbar, every stack's icon from the prepared-cache atlas. `LiveSession`
+and hotbar, every stack's icon from the in-memory atlas. `LiveSession`
 counts the opens and closes and sends the serverbound `container_close` on
 Escape. A click inside the window is a serverbound `container_click` carrying the
 window's state id and pre-click cursor (`write_container_click`: PICKUP,
@@ -508,12 +471,11 @@ These are targets, not measurements. The native client has no JVM startup, but a
 still has to be loaded and a server still has to send chunks.
 
 - **Launcher/window:** native UI visible in under 100 ms on the development machine.
-- **Warm client start:** under 1 second to the title/connection screen with a prepared
-  cache; no jar scan on the critical path.
+- **Warm client start:** under 1 second including installation checks.
 - **Join:** bounded by network and server chunk production, not by Java class loading.
 - **Frame:** 60 fps at the normal view distance on the reference machine; frame-time
   spikes are measured, not inferred.
-- **Memory:** prepared assets are mapped, not duplicated; chunk meshes have a bounded
+- **Memory:** decode resources on demand, chunk meshes have a bounded
   budget and are evicted with the chunk window.
 
 Do not market "milliseconds" for the game as a whole. The honest claim is: no JVM, a fast
@@ -542,9 +504,10 @@ native launcher, and a measured warm-start budget.
 3. **Protocol coverage.** The client must implement every packet the server sends, not
    only the ones the socket test reads. Generated tables plus a strict unknown-packet
    policy keep this honest.
-4. **Online authentication.** Microsoft/Xbox auth without Java needs a native HTTPS/TLS
-   flow and secure token storage. Offline mode is the first gate; online mode is a later
-   security milestone.
+4. **Online authentication.** The [profile menu](LAUNCHER_UI.md#profiles-and-appearance)
+   uses Microsoft device sign-in, Xbox authorization and a Java profile check.
+   Profiles last for one session. Live verification with a registered PlusMC
+   application and an online-mode server remains open.
 5. **Platform graphics.** macOS caps OpenGL at 4.1 and is deprecating it. The renderer
    abstraction must leave room for Metal/Vulkan/D3D12 without rewriting the game.
 6. **Maintenance.** A client is a second product with its own release cadence. It should
@@ -557,6 +520,6 @@ native launcher, and a measured warm-start budget.
 - No JVM is started or required at runtime; the process check is part of CI.
 - Native 777 client joins, renders terrain, moves, chats and disconnects cleanly.
 - T1 774 connects and reaches play.
-- A prepared cache can be rebuilt from a documented vanilla release and verified.
+- A verified installation can rebuild its metadata index without copying game files.
 - The launcher starts the native binary directly, with no Java launcher in the path.
 - The security review confirms that no server-supplied native code path exists.

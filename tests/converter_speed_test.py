@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The `converter-speed` gate (docs/PAPER_100_PLAN.md §8.2, §9).
+
+The converter's speed claim is a number, so it needs a test that fails when
+the number moves. This gate builds a 500-class plugin JAR with no Java
+toolchain (the same constant-pool writer shape `converter_test.py` uses),
+then runs `analyze`, `map`, `port` and `catalog` on it and checks CPU time
+against the plan's budgets:
+
+  analyze, warm process      <= 15 ms
+  analyze, first process     <= 60 ms   (process start dominates)
+  map                        <= 20 ms
+  port                       <= 50 ms
+  catalog, one jar           <= 500 ms
+
+Measurement protocol (§8.2): one warm-up run, then five measured runs; the
+assertion is on the median CPU time (`user + sys` from `RUSAGE_CHILDREN`).
+Wall clock is printed for information and never asserted: on a loaded machine
+the same 30 ms command has been seen at 13.95 s wall. A regression is a real
+regression; this test does not raise a budget to hide one.
+
+Run: converter_speed_test.py /path/to/plusmc-convert
+"""
+from __future__ import annotations
+
+import json
+import resource
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+TIMEOUT = 120
+RUNS = 5
+CLASS_COUNT = 500
+
+# CPU budgets in milliseconds, from §8.2. `catalog` is one JAR here; the
+# plan's 3 s budget covers a 500-jar corpus in one process.
+BUDGETS = {
+    "analyze (warm)": 15.0,
+    "analyze (cold)": 60.0,
+    "map": 20.0,
+    "port": 50.0,
+    "catalog": 500.0,
+}
+
+
+def child_cpu_seconds():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+class Pool:
+    """A minimal constant pool: Utf8, Class, String, NameAndType and members."""
+
+    def __init__(self):
+        self.entries = []
+        self.keys = {}
+
+    def _add(self, key, tag, payload):
+        if key in self.keys:
+            return self.keys[key]
+        index = len(self.entries) + 1
+        self.entries.append((tag, payload))
+        self.keys[key] = index
+        return index
+
+    def utf8(self, value):
+        raw = value.encode("utf-8")
+        assert len(raw) <= 0xFFFF
+        return self._add(("utf8", value), 1, struct.pack(">H", len(raw)) + raw)
+
+    def cls(self, name):
+        return self._add(("class", name), 7, struct.pack(">H", self.utf8(name)))
+
+    def name_and_type(self, name, descriptor):
+        return self._add(
+            ("nat", name, descriptor), 12, struct.pack(">HH", self.utf8(name), self.utf8(descriptor))
+        )
+
+    def method(self, owner, name, descriptor):
+        payload = struct.pack(">HH", self.cls(owner), self.name_and_type(name, descriptor))
+        return self._add(("method", owner, name, descriptor), 10, payload)
+
+    def encode(self):
+        out = bytearray()
+        for tag, payload in self.entries:
+            out.append(tag)
+            out += payload
+        return bytes(out)
+
+
+def class_bytes(name, super_name, interfaces, methods, classes):
+    """A valid class file whose constant pool holds the references we scan."""
+    pool = Pool()
+    this_class = pool.cls(name)
+    super_class = pool.cls(super_name)
+    interface_indices = [pool.cls(interface) for interface in interfaces]
+    for owner in classes:
+        pool.cls(owner)
+    for owner, member, descriptor in methods:
+        pool.method(owner, member, descriptor)
+
+    out = bytearray(struct.pack(">IHHH", 0xCAFEBABE, 0, 61, len(pool.entries) + 1))
+    out += pool.encode()
+    out += struct.pack(">HHH", 0x0021, this_class, super_class)
+    out += struct.pack(">H", len(interface_indices))
+    for index in interface_indices:
+        out += struct.pack(">H", index)
+    out += struct.pack(">H", 0)  # fields
+    out += struct.pack(">H", 0)  # methods
+    out += struct.pack(">H", 0)  # class attributes
+    return bytes(out)
+
+
+MANIFEST = f"""name: SpeedFixture
+version: 1.0.0
+main: com/example/generated/C000
+api-version: '1.20'
+"""
+
+
+def synthetic_jar(path):
+    """One JAR with CLASS_COUNT classes, each naming mapped API surface."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("plugin.yml", MANIFEST)
+        for index in range(CLASS_COUNT):
+            name = f"com/example/generated/C{index:03d}"
+            archive.writestr(
+                name + ".class",
+                class_bytes(
+                    name,
+                    super_name="org/bukkit/plugin/java/JavaPlugin",
+                    interfaces=["org/bukkit/event/Listener"],
+                    methods=[
+                        ("org/bukkit/command/Command", "execute", "()Z"),
+                        (
+                            "org/bukkit/configuration/ConfigurationSection",
+                            "getString",
+                            "()Ljava/lang/String;",
+                        ),
+                    ],
+                    classes=["org/bukkit/scheduler/BukkitRunnable"],
+                ),
+            )
+    return path
+
+
+def invoke(cli, args):
+    proc = subprocess.run(
+        [str(cli), *[str(arg) for arg in args]],
+        text=True,
+        capture_output=True,
+        timeout=TIMEOUT,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"plusmc-convert exited {proc.returncode}: {proc.args}\n"
+            f"stdout:\n{proc.stdout[-4000:]}\nstderr:\n{proc.stderr[-4000:]}"
+        )
+    return proc
+
+
+def measure(cli, args_for_run, runs):
+    """Return (cpu_ms, wall_ms, proc) for each run, in order."""
+    samples = []
+    for index in range(runs):
+        args = args_for_run(index)
+        cpu_before = child_cpu_seconds()
+        wall_before = time.monotonic()
+        proc = invoke(cli, args)
+        wall_ms = (time.monotonic() - wall_before) * 1000.0
+        cpu_ms = (child_cpu_seconds() - cpu_before) * 1000.0
+        samples.append((cpu_ms, wall_ms, proc))
+    return samples
+
+
+rows = []
+
+
+def profile(cli, label, args_for_run, *, warmup=True, runs=RUNS):
+    if warmup:
+        invoke(cli, args_for_run(0))  # warm-up, never measured
+    samples = measure(cli, args_for_run, runs)
+    cpu = [sample[0] for sample in samples]
+    wall = [sample[1] for sample in samples]
+    median_cpu = statistics.median(cpu)
+    budget = BUDGETS[label]
+    passed = median_cpu <= budget
+    rows.append((label, runs, median_cpu, budget, statistics.median(wall), passed))
+    print(
+        f"{label:<16} runs {runs:<2}  median CPU {median_cpu:7.2f} ms  "
+        f"budget {budget:6.1f} ms  median wall {statistics.median(wall):7.2f} ms  "
+        f"cpu {min(cpu):.2f}-{max(cpu):.2f} ms  {'PASS' if passed else 'FAIL'}",
+        flush=True,
+    )
+    return samples
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: converter_speed_test.py <plusmc-convert>")
+    cli = Path(sys.argv[1]).resolve()
+    if not cli.is_file():
+        raise SystemExit(f"plusmc-convert not found at {cli}")
+
+    with tempfile.TemporaryDirectory(prefix="plusmc-converter-speed-") as temporary:
+        root = Path(temporary)
+        jar = synthetic_jar(root / "speed-fixture.jar")
+        catalog_dir = root / "catalog"
+        catalog_dir.mkdir()
+        (catalog_dir / jar.name).write_bytes(jar.read_bytes())
+
+        # The very first analyze is the cold-process measurement: no warm-up
+        # behind it, so page faults and first-read costs are included.
+        cold = profile(cli, "analyze (cold)", lambda _index: ["analyze", jar], warmup=False, runs=1)
+
+        analyze = profile(cli, "analyze (warm)", lambda _index: ["analyze", jar])
+        text = analyze[-1][2].stdout
+        assert f"classes: {CLASS_COUNT}" in text, text
+        assert "score:" in text, text
+        assert cold[-1][2].stdout == text, "cold and warm analyze reports differ"
+
+        mapped = profile(cli, "map", lambda _index: ["map", jar])
+        assert "members:" in mapped[-1][2].stdout or "score:" in mapped[-1][2].stdout, (
+            mapped[-1][2].stdout
+        )
+
+        # `port` refuses an output directory that already has files, so every
+        # run (the warm-up included) gets its own directory.
+        port_dirs = []
+
+        def port_args(_index):
+            out = root / f"port-{len(port_dirs)}"
+            port_dirs.append(out)
+            return ["port", jar, "--out", out]
+
+        profile(cli, "port", port_args)
+        for out in port_dirs:
+            assert any(out.rglob("*")), f"port wrote no files under {out}"
+
+        catalog_json = profile(cli, "catalog", lambda _index: ["catalog", catalog_dir, "--json"])
+        report = json.loads(catalog_json[-1][2].stdout)
+        assert report.get("ok") is True, report
+
+        # Determinism: one parse, many products must not reorder under a fast
+        # path. The same jar twice gives byte-identical JSON.
+        first = invoke(cli, ["analyze", jar, "--json"]).stdout
+        second = invoke(cli, ["analyze", jar, "--json"]).stdout
+        assert first == second, "analyze --json is not deterministic"
+        first = invoke(cli, ["map", jar, "--json"]).stdout
+        second = invoke(cli, ["map", jar, "--json"]).stdout
+        assert first == second, "map --json is not deterministic"
+        print("PASS deterministic analyze/map JSON")
+
+    failed = [row for row in rows if not row[5]]
+    print()
+    print("converter-speed summary")
+    for label, runs, median_cpu, budget, median_wall, passed in rows:
+        print(
+            f"  {label:<16} {median_cpu:7.2f} ms CPU / {median_wall:7.2f} ms wall"
+            f"  (budget {budget:.0f} ms)  {'PASS' if passed else 'FAIL'}"
+        )
+    if failed:
+        for label, _runs, median_cpu, budget, _wall, _passed in failed:
+            print(f"FAIL {label}: {median_cpu:.2f} ms CPU exceeds {budget:.1f} ms")
+        raise SystemExit(1)
+    print("converter-speed: all checks passed")
+
+
+if __name__ == "__main__":
+    main()

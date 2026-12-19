@@ -281,6 +281,30 @@ std::uint8_t DecodedChunk::block_light_at(int wx, int wy, int wz) const {
   return nibble(section.block_light, cell);
 }
 
+const std::string* DecodedChunk::biome_ptr_at(int wx, int wy, int wz) const {
+  const int index = (wy >> 4) - min_section_y;
+  if (index < 0 || index >= static_cast<int>(sections.size()))
+    return nullptr;
+  const DecodedSection& section = sections[static_cast<std::size_t>(index)];
+  if (section.biome_palette.empty() || section.biome_cells.size() < kBiomeCellsPerSection)
+    return nullptr;
+  const int qx = (wx & 15) >> 2;
+  const int qy = (wy & 15) >> 2;
+  const int qz = (wz & 15) >> 2;
+  const std::size_t cell = static_cast<std::size_t>((qy * 4 + qz) * 4 + qx);
+  if (cell >= section.biome_cells.size())
+    return nullptr;
+  const std::uint16_t slot = section.biome_cells[cell];
+  if (slot >= section.biome_palette.size())
+    return nullptr;
+  return &section.biome_palette[slot];
+}
+
+std::string DecodedChunk::biome_name_at(int wx, int wy, int wz) const {
+  const std::string* name = biome_ptr_at(wx, wy, wz);
+  return name != nullptr ? *name : std::string();
+}
+
 bool decode_chunk_data(const std::uint8_t* body, std::size_t size, DecodedChunk* out,
                        std::string* error) {
   Cursor c(body, size);
@@ -379,6 +403,12 @@ bool decode_chunk_data(const std::uint8_t* body, std::size_t size, DecodedChunk*
       return false;
     }
     section.palette = std::move(blocks);
+    // The wire container carries numeric biome registry ids. Without the
+    // connection's biome registry here there is no canonical name to store,
+    // so validate the container (it must still parse to keep the section
+    // alignment) and leave `biome_palette`/`biome_cells` empty. Callers that
+    // do have the registry can fill the same named-container fields used by
+    // local generation.
     std::vector<std::int32_t> biomes;
     std::vector<std::uint16_t> biome_cells;
     if (!read_container(s, 64, 4, &biomes, &biome_cells, error)) {

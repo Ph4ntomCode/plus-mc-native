@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -39,13 +40,19 @@
 #include <vector>
 
 #include "atlas.h"
+#include "block_models.h"
 #include "chunk_data.h"
 #include "chunk_store.h"
 
 namespace mc::client {
 
+// How the rasteriser treats a quad's texture alpha. Opaque and cutout quads
+// draw in the solid pass with depth writes; cutout discards alpha below 0.5.
+// Translucent quads blend after solids (water, ice, stained glass).
+enum class RenderLayer : std::uint8_t { Opaque = 0, Cutout = 1, Translucent = 2 };
+
 struct MeshQuad {
-  // Block-space corners; the quad is the face of a unit cube.
+  // Block-space corners; the quad is the face of a unit cube or a model face.
   float corner[4][3] = {};
   // Tile-space texture coordinates (0..1) for the same four corners.
   float uv[4][2] = {};
@@ -56,10 +63,20 @@ struct MeshQuad {
   int light = 0;
   // Light curve x face shade, 0..255.
   std::uint8_t shade = 255;
+  // RGB multiplier from the atlas tile (grass/foliage/water tint).
+  std::uint32_t tint = 0xFFFFFF;
   // Which face: 0 = +Y, 1 = -Y, 2 = -Z, 3 = +Z, 4 = -X, 5 = +X.
   int face = 0;
   // Section y the quad belongs to (for the summary and culling by distance).
   int section_y = 0;
+  // Draw-layer classification and per-corner brightness for smooth lighting.
+  RenderLayer layer = RenderLayer::Opaque;
+  // Per-corner brightness 0..255 in corner order. All zero means use `shade`
+  // as one flat value (keeps the synthetic-cache tests byte-exact).
+  std::uint8_t corner_shade[4] = {0, 0, 0, 0};
+  // Cross plants, rails and other non-AO model faces must be drawn from both
+  // sides; ordinary cube/model faces are back-face culled against the eye.
+  bool double_sided = false;
 
   bool operator==(const MeshQuad&) const = default;
 };
@@ -96,9 +113,13 @@ using ChunkLookup = std::function<const DecodedChunk*(int cx, int cz)>;
 
 // Meshes columns, resolving palette ids, block names, tiles and transparency
 // once each. One instance per batch (or per session, for the streaming mesh).
+// `models` is optional; when present, vanilla blockstate/model JSON is used
+// for blocks it resolves, and blocks without geometry use the fallback.
 class MeshCache {
 public:
-  explicit MeshCache(const BlockAtlas& atlas) : atlas_(atlas) {}
+  explicit MeshCache(const BlockAtlas& atlas, bool terrain = false,
+                    const BlockModelLibrary* models = nullptr)
+      : atlas_(atlas), terrain_(terrain), models_(models) {}
 
   // Meshes `chunk` into `out`, replacing whatever it held. `lookup` supplies the
   // neighbouring columns for cross-column faces and their light.
@@ -110,23 +131,43 @@ public:
   std::vector<std::string> missing_names(std::size_t limit) const;
 
 private:
+  // Everything one block state needs to mesh a cell or hide a neighbour face.
+  // Built once per registry id and shared across sections/columns; the model
+  // faces are copied once here, not once per cell.
   struct NamedTiles {
-    BlockTiles tiles;
-    bool transparent = false;
+    BlockTiles tiles;  // legacy cube fallback (and chest/fluid lookups)
+    std::string name;
+    std::string properties;
+    bool skip = false;               // nothing visible to emit
+    bool transparent = false;        // legacy block_is_transparent classification
+    bool full_opaque = false;        // hides model cullfaces / contributes AO
+    bool use_model = false;
+    bool ambient_occlusion = true;
+    RenderLayer layer = RenderLayer::Opaque;
+    ResolvedBlockModel model;
+    std::vector<int> model_tiles;    // aligned with model.faces
+    bool is_fluid = false;
+    bool is_water = false;
+    bool is_lava = false;
+    int fluid_level = 0;
+    int fluid_still_tile = -1;
+    int fluid_flow_tile = -1;
+    bool is_chest = false;
+    int chest_tile = -1;
   };
-  std::string_view name_of(int id);
+
+  // Registry id -> cached block-state entry. Insertion is by shared_ptr, so
+  // palette/raw pointers stay valid when later neighbour ids populate the map.
+  const NamedTiles* info_for(int id);
+  void fill_info(int id, NamedTiles* entry);
 
   const BlockAtlas& atlas_;
-  // Registry id -> name, resolved through the shared block-state table.
-  std::vector<std::string> names_;
-  // Registry id -> 1 transparent / 2 opaque, 0 unknown. Every face asks this;
-  // without the cache a face check built a string and scanned the name table.
-  std::vector<char> transparent_;
-  // Block name -> tiles and transparency (a cache's names repeat across
-  // columns, so this is what keeps a streaming remesh cheap).
-  std::unordered_map<std::string, NamedTiles> named_;
-  // Per-section palette slot -> NamedTiles, reusing one vector across sections.
-  std::vector<NamedTiles> tiles_;
+  bool terrain_;
+  const BlockModelLibrary* models_ = nullptr;
+  std::unordered_map<std::int32_t, std::shared_ptr<NamedTiles>> state_cache_;
+  std::shared_ptr<NamedTiles> air_info_;
+  // Per-section palette slot -> cached state entry, reused across sections.
+  std::vector<const NamedTiles*> palette_;
   std::map<std::string, int> missing_;
 };
 
@@ -134,12 +175,14 @@ private:
 // the one-shot form the mesh test and the first frame use; it shares `MeshCache`
 // with the streaming path, so the two can never drift apart.
 void build_world_mesh(const std::vector<DecodedChunk>& chunks, const BlockAtlas& atlas,
-                      WorldMesh* out);
+                      WorldMesh* out, const BlockModelLibrary* models = nullptr);
 
 // The live world's meshes: one per held column.
 class StreamingMesh {
 public:
-  explicit StreamingMesh(const BlockAtlas& atlas) : atlas_(atlas), cache_(atlas) {}
+  explicit StreamingMesh(const BlockAtlas& atlas, bool terrain = false,
+                         const BlockModelLibrary* models = nullptr)
+      : atlas_(atlas), terrain_(terrain), models_(models), cache_(atlas, terrain, models) {}
 
   // Rebuilds up to `max_columns` of `dirty` (plus any held column that has no
   // mesh yet) and leaves the rest in `dirty` for the next call. Columns the
@@ -168,6 +211,8 @@ private:
   void refresh();
 
   const BlockAtlas& atlas_;
+  bool terrain_;
+  const BlockModelLibrary* models_ = nullptr;
   MeshCache cache_;
   std::map<std::pair<int, int>, ColumnMesh> columns_;
   std::vector<const std::vector<MeshQuad>*> batches_;

@@ -50,7 +50,6 @@ nothing.
 
 Usage:
   tools/gen_enchantment_table.py \\
-      --data data/vanilla/26.2/data \\
       --order data/vanilla/26.2/clientconfig/registries/enchantment.txt \\
       --items data/vanilla/26.2/item_components.tsv \\
       --reports build/_dl/boot/generated/reports
@@ -60,6 +59,8 @@ import argparse
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 _NS = "minecraft:"
 
@@ -898,8 +899,6 @@ def render_entity_type_tags(tags: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", type=pathlib.Path,
-                        default=pathlib.Path("data/vanilla/26.2/data"))
     parser.add_argument("--order", type=pathlib.Path,
                         default=pathlib.Path(
                             "data/vanilla/26.2/clientconfig/registries/enchantment.txt"))
@@ -914,7 +913,7 @@ def main() -> int:
                         help="the entity-type tags the modelled requirements ask about")
     args = parser.parse_args()
 
-    mc = args.data / "minecraft"
+    mc = installed_pack()
     enchantments = load_jsons(mc / "enchantment")
     order = [line.strip() for line in args.order.read_text().splitlines() if line.strip()]
     item_tags = load_tags(mc / "tags" / "item")

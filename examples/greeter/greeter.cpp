@@ -159,7 +159,11 @@ void on_item_use(void* data, pmc_event* event) {
 void on_entity_death(void* data, pmc_event* event) {
   auto& greeter = *static_cast<Greeter*>(data);
   const char* type = event->entity_type != nullptr ? event->entity_type : "?";
-  std::string line = std::string("death: ") + type + " #" + std::to_string(event->entity_id) +
+  const bool player_death = event->type == PMC_EVENT_PLAYER_DEATH;
+  const char* victim = event->player != nullptr ? event->player : "?";
+  std::string line = std::string(player_death ? "player death: " : "death: ") +
+                     (player_death ? std::string(victim) : std::string(type)) +
+                     " #" + std::to_string(event->entity_id) +
                      " at " + std::to_string(static_cast<int>(std::floor(event->entity_x))) + ", " +
                      std::to_string(static_cast<int>(std::floor(event->entity_y))) + ", " +
                      std::to_string(static_cast<int>(std::floor(event->entity_z)));
@@ -316,9 +320,10 @@ void on_setworldtime_command(void* data, pmc_command* command) {
     greeter.api->reply(greeter.api->host, command->reply, line);
 }
 
-// /setweather <clear|rain|thunder> [ticks] — `world_set_weather` is
-// `/weather`'s own path, including the mode's default duration when none is
-// given.
+// /setweather <clear | rain | thunder> [ticks] — the alternatives are static
+// suggestions; `[ticks]` is a free-form placeholder, not argument validation.
+// The handler uses the same `world_set_weather` path as `/weather`, including
+// that command's default duration when none is given.
 void on_setweather_command(void* data, pmc_command* command) {
   auto& greeter = *static_cast<Greeter*>(data);
   auto usage = [&] {
@@ -373,6 +378,46 @@ void on_setweather_command(void* data, pmc_command* command) {
   }
   if (command->reply != nullptr)
     greeter.api->reply(greeter.api->host, command->reply, line);
+}
+
+// Demonstrates a dynamic completion that receives the requester and completed
+// arguments. Other prefixes return FALLBACK so the usage alternatives remain
+// active; the two special prefixes exercise handled-empty and error handling.
+int on_setweather_suggestions(void*, const pmc_command_suggestion_request* request,
+                              pmc_command_suggestion_list* suggestions) {
+  if (request == nullptr || suggestions == nullptr || request->partial == nullptr)
+    return PMC_COMMAND_SUGGESTIONS_ERROR;
+  if (request->input == nullptr || std::strlen(request->input) != request->cursor)
+    return PMC_COMMAND_SUGGESTIONS_ERROR;
+  if (std::strcmp(request->partial, "none") == 0)
+    return PMC_COMMAND_SUGGESTIONS_HANDLED;
+  if (std::strcmp(request->partial, "error") == 0)
+    return PMC_COMMAND_SUGGESTIONS_ERROR;
+  if (std::strcmp(request->partial, "throw") == 0)
+    throw 1;
+  if (std::strcmp(request->partial, "overflow") == 0) {
+    suggestions->count = PMC_COMMAND_SUGGESTION_MAX_COUNT + 1;
+    return PMC_COMMAND_SUGGESTIONS_HANDLED;
+  }
+  if (std::strcmp(request->partial, "unterminated") == 0) {
+    std::memset(suggestions->values, 'x', PMC_COMMAND_SUGGESTION_MAX_BYTES);
+    suggestions->count = 1;
+    return PMC_COMMAND_SUGGESTIONS_HANDLED;
+  }
+  if (std::strncmp(request->partial, "dyn", 3) != 0)
+    return PMC_COMMAND_SUGGESTIONS_FALLBACK;
+
+  const char* player = request->player != nullptr ? request->player : "unknown";
+  if (request->argument_index == 1 && request->completed_count == 1 &&
+      request->completed_arguments != nullptr &&
+      std::strcmp(request->completed_arguments[0], "clear") == 0) {
+    std::snprintf(suggestions->values, PMC_COMMAND_SUGGESTION_MAX_BYTES,
+                  "dyn_clear_%s", player);
+  } else {
+    std::snprintf(suggestions->values, PMC_COMMAND_SUGGESTION_MAX_BYTES, "dyn_%s", player);
+  }
+  suggestions->count = 1;
+  return PMC_COMMAND_SUGGESTIONS_HANDLED;
 }
 
 // The message text after the command name and its first argument: a plugin
@@ -1223,6 +1268,12 @@ void on_server_start(void* data, pmc_event* event) {
            std::string("server started on ") + greeter.api->server_version(greeter.api->host));
 }
 
+void on_server_stop(void* data, pmc_event* event) {
+  (void)event;
+  auto& greeter = *static_cast<Greeter*>(data);
+  log_line(greeter, PMC_LOG_INFO, "server stopping");
+}
+
 int plugin_load(const pmc_host_api* api, void** plugin_data) {
   auto greeter = new Greeter();
   greeter->api = api;
@@ -1245,9 +1296,11 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->on(api->host, PMC_EVENT_BLOCK_PLACE, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_BLOCK_BREAK, &on_block, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_SERVER_START, &on_server_start, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_SERVER_STOP, &on_server_stop, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_PLAYER_CHAT, &on_chat_audit, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ITEM_USE_ON, &on_item_use, greeter) != 0 ||
       api->on(api->host, PMC_EVENT_ENTITY_DEATH, &on_entity_death, greeter) != 0 ||
+      api->on(api->host, PMC_EVENT_PLAYER_DEATH, &on_entity_death, greeter) != 0 ||
       api->command(api->host, "itemguard", "/itemguard <allow|deny>", &on_itemguard_command,
                    greeter) != 0 ||
       api->command(api->host, "blockguard", "/blockguard <place|break> <allow|deny>",
@@ -1270,7 +1323,8 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command(api->host, "worldclock", "/worldclock", &on_worldclock_command, greeter) != 0 ||
       api->command(api->host, "setworldtime", "/setworldtime <ticks>", &on_setworldtime_command,
                    greeter) != 0 ||
-      api->command(api->host, "setweather", "/setweather <clear|rain|thunder> [ticks]",
+      api->command(api->host, "setweather",
+                   "Usage: /setweather <clear | rain | thunder> [ticks]",
                    &on_setweather_command, greeter) != 0 ||
       api->command(api->host, "dm", "/dm <player> <message>", &on_dm_command, greeter) != 0 ||
       api->command(api->host, "broadcast", "/broadcast <message>", &on_broadcast_command,
@@ -1287,6 +1341,14 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command_level(api->host, "opcmd", "/opcmd", 3, &on_op_command, greeter) != 0 ||
       api->command(api->host, "entdespawn", "/entdespawn <entity id>", &on_entdespawn_command,
                    greeter) != 0) {
+    delete greeter;
+    return 1;
+  }
+  constexpr std::size_t suggestion_api_end =
+      offsetof(pmc_host_api, command_suggestions) + sizeof(api->command_suggestions);
+  if (api->struct_size >= suggestion_api_end && api->command_suggestions != nullptr &&
+      api->command_suggestions(api->host, "setweather", &on_setweather_suggestions,
+                               greeter) != 0) {
     delete greeter;
     return 1;
   }

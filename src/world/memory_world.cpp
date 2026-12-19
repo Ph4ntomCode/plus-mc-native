@@ -187,16 +187,27 @@ void MemoryWorld::erase_column_locked(int64_t k) {
   // that, and re-copying is cheap next to serving light for a column that is
   // no longer the one it read.
   content_version_.erase(k);
+  content_revision_.erase(k);
 }
 
 uint64_t MemoryWorld::version_locked(int64_t k) const {
-  if (chunks_.find(k) == chunks_.end())
+  const auto chunk = chunks_.find(k);
+  if (chunk == chunks_.end())
     return 0; // no column: the ring reads it as air (world/world_interface.h)
+  const uint64_t revision = chunk->second.block_revision_snapshot();
   const auto it = content_version_.find(k);
-  if (it != content_version_.end())
-    return it->second;
+  if (it != content_version_.end()) {
+    const auto seen = content_revision_.find(k);
+    if (seen != content_revision_.end() && seen->second == revision)
+      return it->second;
+    const uint64_t minted = next_content_version_++;
+    it->second = minted;
+    content_revision_[k] = revision;
+    return minted;
+  }
   const uint64_t minted = next_content_version_++;
   content_version_.emplace(k, minted);
+  content_revision_.emplace(k, revision);
   return minted;
 }
 
@@ -672,8 +683,10 @@ bool MemoryWorld::set_block_state(int cx, int cz, int x, int y, int z, const Blo
   // `chunk_content_version`), while re-typing the same state leaves a copy
   // valid. The write is under the same mutex the relight's exclusion takes, so
   // the bump and the copy cannot interleave.
-  if (changed)
+  if (changed) {
     content_version_[k] = next_content_version_++;
+    content_revision_[k] = chunk->block_revision_snapshot();
+  }
   // The column may have grown (a new palette entry, a new section's cells), so
   // the byte budget's view of it is brought up to date before the pin goes.
   note_column_bytes_locked(k, *chunk);

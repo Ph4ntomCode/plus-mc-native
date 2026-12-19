@@ -1,0 +1,13 @@
+[package]
+name = "plusmc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Safe Rust SDK for +MC native server plugins and client mods"
+
+[lib]
+name = "plusmc"
+path = "src/lib.rs"
+
+[dependencies]
+plusmc-macros = { path = "../plusmc-macros" }

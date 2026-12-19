@@ -155,27 +155,28 @@ void check_schedule() {
   // the plain arrow (20) is kept.
   std::map<int32_t, Sync> pending;
   std::vector<Sync> syncs{{1, arrow, false}, {2, pig, false}, {3, arrow, true}};
-  schedule_movement_syncs(pending, syncs, 21, true, type_of, keep);
+  CHECK(schedule_movement_syncs(pending, syncs, 21, true, type_of, keep) == 1);
   CHECK(syncs.size() == 2 && syncs[0].entity_id == 2 && syncs[1].entity_id == 3);
   CHECK(pending.size() == 1 && pending.count(1) == 1);
 
   // Tick 22: nothing moved and nothing is due. Tick 40 is the arrow's next due
-  // tick, and the kept sync — its last position — goes out then.
+  // tick, and the kept sync — its last position — goes out then. A send from
+  // pending is not a new keep, so both calls return zero.
   std::vector<Sync> nothing;
-  schedule_movement_syncs(pending, nothing, 22, true, type_of);
+  CHECK(schedule_movement_syncs(pending, nothing, 22, true, type_of) == 0);
   CHECK(nothing.empty());
   CHECK(pending.size() == 1);
-  schedule_movement_syncs(pending, nothing, 40, true, type_of);
+  CHECK(schedule_movement_syncs(pending, nothing, 40, true, type_of) == 0);
   CHECK(nothing.size() == 1 && nothing[0].entity_id == 1);
   CHECK(pending.empty());
 
   // The pre-rate arm sends what it is given and holds no state.
   std::map<int32_t, Sync> off_pending;
   std::vector<Sync> off{{4, arrow, false}};
-  schedule_movement_syncs(off_pending, off, 22, true, type_of);
+  CHECK(schedule_movement_syncs(off_pending, off, 22, true, type_of) == 1);
   CHECK(off_pending.size() == 1);
   std::vector<Sync> later;
-  schedule_movement_syncs(off_pending, later, 23, false, type_of);
+  CHECK(schedule_movement_syncs(off_pending, later, 23, false, type_of) == 0);
   CHECK(later.empty());
   CHECK(off_pending.empty());
 }

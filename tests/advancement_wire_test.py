@@ -492,18 +492,29 @@ def named_adventure_biomes(data_root):
     import json
     import pathlib
 
-    pack = None
-    for version_json in sorted(pathlib.Path(data_root).glob("*/version.json")):
-        try:
-            data_version = json.loads(version_json.read_text()).get("world_version", -1)
-        except (OSError, ValueError):
-            continue
-        if pack is None or data_version > pack[0]:
-            pack = (data_version, version_json.parent)
-    assert pack is not None, "no data/vanilla extraction present; run tools/vanilla-data"
+    import zipfile
+
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+    from vanilla_assets import find_client_jar
+
+    releases = []
+    for folder in pathlib.Path(data_root).iterdir():
+        metadata = folder / "compatibility.json"
+        if not metadata.exists():
+            metadata = folder / "version.json"
+        if metadata.is_file():
+            doc = json.loads(metadata.read_text())
+            releases.append((doc.get("world_version", -1), doc["id"]))
+    assert releases, "missing local compatibility metadata"
+    version = max(releases)[1]
+    jar = find_client_jar(version=version)
+    if jar is None:
+        print(f"Missing installed game {version} for advancement criteria")
+        raise SystemExit(77)
+    with zipfile.ZipFile(jar) as archive:
+        advancement = json.loads(archive.read("data/minecraft/advancement/adventure/adventuring_time.json"))
     named = set()
-    for criterion in json.loads((pack[1] / "data" / "minecraft" / "advancement" / "adventure" /
-                                "adventuring_time.json").read_text())["criteria"].values():
+    for criterion in advancement["criteria"].values():
         player = criterion["conditions"]["player"]
         entries = player if isinstance(player, list) else [player]
         for entry in entries:

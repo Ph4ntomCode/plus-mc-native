@@ -268,6 +268,11 @@ public:
   // generated column asks 1,536 biome questions and neighbouring cells quantise
   // to the same 1e-4 target often enough that a per-thread memo is a large win
   // (`sample` put `search` at ~4x the noise sampler in a join storm).
+  size_t find_index_uncached(const WgClimateTarget& target) const {
+    BiomeMemoStats& stats = biome_memo_stats();
+    return search_and_count(target, stats);
+  }
+
   size_t find_index(const WgClimateTarget& target) const {
     // The A/B arm (`PLUSMC_BIOME_MEMO=off`), the same shape as the engine's
     // other measurement knobs: "before" on the same binary, not a rebuild that
@@ -552,6 +557,11 @@ size_t wg_select_biome_index(const WgClimateTarget& target) {
   // the tree.
   static const BiomeIndex index;
   return index.find_index(target);
+}
+
+size_t wg_select_biome_index_uncached(const WgClimateTarget& target) {
+  static const BiomeIndex index;
+  return index.find_index_uncached(target);
 }
 
 const char* wg_select_biome(const WgClimateTarget& target) {

@@ -18,7 +18,9 @@
 
 #include "json.hpp"
 #include "modapi/zip_archive.h"
+#include "modapi/package_resources.h"
 #include "modapi/zip_writer.h"
+#include "modapi/package_install.h"
 
 namespace mc::modapi {
 namespace {
@@ -175,7 +177,8 @@ bool update_file_descriptor(pj::J& object, const fs::path& root, const char* pat
     return false;
   }
   const std::string relative = path_value->as_string();
-  if (!detail::safe_archive_path(relative, error))
+  if (!detail::safe_archive_path(relative, error) ||
+      !detail::allowed_package_resource(relative, error))
     return false;
   std::vector<uint8_t> bytes;
   if (!read_file(root / fs::path(relative), &bytes, kMaxFileBytes, error))
@@ -261,6 +264,12 @@ PackReport pack_directory(const PackOptions& options) {
       return fail("output path is empty");
     if (path_is_inside(options.output_path, options.source_dir))
       return fail("output package must be outside the staging directory");
+    const fs::file_status output_status = fs::symlink_status(options.output_path, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+      return fail("cannot inspect output package: " + ec.message());
+    if (fs::exists(output_status) && !fs::is_regular_file(output_status))
+      return fail("output package is not a regular file: " + options.output_path.string());
+    ec.clear();
 
     std::vector<uint8_t> manifest_bytes;
     if (!read_file(options.source_dir / "mod.json", &manifest_bytes, kMaxManifestBytes,
@@ -269,6 +278,9 @@ PackReport pack_directory(const PackOptions& options) {
     pj::J manifest = pj::J::parse(std::string(manifest_bytes.begin(), manifest_bytes.end()));
     if (!manifest.is_object())
       return fail("mod.json must be an object");
+    const pj::J* schema = manifest.find("schema");
+    if (schema == nullptr || !schema->is_number() || schema->as_number() != 2.0)
+      return fail("unsupported staging manifest schema (expected 2)");
 
     pj::J* server = manifest.find("server");
     if (server == nullptr || !server->is_object())
@@ -304,11 +316,6 @@ PackReport pack_directory(const PackOptions& options) {
       }
     }
 
-    std::string canonical;
-    if (!dump_json(manifest, &canonical, &report.error))
-      return fail(report.error);
-    std::vector<uint8_t> canonical_bytes(canonical.begin(), canonical.end());
-
     std::map<std::string, std::vector<uint8_t>> files;
     for (fs::recursive_directory_iterator
              it(options.source_dir, fs::directory_options::skip_permission_denied, ec),
@@ -325,7 +332,8 @@ PackReport pack_directory(const PackOptions& options) {
       const std::string relative = path.lexically_relative(options.source_dir).generic_string();
       if (relative == "mod.json" || relative == "mod.sig")
         continue;
-      if (!detail::safe_archive_path(relative, &report.error))
+      if (!detail::safe_archive_path(relative, &report.error) ||
+          !detail::allowed_package_resource(relative, &report.error))
         return fail(report.error);
       std::vector<uint8_t> bytes;
       if (!read_file(path, &bytes, kMaxFileBytes, &report.error))
@@ -334,6 +342,28 @@ PackReport pack_directory(const PackOptions& options) {
     }
     if (files.find("+mc-plugin.toml") == files.end())
       return fail("staging directory has no +mc-plugin.toml");
+    if (files.size() + 2 > 4096)
+      return fail("staging directory has too many files");
+
+    // The signature covers this inventory, and the inventory covers every
+    // payload entry. This binds runtime metadata and arbitrary files just as
+    // strongly as the declared module and client assets.
+    pj::J inventory;
+    for (const auto& [name, bytes] : files) {
+      const std::string hash = sha256_hex(bytes);
+      if (hash.empty())
+        return fail("cannot hash " + name);
+      pj::J descriptor;
+      descriptor.set("sha256", pj::J(hash));
+      descriptor.set("size", pj::J(static_cast<double>(bytes.size())));
+      inventory.set(name, std::move(descriptor));
+    }
+    manifest.set("files", std::move(inventory));
+
+    std::string canonical;
+    if (!dump_json(manifest, &canonical, &report.error))
+      return fail(report.error);
+    std::vector<uint8_t> canonical_bytes(canonical.begin(), canonical.end());
 
     std::vector<ZipWriteEntry> entries;
     entries.push_back({"mod.json", std::move(canonical_bytes)});
@@ -346,23 +376,36 @@ PackReport pack_directory(const PackOptions& options) {
     for (auto& [name, bytes] : files)
       entries.push_back({name, std::move(bytes)});
 
-    const fs::path temporary = options.output_path.string() + ".tmp";
-    fs::remove(temporary, ec);
-    if (!detail::write_zip(temporary, std::move(entries), &report.error))
+    fs::path staging_directory;
+    if (!detail::reserve_package_directory(options.output_path, ".pack-tmp-",
+                                           &staging_directory, &report.error))
       return fail(report.error);
-    fs::remove(options.output_path, ec);
-    fs::rename(temporary, options.output_path, ec);
-    if (ec) {
-      fs::remove(temporary, ec);
-      return fail("cannot install package: " + ec.message());
+    const fs::path temporary = staging_directory / "package";
+    const auto discard_staging = [&] {
+      std::error_code ignored;
+      fs::remove_all(staging_directory, ignored);
+    };
+    if (!detail::write_zip(temporary, std::move(entries), &report.error)) {
+      discard_staging();
+      return fail(report.error);
     }
 
+    // Hash the complete new archive before moving the published package.
     std::vector<uint8_t> archive;
-    if (!read_file(options.output_path, &archive, 512ull * 1024 * 1024, &report.error))
+    if (!read_file(temporary, &archive, 512ull * 1024 * 1024, &report.error)) {
+      discard_staging();
       return fail(report.error);
+    }
     report.archive_sha256 = sha256_hex(archive);
-    if (report.archive_sha256.empty())
+    if (report.archive_sha256.empty()) {
+      discard_staging();
       return fail("cannot hash package");
+    }
+    if (!detail::install_package_path(temporary, options.output_path, true, &report.error)) {
+      discard_staging();
+      return fail(report.error);
+    }
+    discard_staging();
     report.ok = true;
     return report;
   } catch (const std::exception& e) {

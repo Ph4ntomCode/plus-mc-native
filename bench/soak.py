@@ -618,6 +618,148 @@ class Bot:
             pass
 
 
+
+def summarize_generation(metrics, cpu_series, server_cpu_s, shutdown_at=None):
+    """Summarize world-store fill throughput and its CPU share.
+
+    `metrics` are the parsed metrics rows (each with an ``at`` epoch time and a
+    cumulative ``world_chunks_stored`` counter, or the older resident
+    ``world_chunks`` gauge).  Rows timestamped after `shutdown_at` are clamped to
+    the signal time: the server can print one final metrics line while shutting
+    down, and its columns belong to the fill but must not extend the wall-clock
+    window past the signal.  `cpu_fill_s` is the interpolated server CPU spent
+    only inside positive-gain intervals; when that cannot be established the
+    result says why in ``cpu_unavailable_reason`` and never falls back to the
+    run's total CPU.
+    """
+    counter = ("world_chunks_stored"
+               if any("world_chunks_stored" in m for m in metrics)
+               else "world_chunks")
+    rows = []
+    for m in metrics:
+        if counter not in m or "at" not in m:
+            continue
+        when = m["at"]
+        if shutdown_at is not None and when > shutdown_at:
+            when = shutdown_at
+        rows.append((when, int(m[counter])))
+    if len(rows) < 3:
+        return None
+    rows.sort(key=lambda row: row[0])
+    span_s = rows[-1][0] - rows[0][0]
+    if span_s <= 0:
+        return None
+    pairs = list(zip(rows, rows[1:]))
+    gain_pairs = [(earlier, later) for earlier, later in pairs
+                  if later[0] > earlier[0] and later[1] > earlier[1]]
+    if not gain_pairs:
+        return None
+    gains = [(later[1] - earlier[1], later[0] - earlier[0]) for earlier, later in gain_pairs]
+    gained = sum(columns for columns, _ in gains)
+    generating_s = sum(seconds for _, seconds in gains)
+    first_gain = min(earlier[0] for earlier, _ in gain_pairs)
+    last_gain = max(later[0] for _, later in gain_pairs)
+    fill_s = last_gain - rows[0][0]
+    busy = []
+    for m in metrics:
+        if "at" not in m:
+            continue
+        when = m["at"]
+        if shutdown_at is not None and when > shutdown_at:
+            when = shutdown_at
+        if first_gain <= when <= last_gain:
+            busy.append(m)
+    tps = [m["tps"] for m in busy if "tps" in m]
+
+    intervals = [{
+        "start": earlier[0],
+        "end": later[0],
+        "seconds": later[0] - earlier[0],
+        "columns": later[1] - earlier[1],
+    } for earlier, later in gain_pairs]
+
+    # CPU series: keep only usable numeric samples, sorted by timestamp.  The
+    # sampler thread and the shutdown sample can arrive out of order.
+    samples = []
+    for item in (cpu_series or []):
+        try:
+            when, value = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(when) and math.isfinite(value):
+            samples.append((when, value))
+    samples.sort(key=lambda sample: sample[0])
+    cpu_unavailable_reason = None
+    cpu_fill = None
+    if len(samples) < 2:
+        cpu_unavailable_reason = "not enough CPU samples"
+    else:
+        def cpu_at(when):
+            if when < samples[0][0] or when > samples[-1][0]:
+                return None
+            for i in range(len(samples) - 1):
+                t0, c0 = samples[i]
+                t1, c1 = samples[i + 1]
+                if when < t0 or when > t1:
+                    continue
+                if t1 <= t0:
+                    return c1
+                return c0 + (c1 - c0) * (when - t0) / (t1 - t0)
+            return samples[-1][1] if when == samples[-1][0] else None
+
+        total = 0.0
+        for earlier, later in gain_pairs:
+            start_cpu, end_cpu = cpu_at(earlier[0]), cpu_at(later[0])
+            if start_cpu is None or end_cpu is None:
+                total = None
+                cpu_unavailable_reason = "CPU samples do not bracket every generation interval"
+                break
+            if end_cpu < start_cpu:
+                total = None
+                cpu_unavailable_reason = "CPU time moved backwards during generation"
+                break
+            total += end_cpu - start_cpu
+        if total is not None:
+            cpu_fill = total
+            if cpu_fill <= 0:
+                cpu_unavailable_reason = "CPU time did not advance during generation"
+
+    per_second = []
+    for earlier, later in pairs:
+        if later[0] <= earlier[0]:
+            continue
+        per_second.append([round(later[0] - rows[0][0], 2), later[1] - earlier[1]])
+
+    return {
+        # Which metrics series this block read: the cumulative counter on a
+        # server that has it, the resident gauge on one that predates it.
+        "counter": counter,
+        "columns": gained,
+        "fill_seconds": round(fill_s, 2),
+        "columns_per_s": round(gained / fill_s, 2) if fill_s > 0 else None,
+        "generating_seconds": round(generating_s, 2),
+        "while_generating_per_s": (round(gained / generating_s, 2)
+                                   if generating_s > 0 else None),
+        "peak_per_s": round(max(columns / seconds for columns, seconds in gains), 1),
+        "tps_min": round(min(tps), 2) if tps else None,
+        "since_last_column_s": round(rows[-1][0] - last_gain, 2),
+        "first_sample_at": rows[0][0],
+        "last_sample_at": rows[-1][0],
+        "first_gain_at": first_gain,
+        "last_gain_at": last_gain,
+        "shutdown_at": shutdown_at,
+        "generation_intervals": intervals,
+        "cpu_s": server_cpu_s,
+        "cpu_samples": len(samples),
+        "cpu_series": [[when, value] for when, value in samples],
+        # The fill's own CPU seconds, summed over the positive-gain intervals
+        # rather than the run's total; a None value carries the reason.
+        "cpu_fill_s": round(cpu_fill, 3) if cpu_fill is not None else None,
+        "cpu_unavailable_reason": cpu_unavailable_reason,
+        "columns_per_cpu_s": (round(gained / cpu_fill, 2)
+                              if cpu_fill is not None and cpu_fill > 0 else None),
+        "per_second": per_second,
+    }
 def file_sha256(path):
     """The build a record is *about*, not the path it names.
 
@@ -1354,6 +1496,7 @@ def main():
     if proxy is not None:
         proxy.close()
 
+    shutdown_at = time.time()
     proc.send_signal(signal.SIGINT)
     # One more reading while the process is still alive but already shutting down:
     # a generated world's last column can land in the final second, and a sample
@@ -1419,106 +1562,7 @@ def main():
                 "n": len(values)}
 
     def generation_summary():
-        """How fast the world store filled, per second, off the metrics series.
-
-        The counter behind this is the store's cumulative `world_chunks_stored`
-        (src/core/metrics.h): the difference between two consecutive one-second
-        samples is exactly the columns stored in that second. The resident
-        `world_chunks` gauge cannot be used when the store has a budget, because
-        eviction holds it at its ceiling while the fill continues -- a cell that
-        stored 1,500 columns against a 1,024-column ceiling would read 1,024, and
-        one that evicts every second would read a fill of zero. Servers that
-        predate the key (and every record filed before it) fall back to the
-        gauge, which is exact when nothing is evicted; `counter` in the result
-        says which was read.
-
-        That rate is the number a join time cannot give: a cell that finishes
-        sooner because it generated less reads as an improvement, so the rate is
-        the throughput and the join time is an effect of it.
-
-        Two means are reported because they answer different questions: over the
-        fill (first sample to the last column, what a player waits through) and
-        over the seconds that actually generated (the same work with the idle tail
-        after every view is full excluded). `tps_min` is the tick rate while it
-        was happening — generation competes with the tick for one core — and
-        `columns_per_cpu_s` is the fill divided by the server's own CPU time
-        (`children_cpu_seconds`), the form that survives a shared box.
-        """
-        counter = ("world_chunks_stored"
-                   if any("world_chunks_stored" in m for m in metrics)
-                   else "world_chunks")
-        rows = [(m["at"], int(m[counter])) for m in metrics if counter in m]
-        if len(rows) < 3:
-            return None
-        span_s = rows[-1][0] - rows[0][0]
-        if span_s <= 0:
-            return None
-        pairs = list(zip(rows, rows[1:]))
-        gains = [(later[1] - earlier[1], later[0] - earlier[0]) for earlier, later in pairs
-                 if later[1] > earlier[1] and later[0] > earlier[0]]
-        if not gains:
-            return None
-        gained = sum(columns for columns, _ in gains)
-        generating_s = sum(seconds for _, seconds in gains)
-        last_gain = max(later[0] for earlier, later in pairs if later[1] > earlier[1])
-        first_gain = min(later[0] for earlier, later in pairs if later[1] > earlier[1])
-        fill_s = last_gain - rows[0][0]
-        busy = [m for m in metrics if first_gain <= m["at"] <= last_gain]
-        tps = [m["tps"] for m in busy if "tps" in m]
-
-        def cpu_at(when):
-            """The server's CPU seconds at `when`, between two samples."""
-            if len(cpu_series) < 2:
-                return None
-            before = [s for s in cpu_series if s[0] <= when]
-            after = [s for s in cpu_series if s[0] >= when]
-            if not before or not after:
-                return None
-            (t0, c0), (t1, c1) = before[-1], after[0]
-            if t1 <= t0:
-                return c1
-            return c0 + (c1 - c0) * (when - t0) / (t1 - t0)
-
-        cpu_fill = None
-        start_cpu, end_cpu = cpu_at(first_gain), cpu_at(last_gain)
-        if start_cpu is not None and end_cpu is not None and end_cpu > start_cpu:
-            cpu_fill = end_cpu - start_cpu
-        return {
-            # Which metrics series this block read: the cumulative counter on a
-            # server that has it, the resident gauge on one that predates it.
-            "counter": counter,
-            "columns": gained,
-            "fill_seconds": round(fill_s, 2),
-            "columns_per_s": round(gained / fill_s, 2) if fill_s > 0 else None,
-            "generating_seconds": round(generating_s, 2),
-            "while_generating_per_s": (round(gained / generating_s, 2)
-                                       if generating_s > 0 else None),
-            "peak_per_s": round(max(columns / seconds for columns, seconds in gains), 1),
-            "tps_min": round(min(tps), 2) if tps else None,
-            # How long the run went on after its last new column: a fill that
-            # finished with time to spare has a rate that is a plateau, one that
-            # was still going when the bots left is a lower bound.
-            "since_last_column_s": round(rows[-1][0] - last_gain, 2),
-            "cpu_s": server_cpu_s,
-            # How many one-second samples the fill's CPU share was read from: a
-            # zero here means the platform's `ps` never answered (see
-            # read_cpu_seconds), not that generation cost nothing.
-            "cpu_samples": len(cpu_series),
-            # The fill's own CPU seconds, taken between the two samples that
-            # bracket its first and last columns, rather than the run's total: a
-            # 45-second cell spends most of its life ticking a full view with
-            # nothing left to generate, and dividing by that would report the
-            # generation as cheaper the longer the bots were left standing.
-            "cpu_fill_s": round(cpu_fill, 3) if cpu_fill is not None else None,
-            "columns_per_cpu_s": (round(gained / cpu_fill, 2)
-                                  if cpu_fill else None),
-            # The series itself, so a record carries the per-second shape and not
-            # just its mean: [seconds since the first sample, columns generated
-            # in that second]. A generation that stalls for two seconds and then
-            # bursts has the same mean as a steady one and is a different run.
-            "per_second": [[round(later[0] - rows[0][0], 2), later[1] - earlier[1]]
-                           for earlier, later in pairs],
-        }
+        return summarize_generation(metrics, cpu_series, server_cpu_s, shutdown_at)
 
     def phase_stat(label, start, end):
         rows = [m for m in metrics if start <= m["at"] <= end]

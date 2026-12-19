@@ -44,6 +44,12 @@ vein entries are gone from the router), with the aquifer config in a top-level
 inlined. The fixtures, `worldgen_table.h` and the registry tables
 then all have to be regenerated, and `worldgen`, `worldgen-wire` and `worldgen-feature` re-pinned against the new dumps. The work is scoped in `convo/request_All_worldgen_263_redump.json` (open, blocked on the mapped jar); nothing of it has been started.
 
+## Installed templates
+
+The server looks for the installed 26.3 profile and jar in Dawn or the standard game directories, falling back to the 26.2 profile. To select a specific installation, set `PLUSMC_MINECRAFT_DIR` to its root before starting the server. The profile's client SHA-1 must match the archive (`e877b6a07acd633fb3bb475002175cec036e7b87` for 26.3, `2dc72797acbc1b63fc16a11c4ac393605f453754` for 26.2). The reader accepts strict ZIP32 archives only (no ZIP64, multi-disk archives, unsafe/duplicate names, overlapping records, hidden bytes, or local/central disagreement) and caps archives at 512 MiB, central directories at 64 MiB, entries at 128 MiB, and entry count at 65,534; the central directory is held in memory, while each entry is decoded and decompressed one bounded entry at a time. SHA-1 and CRC-32 are accidental-corruption and profile checks, not cryptographic authentication: treat an installed jar as trusted local input. Decoded template layouts live in a shared 4 MiB LRU cache (pieces and fossils together) and callers keep a shared snapshot alive across eviction; four reusable 2 MiB decode buffers are retained per process. The server reads NBT in memory and persists no decoded placements. If the profile is absent or invalid, the server warns and omits template structures and fossils. Restart after repairing the installation.
+
+The [installed template tests](evidence/launcher-13b/template-tests.log) cover the 26.2 layouts. The [missing installation run](evidence/launcher-13b/missing-game-tests.log) covers the ordinary feature, structure and loot suites with no usable game root.
+
 ## The four stages that are identical to 26.2
 
 | Stage | Port | What the fixtures pin |
@@ -257,8 +263,8 @@ chunks to compare:
 
 ```
 python3 tools/gen_worldgen_dump.py \
-    --jar build/_dl/boot/versions/26.2/server-26.2.jar \
-    --libraries build/_dl/boot/libraries --out /tmp/vanilla-seed1 \
+    --jar /path/to/installed/server/versions/26.2/server-26.2.jar \
+    --libraries /path/to/installed/server/libraries --out /tmp/vanilla-seed1 \
     --seed 1 --chunk 8 8 --chunk 7 8 --chunk 8 7 --chunk 7 7 --chunk 9 8 \
     --chunk 8 9 --chunk 9 9 --chunk 6 8 --chunk 6 9 --chunk 7 9
 ```
@@ -268,8 +274,8 @@ fixtures in the directory untouched:
 
 ```
 python3 tools/gen_worldgen_dump.py \
-    --jar build/_dl/boot/versions/26.2/server-26.2.jar \
-    --libraries build/_dl/boot/libraries --out tests/fixtures/worldgen \
+    --jar /path/to/installed/server/versions/26.2/server-26.2.jar \
+    --libraries /path/to/installed/server/libraries --out tests/fixtures/worldgen \
     --seed 42 --chunk 0 0 --chunk -1 -1 --stages carved
 ```
 

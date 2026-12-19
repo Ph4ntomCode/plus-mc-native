@@ -37,7 +37,10 @@ namespace {
 using mc::client::BlockAtlas;
 using mc::client::ContainerScreenStats;
 using mc::client::ContainerWindow;
+using mc::client::container_screen_panel_origin;
+using mc::client::container_screen_slot_at_frame;
 using mc::client::draw_container_screen;
+using mc::client::GuiTextures;
 using mc::client::ItemStack;
 using mc::client::PlayerInventory;
 using mc::client::read_container_close;
@@ -611,6 +614,55 @@ void test_furnace_band() {
         "a chest draws no furnace band even with four data slots");
 }
 
+void test_real_hit_test() {
+  const int stone = item("minecraft:stone");
+  std::string error;
+  ContainerWindow window;
+  check(read_open_screen(open_screen_literal(2, 2, "Chest"), &window, &error),
+        "the real hit-test opens a chest window");
+  std::vector<Slot> slots(63);
+  slots[0] = Slot{stone, 1};
+  PlayerInventory inventory;
+  check(read_container_content(content_body(2, 1, slots), &inventory, &error, &window),
+        "the real hit-test fills the chest window");
+  GuiTextures gui;
+  gui.generic_54.width = 256;
+  gui.generic_54.height = 256;
+  gui.generic_54.rgba.assign(256u * 256u * 4u, 0xFFu);
+
+  const int width = 640, height = 360;
+  int panel_left = 0, panel_top = 0;
+  check(container_screen_panel_origin(window, &gui, width, height, 1, &panel_left, &panel_top) &&
+            panel_left == 232 && panel_top == 96,
+        "the real chest panel origin is centred");
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 18 + 1, width, height,
+                                       1) == 0,
+        "the real hit-test finds chest slot 0");
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 8 * 18 + 1, 96 + 18 + 1,
+                                       width, height, 1) == 8,
+        "the real hit-test finds chest slot 8");
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 85 + 1, width, height,
+                                       1) == 27,
+        "the real hit-test finds player main slot 27");
+  check(container_screen_slot_at_frame(window, &gui, 232 + 8 + 1, 96 + 143 + 1, width, height,
+                                       1) == 54,
+        "the real hit-test finds hotbar slot 54");
+  check(container_screen_slot_at_frame(window, &gui, 232 + 2, 96 + 8 + 1, width, height, 1) == -1,
+        "the real hit-test misses the title band");
+
+  // GUI scale 2 uses the same panel origin and logical slot grid.
+  const int w2 = 854, h2 = 480;
+  check(container_screen_panel_origin(window, &gui, w2, h2, 2, &panel_left, &panel_top) &&
+            panel_left == 250 && panel_top == 72,
+        "the real chest panel origin scales");
+  check(container_screen_slot_at_frame(window, &gui, 250 + 8 * 2 + 1, 72 + 18 * 2 + 1, w2,
+                                       h2, 2) == 0,
+        "the real hit-test uses the scaled slot grid");
+  window.clear();
+  check(container_screen_slot_at_frame(window, &gui, 240, 114, width, height, 1) == -1,
+        "the hit-test misses a closed window");
+}
+
 void test_screen() {
   const int stone = item("minecraft:stone");
   const int dirt = item("minecraft:dirt");
@@ -677,6 +729,40 @@ void test_screen() {
   check(pixel_at(frame, width, left, hotbar_top) == 0xFF373737u,
         "the hotbar row is the last row of the screen");
 
+  // Hit-testing shares the exact fallback panel geometry: chest slot 0, the
+  // last chest slot, player main slot 27, the last hotbar slot 62, and no hit on
+  // the panel background or the gap between the main rows and hotbar.
+  int panel_left = 0, panel_top = 0;
+  check(container_screen_panel_origin(window, nullptr, width, height, 1, &panel_left, &panel_top) &&
+            panel_left == panel_x && panel_top == panel_y,
+        "the screen helper reports the fallback panel origin");
+  check(container_screen_slot_at_frame(window, nullptr, left + 1, body_top + 1, width, height, 1) == 0,
+        "the hit-test finds the first chest slot");
+  check(container_screen_slot_at_frame(window, nullptr, left + 8 * 20 + 1, body_top + 2 * 20 + 1,
+                                       width, height, 1) == 26,
+        "the hit-test finds the last chest slot");
+  check(container_screen_slot_at_frame(window, nullptr, left + 1, player_top + 1, width, height, 1) ==
+            27,
+        "the hit-test finds the first player main slot");
+  check(container_screen_slot_at_frame(window, nullptr, left + 8 * 20 + 1, hotbar_top + 1, width,
+                                       height, 1) == 62,
+        "the hit-test finds the last hotbar slot");
+  check(container_screen_slot_at_frame(window, nullptr, panel_x + 1, panel_y + 1, width, height,
+                                       1) == -1,
+        "the hit-test misses the panel title band");
+  check(container_screen_slot_at_frame(window, nullptr, left + 1, hotbar_top - 2, width, height,
+                                       1) == -1,
+        "the hit-test misses the gap above the hotbar");
+
+  // A hovered slot gets a visible outline in the fallback and is reported.
+  std::fill(frame.begin(), frame.end(), 0u);
+  ContainerScreenStats hovered;
+  draw_container_screen(frame.data(), width, height, window, atlas, &hovered,
+                        nullptr, 1, {}, 27, -1, -1, nullptr);
+  check(hovered.hovered_slot == 27, "the fallback screen reports its hovered slot");
+  check(pixel_at(frame, width, left, player_top) == 0xFFFFFFFFu,
+        "the fallback screen draws the hover outline");
+
   // A closed window draws nothing.
   window.clear();
   std::vector<std::uint32_t> blank(static_cast<std::size_t>(width) * height, 0);
@@ -684,6 +770,63 @@ void test_screen() {
   draw_container_screen(blank.data(), width, height, window, atlas, &none);
   check(!none.drawn && none.slots == 0 && none.pixels == 0,
         "a closed window draws no screen");
+}
+
+void test_real_panels() {
+  GuiTextures gui{};
+  auto make_image = [](mc::client::Image& image, int width, int height) {
+    image.width = width;
+    image.height = height;
+    image.rgba.assign(static_cast<std::size_t>(width) * height * 4, 0xFF);
+  };
+  make_image(gui.crafting_table, 176, 166);
+  make_image(gui.anvil, 176, 166);
+  make_image(gui.enchanting_table, 176, 166);
+  make_image(gui.beacon, 230, 219);
+  make_image(gui.loom, 176, 166);
+  make_image(gui.cartography_table, 176, 166);
+  make_image(gui.smithing, 176, 166);
+  make_image(gui.stonecutter, 176, 166);
+  make_image(gui.grindstone, 176, 166);
+  make_image(gui.crafter, 176, 166);
+
+  struct Case {
+    int menu;
+    int own;
+    int slot;
+    int x;
+    int y;
+    const char* name;
+  };
+  const Case cases[] = {
+      {12, 10, 0, 124, 35, "crafting table"},
+      {8, 3, 0, 27, 47, "anvil"},
+      {13, 2, 0, 15, 47, "enchanting table"},
+      {9, 1, 0, 136, 110, "beacon"},
+      {18, 4, 0, 13, 26, "loom"},
+      {23, 3, 0, 15, 15, "cartography table"},
+      {21, 4, 0, 8, 48, "smithing table"},
+      {24, 2, 0, 20, 33, "stonecutter"},
+      {15, 3, 0, 49, 19, "grindstone"},
+      {7, 10, 9, 134, 35, "crafter"},
+  };
+  const int width = 320;
+  const int height = 240;
+  const int scale = 2;
+  for (const Case& c : cases) {
+    ContainerWindow window;
+    window.window = 1;
+    window.menu_type = c.menu;
+    window.slots.assign(static_cast<std::size_t>(c.own + 36), ItemStack{});
+    int left = 0, top = 0;
+    check(container_screen_panel_origin(window, &gui, width, height, scale, &left, &top),
+          (std::string("real ") + c.name + " panel origin").c_str());
+    const int mouse_x = left + (c.x + 8) * scale;
+    const int mouse_y = top + (c.y + 8) * scale;
+    check(container_screen_slot_at_frame(window, &gui, mouse_x, mouse_y, width, height, scale) ==
+              c.slot,
+          (std::string("real ") + c.name + " slot hit-test at GUI scale 2").c_str());
+  }
 }
 
 } // namespace
@@ -697,7 +840,9 @@ int main() {
   test_cursor_item();
   test_container_data();
   test_furnace_band();
+  test_real_hit_test();
   test_screen();
+  test_real_panels();
   if (failures != 0) {
     std::printf("client container: %d check(s) failed\n", failures);
     return 1;

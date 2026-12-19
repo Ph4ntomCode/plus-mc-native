@@ -3,11 +3,14 @@ cmake_minimum_required(VERSION 3.24)
 project(plusmc
   VERSION 0.1.0
   DESCRIPTION "PlusMC — a fast, vanilla-faithful Minecraft server in C++"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Standalone authoring SDK: public headers only, with no engine linkage.
+add_subdirectory(sdk)
 
 # MSVC assumes the active code page for source files; the tree is UTF-8 (the
 # comments and log strings contain non-ASCII characters), and MinGW/clang
@@ -22,7 +25,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # ---------------------------------------------------------------------------
-# Phase 0 tool: vanilla-data (downloads + extracts Mojang's vanilla data)
+# Phase 0 tool: vanilla-data (reads installed server version metadata)
 # ---------------------------------------------------------------------------
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
@@ -33,14 +36,6 @@ add_executable(plusmc-vanilla-data
 
 target_include_directories(plusmc-vanilla-data PRIVATE tools/vanilla-data/src)
 target_link_libraries(plusmc-vanilla-data PRIVATE ZLIB::ZLIB)
-
-if(CURL_FOUND)
-  target_link_libraries(plusmc-vanilla-data PRIVATE CURL::libcurl)
-  target_compile_definitions(plusmc-vanilla-data PRIVATE HAVE_LIBCURL=1)
-  message(STATUS "vanilla-data: using libcurl for downloads")
-else()
-  message(STATUS "vanilla-data: libcurl not found — falling back to the 'curl' CLI")
-endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-vanilla-data PRIVATE -Wall -Wextra)
@@ -82,29 +77,34 @@ add_executable(plusmc-client
   client/asset_cache.cpp
   client/assets.cpp
   client/atlas.cpp
+  client/block_models.cpp
   client/chunk_data.cpp
   client/chunk_mesh.cpp
   client/chunk_store.cpp
   client/container_screen.cpp
+  client/container_input.cpp
   client/entity_store.cpp
   client/hotbar.cpp
   client/inventory.cpp
   client/main.cpp
+  client/mod_loader.cpp
   client/headless_client.cpp
+  client/companion.cpp
   client/raster.cpp
   client/menu.cpp
   client/picking.cpp
   client/pixel_font.cpp
   client/player.cpp
   client/png.cpp
-  client/sha1.cpp
   client/slot_draw.cpp
   client/window.cpp)
-target_link_libraries(plusmc-client PRIVATE plusmc-core ZLIB::ZLIB)
+target_link_libraries(plusmc-client PRIVATE plusmc-core plusmc-modapi plusmc-wasm-core ZLIB::ZLIB)
 # The vanilla asset loader parses the game's asset index with the same small
 # JSON reader the vanilla-data tool uses.
 target_include_directories(plusmc-client PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+  ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include)
+target_compile_definitions(plusmc-client PRIVATE PLUSMC_VERSION_STRING="${PROJECT_VERSION}")
 if(PLUSMC_SDL3_AVAILABLE)
   target_link_libraries(plusmc-client PRIVATE SDL3::SDL3)
   target_compile_definitions(plusmc-client PRIVATE PLUSMC_HAVE_SDL3=1)
@@ -122,8 +122,11 @@ endif()
 #   ./build/plusmc-mod verify addon.pmcmod --key addon.pub.pem
 # ---------------------------------------------------------------------------
 add_library(plusmc-modapi STATIC
+  src/modapi/abi_sync.cpp
+  src/modapi/mod_build.cpp
   src/modapi/mod_pack.cpp
   src/modapi/mod_package.cpp
+  src/modapi/mod_policy.cpp
   src/modapi/zip_archive.cpp
   src/modapi/zip_writer.cpp)
 target_include_directories(plusmc-modapi
@@ -141,6 +144,9 @@ endif()
 
 add_executable(plusmc-mod tools/plusmc_mod.cpp)
 target_link_libraries(plusmc-mod PRIVATE plusmc-modapi)
+# `plusmc-mod sync-headers` and `plusmc-mod build` locate sdk/abi/client_abi.rs
+# and the generated client header relative to the source tree by default.
+target_compile_definitions(plusmc-mod PRIVATE PLUSMC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-mod PRIVATE -Wall -Wextra)
 endif()
@@ -165,13 +171,30 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-launch PRIVATE -Wall -Wextra)
 endif()
 
-# The native launcher shell. `plusmc-launch` remains the headless engine;
-# `plusmc-launcher` is the window that reads the same preferences and will
-# eventually call that engine. The settings model is deliberately separate from
+# The desktop launcher and in-client server browser share the headless
+# plusmc-launch engine. The settings model is deliberately separate from
 # SDL so it can be tested on a machine without a display.
+add_library(plusmc-account STATIC launcher/account.cpp launcher/login_stream.cpp)
+set(PLUSMC_MICROSOFT_CLIENT_ID "" CACHE STRING "Public application ID for PlusMC Microsoft sign-in")
+if(PLUSMC_MICROSOFT_CLIENT_ID)
+  if(NOT PLUSMC_MICROSOFT_CLIENT_ID MATCHES "^[a-fA-F0-9-]+$")
+    message(FATAL_ERROR "Expected a Microsoft application ID")
+  endif()
+  target_compile_definitions(plusmc-account PRIVATE PLUSMC_MICROSOFT_CLIENT_ID="${PLUSMC_MICROSOFT_CLIENT_ID}")
+endif()
+target_include_directories(plusmc-account PUBLIC launcher PRIVATE tools/vanilla-data/src)
+target_link_libraries(plusmc-account PUBLIC plusmc-core)
+if(CURL_FOUND)
+  target_link_libraries(plusmc-account PRIVATE CURL::libcurl)
+  target_compile_definitions(plusmc-account PRIVATE HAVE_LIBCURL=1)
+endif()
+target_link_libraries(plusmc-client PRIVATE plusmc-account)
+target_link_libraries(plusmc-launch PRIVATE plusmc-account)
+
 add_library(plusmc-launcher-settings STATIC
   launcher/settings.cpp
   launcher/servers.cpp)
+target_link_libraries(plusmc-launch PRIVATE plusmc-launcher-settings)
 target_include_directories(plusmc-launcher-settings PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/launcher)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -179,12 +202,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 if(PLUSMC_SDL3_AVAILABLE)
+  target_sources(plusmc-client PRIVATE client/multiplayer.cpp client/singleplayer.cpp client/local_world.cpp launcher/app.cpp launcher/text.cpp)
+  target_link_libraries(plusmc-client PRIVATE plusmc-launcher-settings)
+  target_include_directories(plusmc-client PRIVATE client)
   add_executable(plusmc-launcher
     launcher/main.cpp
     launcher/app.cpp
     launcher/text.cpp
     client/pixel_font.cpp)
-  target_link_libraries(plusmc-launcher PRIVATE plusmc-launcher-settings SDL3::SDL3)
+  target_link_libraries(plusmc-launcher PRIVATE plusmc-launcher-settings plusmc-account SDL3::SDL3)
   target_include_directories(plusmc-launcher PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/launcher
     ${CMAKE_CURRENT_SOURCE_DIR}/client
@@ -205,6 +231,8 @@ if(PLUSMC_SDL3_AVAILABLE)
     pkg_check_modules(PLUSMC_FREETYPE QUIET IMPORTED_TARGET freetype2)
   endif()
   if(PLUSMC_FREETYPE_FOUND)
+    target_link_libraries(plusmc-client PRIVATE PkgConfig::PLUSMC_FREETYPE)
+    target_compile_definitions(plusmc-client PRIVATE PLUSMC_LAUNCHER_FREETYPE=1)
     target_link_libraries(plusmc-launcher PRIVATE PkgConfig::PLUSMC_FREETYPE)
     target_compile_definitions(plusmc-launcher PRIVATE PLUSMC_LAUNCHER_FREETYPE=1)
     message(STATUS "plusmc-launcher: using the platform UI face via FreeType")
@@ -627,11 +655,49 @@ endif()
 #   ./build/plusmc --plugins examples/greeter ...
 # ---------------------------------------------------------------------------
 add_library(plusmc-plugin-greeter MODULE examples/greeter/greeter.cpp)
+add_library(plusmc-plugin-frost MODULE examples/frost/frost.cpp)
+set_target_properties(plusmc-plugin-frost PROPERTIES PREFIX "" OUTPUT_NAME "frost")
+target_include_directories(plusmc-plugin-frost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 set_target_properties(plusmc-plugin-greeter PROPERTIES PREFIX "" OUTPUT_NAME "greeter")
 target_include_directories(plusmc-plugin-greeter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-plugin-greeter PRIVATE -Wall -Wextra)
 endif()
+
+# Real-server reload candidates cover failures after disk preflight succeeds.
+# The original plugin must remain usable when opening a module fails, the ABI
+# descriptor is rejected, on_load refuses, or on_enable throws.
+foreach(stage IN ITEMS load enable descriptor)
+  if(stage STREQUAL "load")
+    set(stage_id 1)
+  elseif(stage STREQUAL "enable")
+    set(stage_id 2)
+  else()
+    set(stage_id 3)
+  endif()
+  add_library(plusmc-plugin-reload-${stage} MODULE
+    tests/fixtures/reload_failure_plugin.cpp)
+  set_target_properties(plusmc-plugin-reload-${stage} PROPERTIES
+    PREFIX "" OUTPUT_NAME "native-reload-${stage}")
+  target_include_directories(plusmc-plugin-reload-${stage} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(plusmc-plugin-reload-${stage} PRIVATE
+    PMC_RELOAD_FAILURE_STAGE=${stage_id})
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-reload-${stage} PRIVATE -Wall -Wextra)
+  endif()
+endforeach()
+
+# A deliberately C-authored ABI consumer.  The public plugin header promises
+# a language-neutral C ABI; this fixture keeps that promise executable rather
+# than relying only on C++ examples.  It links nothing from the engine.
+add_library(plusmc-plugin-c-abi MODULE tests/fixtures/c_abi_plugin.c)
+set_target_properties(plusmc-plugin-c-abi PROPERTIES PREFIX "" OUTPUT_NAME "c-abi")
+target_include_directories(plusmc-plugin-c-abi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(plusmc-plugin-c-abi PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 
 # The seed set (docs/PLAN.md Phase 6: five or more example plugins). Each one
 # exercises a different part of ABI 1 and is small enough to read as a template.
@@ -657,6 +723,42 @@ endif()
 # ---------------------------------------------------------------------------
 include(CTest)
 if(BUILD_TESTING)
+  add_library(plusmc-plugin-api-contract MODULE tests/fixtures/api_contract_plugin.cpp)
+  set_target_properties(plusmc-plugin-api-contract PROPERTIES PREFIX "" OUTPUT_NAME "api-contract")
+  target_include_directories(plusmc-plugin-api-contract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-api-contract-test tests/plugin_api_contract_test.cpp)
+  target_link_libraries(plusmc-plugin-api-contract-test PRIVATE plusmc-core)
+  add_test(NAME plugin-api-contract
+    COMMAND plusmc-plugin-api-contract-test $<TARGET_FILE:plusmc-plugin-api-contract>
+            ${CMAKE_CURRENT_BINARY_DIR}/plugin-api-contract-run)
+  set_tests_properties(plugin-api-contract PROPERTIES LABELS "native;static" TIMEOUT 30)
+  # The engine-side half of the inventory and entity-damage contracts: every
+  # error code that is decided without a live player or entity.
+  add_executable(plusmc-plugin-write-contract-test tests/plugin_write_contract_test.cpp)
+  target_include_directories(plusmc-plugin-write-contract-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  # session.cpp references the live WASM host, so a test that calls into it
+  # needs the interpreter library as well as the core.
+  target_link_libraries(plusmc-plugin-write-contract-test PRIVATE plusmc-core plusmc-wasm-core)
+  add_test(NAME plugin-write-contract COMMAND plusmc-plugin-write-contract-test)
+  set_tests_properties(plugin-write-contract PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+  add_executable(plusmc-mod-package-install-test tests/mod_package_install_test.cpp)
+  target_include_directories(plusmc-mod-package-install-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(plusmc-mod-package-install-test PRIVATE plusmc-modapi)
+  add_test(NAME mod-package-install COMMAND plusmc-mod-package-install-test)
+  set_tests_properties(mod-package-install PROPERTIES LABELS "native;static" TIMEOUT 30)
+  add_executable(plusmc-mod-policy-test tests/mod_policy_test.cpp)
+  target_include_directories(plusmc-mod-policy-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(plusmc-mod-policy-test PRIVATE plusmc-modapi)
+  add_test(NAME mod-policy COMMAND plusmc-mod-policy-test)
+  set_tests_properties(mod-policy PROPERTIES LABELS "native;static" TIMEOUT 30)
+  add_executable(plusmc-core-arena-test tests/core_arena_test.cpp)
+  target_include_directories(plusmc-core-arena-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-core-arena-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME core-arena COMMAND plusmc-core-arena-test)
+  set_tests_properties(core-arena PROPERTIES LABELS "native;static" TIMEOUT 30)
   # The pre-velocity ABI fixture for `plugin_test.py` (see
   # tests/fixtures/old_player_plugin.cpp): a module that declares the original
   # `pmc_player` and `pmc_entity` prefixes, calls `player_get` and `entity_get`
@@ -681,6 +783,310 @@ if(BUILD_TESTING)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-plugin-oldhost PRIVATE -Wall -Wextra)
   endif()
+  # Lifecycle callbacks are cleanup-only except for registration in on_load;
+  # this fixture probes attempted registrations from enable/disable/unload.
+  add_library(plusmc-plugin-registration-lifecycle MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/registration_lifecycle_plugin.cpp)
+  set_target_properties(plusmc-plugin-registration-lifecycle PROPERTIES
+    PREFIX "" OUTPUT_NAME "registration-lifecycle")
+  target_include_directories(plusmc-plugin-registration-lifecycle PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-registration-lifecycle-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_registration_lifecycle_test.cpp)
+  target_link_libraries(plusmc-plugin-registration-lifecycle-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-registration-lifecycle PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-registration-lifecycle-test PRIVATE -Wall -Wextra)
+  endif()
+  # A held real plugin callback must finish before unload/reload lifecycle,
+  # module close, and registry purge. The test also proves new dispatches are
+  # refused once retirement begins, using condition-variable barriers rather
+  # than timing sleeps.
+  add_library(plusmc-plugin-inflight-lifecycle MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/inflight_lifecycle_plugin.cpp)
+  set_target_properties(plusmc-plugin-inflight-lifecycle PROPERTIES
+    PREFIX "" OUTPUT_NAME "inflight-lifecycle")
+  target_include_directories(plusmc-plugin-inflight-lifecycle PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-inflight-lifecycle-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_inflight_lifecycle_test.cpp)
+  target_link_libraries(plusmc-plugin-inflight-lifecycle-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-inflight-lifecycle PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-inflight-lifecycle-test PRIVATE -Wall -Wextra)
+  endif()
+  # Native named-permission fixture: exercises defaults, provider decisions,
+  # command denial before its handler, and cleanup without a joining client.
+  add_library(plusmc-plugin-permission-fixture MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/permission_plugin.cpp)
+  set_target_properties(plusmc-plugin-permission-fixture PROPERTIES
+    PREFIX "" OUTPUT_NAME "permission-fixture")
+  target_include_directories(plusmc-plugin-permission-fixture PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-permission-fixture PRIVATE -Wall -Wextra)
+  endif()
+  add_library(plusmc-plugin-player-op-level-fixture MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/player_op_level_plugin.cpp)
+  set_target_properties(plusmc-plugin-player-op-level-fixture PROPERTIES
+    PREFIX "" OUTPUT_NAME "player-op-level-fixture")
+  target_include_directories(plusmc-plugin-player-op-level-fixture PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-player-op-level-fixture PRIVATE -Wall -Wextra)
+  endif()
+  add_executable(plusmc-plugin-permission-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_permission_test.cpp)
+  target_link_libraries(plusmc-plugin-permission-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-permission-test PRIVATE -Wall -Wextra)
+  endif()
+  # Two native modules deliberately overlap an async callback with another
+  # plugin's lifecycle callback. The worker callback must retain its TLS owner
+  # instead of being attributed to the host-wide lifecycle pointer.
+  add_library(plusmc-plugin-async-context-a MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async_context_plugin.cpp)
+  set_target_properties(plusmc-plugin-async-context-a PROPERTIES
+    PREFIX "" OUTPUT_NAME "native-async-a")
+  target_compile_definitions(plusmc-plugin-async-context-a PRIVATE
+    PLUSMC_ASYNC_CONTEXT_PLUGIN_A=1)
+  target_include_directories(plusmc-plugin-async-context-a PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_library(plusmc-plugin-async-context-b MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async_context_plugin.cpp)
+  set_target_properties(plusmc-plugin-async-context-b PROPERTIES
+    PREFIX "" OUTPUT_NAME "native-async-b")
+  target_include_directories(plusmc-plugin-async-context-b PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-async-context-a PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-async-context-b PRIVATE -Wall -Wextra)
+  endif()
+  add_executable(plusmc-plugin-async-context-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_async_context_test.cpp)
+  target_link_libraries(plusmc-plugin-async-context-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-async-context-test PRIVATE -Wall -Wextra)
+  endif()
+  # A normal tick-thread scheduled task must be cancellable independently of
+  # the async worker queue exercised by plugin-loader and plugin-async-context.
+  add_library(plusmc-plugin-scheduler-cancel MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/scheduler_cancel_plugin.cpp)
+  set_target_properties(plusmc-plugin-scheduler-cancel PROPERTIES
+    PREFIX "" OUTPUT_NAME "scheduler-cancel")
+  target_include_directories(plusmc-plugin-scheduler-cancel PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-scheduler-cancel-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_scheduler_cancel_test.cpp)
+  target_link_libraries(plusmc-plugin-scheduler-cancel-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-scheduler-cancel PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-scheduler-cancel-test PRIVATE -Wall -Wextra)
+  endif()
+  # Cancellation is owner-scoped: one plugin cannot cancel another plugin's
+  # host-global task id, while a plugin can still cancel its own task.
+  add_library(plusmc-plugin-scheduler-owner-a MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/task_owner_a.cpp)
+  set_target_properties(plusmc-plugin-scheduler-owner-a PROPERTIES
+    PREFIX "" OUTPUT_NAME "owner-a")
+  target_include_directories(plusmc-plugin-scheduler-owner-a PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_library(plusmc-plugin-scheduler-owner-b MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/task_owner_b.cpp)
+  set_target_properties(plusmc-plugin-scheduler-owner-b PROPERTIES
+    PREFIX "" OUTPUT_NAME "owner-b")
+  target_include_directories(plusmc-plugin-scheduler-owner-b PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-scheduler-ownership-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_scheduler_ownership_test.cpp)
+  target_link_libraries(plusmc-plugin-scheduler-ownership-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-scheduler-owner-a PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-scheduler-owner-b PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-scheduler-ownership-test PRIVATE -Wall -Wextra)
+  endif()
+  # Retiring one plugin waits only for its own callbacks and preserves async
+  # work accepted from other modules sharing the worker.
+  add_library(plusmc-plugin-async-unload-owner MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async_unload_owner.cpp)
+  set_target_properties(plusmc-plugin-async-unload-owner PROPERTIES
+    PREFIX "" OUTPUT_NAME "unload-owner")
+  target_include_directories(plusmc-plugin-async-unload-owner PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_library(plusmc-plugin-async-unload-peer MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async_unload_peer.cpp)
+  set_target_properties(plusmc-plugin-async-unload-peer PROPERTIES
+    PREFIX "" OUTPUT_NAME "unload-peer")
+  target_include_directories(plusmc-plugin-async-unload-peer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-async-unload-isolation-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_async_unload_isolation_test.cpp)
+  target_link_libraries(plusmc-plugin-async-unload-isolation-test PRIVATE plusmc-core)
+  # Each event listener may set its own cancel bit, but may not alter the
+  # payload or cancelability seen by another plugin.
+  add_library(plusmc-plugin-event-envelope-mutator MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/event_envelope_plugin.cpp)
+  set_target_properties(plusmc-plugin-event-envelope-mutator PROPERTIES
+    PREFIX "" OUTPUT_NAME "event-envelope-mutator")
+  target_include_directories(plusmc-plugin-event-envelope-mutator PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(plusmc-plugin-event-envelope-mutator PRIVATE EVENT_ENVELOPE_MUTATOR)
+  add_library(plusmc-plugin-event-envelope-observer MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/event_envelope_plugin.cpp)
+  set_target_properties(plusmc-plugin-event-envelope-observer PROPERTIES
+    PREFIX "" OUTPUT_NAME "event-envelope-observer")
+  target_include_directories(plusmc-plugin-event-envelope-observer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-event-envelope-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_event_envelope_test.cpp)
+  target_link_libraries(plusmc-plugin-event-envelope-test PRIVATE plusmc-core)
+  add_library(plusmc-plugin-async-unload-dependent MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/async_unload_owner.cpp)
+  set_target_properties(plusmc-plugin-async-unload-dependent PROPERTIES
+    PREFIX "" OUTPUT_NAME "unload-dependent")
+  target_include_directories(plusmc-plugin-async-unload-dependent PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_definitions(plusmc-plugin-async-unload-dependent PRIVATE ASYNC_UNLOAD_DEPENDENT)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-async-unload-owner PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-async-unload-peer PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-async-unload-dependent PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-async-unload-isolation-test PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-event-envelope-mutator PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-event-envelope-observer PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-event-envelope-test PRIVATE -Wall -Wextra)
+  endif()
+  # Commands and event callbacks may queue tick-thread work. This fixture also
+  # proves unload purges a task before its module can be closed.
+  add_library(plusmc-plugin-scheduler-command MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/scheduler_command_plugin.cpp)
+  set_target_properties(plusmc-plugin-scheduler-command PROPERTIES
+    PREFIX "" OUTPUT_NAME "scheduler-command")
+  target_include_directories(plusmc-plugin-scheduler-command PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-scheduler-command-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_scheduler_command_test.cpp)
+  target_link_libraries(plusmc-plugin-scheduler-command-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-scheduler-command PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-scheduler-command-test PRIVATE -Wall -Wextra)
+  endif()
+  add_library(plusmc-plugin-config-roundtrip MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/config_roundtrip_plugin.cpp)
+  add_library(plusmc-plugin-command-tree MODULE tests/fixtures/command_tree_plugin.cpp)
+  set_target_properties(plusmc-plugin-command-tree PROPERTIES PREFIX "" OUTPUT_NAME "command-tree")
+  target_include_directories(plusmc-plugin-command-tree PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-command-tree-test tests/plugin_command_tree_test.cpp)
+  target_link_libraries(plusmc-plugin-command-tree-test PRIVATE plusmc-core)
+  add_library(plusmc-plugin-stack MODULE tests/fixtures/stack_plugin.cpp)
+  set_target_properties(plusmc-plugin-stack PROPERTIES PREFIX "" OUTPUT_NAME "stack-probe")
+  target_include_directories(plusmc-plugin-stack PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-stack-test tests/plugin_stack_test.cpp)
+  target_link_libraries(plusmc-plugin-stack-test PRIVATE plusmc-core)
+  add_executable(config-document-test tests/config_document_test.cpp)
+  target_link_libraries(config-document-test PRIVATE plusmc-core)
+  add_executable(inventory-save-test tests/inventory_save_test.cpp)
+  target_link_libraries(inventory-save-test PRIVATE plusmc-core)
+  add_executable(plusmc-native-sdk-test tests/native_sdk_test.cpp)
+  target_link_libraries(plusmc-native-sdk-test PRIVATE plusmc::sdk)
+  set_target_properties(plusmc-plugin-config-roundtrip PROPERTIES
+    PREFIX "" OUTPUT_NAME "config-roundtrip")
+  target_include_directories(plusmc-plugin-config-roundtrip PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-config-roundtrip PRIVATE -Wall -Wextra)
+  endif()
+  add_executable(plusmc-plugin-config-roundtrip-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_config_roundtrip_test.cpp)
+  target_link_libraries(plusmc-plugin-config-roundtrip-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-config-roundtrip-test PRIVATE -Wall -Wextra)
+  endif()
+  add_library(plusmc-plugin-config-retirement MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/config_retirement_plugin.cpp)
+  set_target_properties(plusmc-plugin-config-retirement PROPERTIES
+    PREFIX "" OUTPUT_NAME "config-retirement")
+  target_include_directories(plusmc-plugin-config-retirement PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-config-retirement-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_config_retirement_test.cpp)
+  target_link_libraries(plusmc-plugin-config-retirement-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-config-retirement PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-config-retirement-test PRIVATE -Wall -Wextra)
+  endif()
+  # The manifest ABI field must reject values that overflow uint32_t before
+  # they can wrap around and accidentally select a supported ABI.
+  add_executable(plusmc-plugin-manifest-api-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_manifest_api_test.cpp)
+  target_link_libraries(plusmc-plugin-manifest-api-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-manifest-api-test PRIVATE -Wall -Wextra)
+  endif()
+  add_library(plusmc-plugin-entity-visitor-contract MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/entity_visitor_contract_plugin.cpp)
+  set_target_properties(plusmc-plugin-entity-visitor-contract PROPERTIES
+    PREFIX "" OUTPUT_NAME "entity-visitor-contract")
+  target_include_directories(plusmc-plugin-entity-visitor-contract PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-entity-visitor-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_entities_visitor_test.cpp)
+  target_link_libraries(plusmc-plugin-entity-visitor-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-entity-visitor-contract PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-entity-visitor-test PRIVATE -Wall -Wextra)
+  endif()
+  # A plugin whose enable callback registers additional behavior and then
+  # throws must be removed without disabling unrelated plugins or enabling its
+  # dependents against a failed dependency.
+  add_library(plusmc-plugin-enable-failure MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/enable_failure_plugin.cpp)
+  set_target_properties(plusmc-plugin-enable-failure PROPERTIES
+    PREFIX "" OUTPUT_NAME "enable-failure")
+  target_include_directories(plusmc-plugin-enable-failure PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_library(plusmc-plugin-healthy-control MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/enable_failure_healthy_plugin.cpp)
+  set_target_properties(plusmc-plugin-healthy-control PROPERTIES
+    PREFIX "" OUTPUT_NAME "healthy-control")
+  target_include_directories(plusmc-plugin-healthy-control PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_library(plusmc-plugin-enable-dependent MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/enable_failure_dependent_plugin.cpp)
+  set_target_properties(plusmc-plugin-enable-dependent PROPERTIES
+    PREFIX "" OUTPUT_NAME "dependent-control")
+  target_include_directories(plusmc-plugin-enable-dependent PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_executable(plusmc-plugin-enable-failure-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_enable_failure_test.cpp)
+  target_link_libraries(plusmc-plugin-enable-failure-test PRIVATE plusmc-core)
+  add_executable(plusmc-plugin-lifecycle-dependency-recheck-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_lifecycle_dependency_recheck_test.cpp)
+  target_link_libraries(plusmc-plugin-lifecycle-dependency-recheck-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-enable-failure PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-healthy-control PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-enable-dependent PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-enable-failure-test PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-plugin-lifecycle-dependency-recheck-test PRIVATE -Wall -Wextra)
+  endif()
+  # Native event-dispatch benchmark: a real ABI module registers configurable
+  # listeners, and the executable measures Host::fire after loading it.
+  add_library(plusmc-plugin-dispatch-benchmark-fixture MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native_dispatch_benchmark.cpp)
+  set_target_properties(plusmc-plugin-dispatch-benchmark-fixture PROPERTIES
+    PREFIX "" OUTPUT_NAME "native-dispatch-benchmark")
+  target_include_directories(plusmc-plugin-dispatch-benchmark-fixture PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-dispatch-benchmark-fixture PRIVATE -Wall -Wextra)
+  endif()
+  add_executable(plusmc-native-dispatch-benchmark
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_dispatch_benchmark.cpp)
+  target_link_libraries(plusmc-native-dispatch-benchmark PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-native-dispatch-benchmark PRIVATE -Wall -Wextra)
+  endif()
   # The refuse-after-registering fixture: it registers a tick listener and a
   # command, then returns 1 from on_load. The host must purge both before it
   # closes the module, or the next tick calls into unmapped code. Testing-only.
@@ -690,6 +1096,17 @@ if(BUILD_TESTING)
   target_include_directories(plusmc-plugin-refusing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-plugin-refusing PRIVATE -Wall -Wextra)
+  endif()
+  # The truncated-descriptor fixture ends its allocation at the byte before
+  # the optional on_unload callback; a guard page catches out-of-bounds reads.
+  add_library(plusmc-plugin-truncated-descriptor MODULE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/truncated_plugin_descriptor.cpp)
+  set_target_properties(plusmc-plugin-truncated-descriptor PROPERTIES
+    PREFIX "" OUTPUT_NAME "truncated")
+  target_include_directories(plusmc-plugin-truncated-descriptor PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-plugin-truncated-descriptor PRIVATE -Wall -Wextra)
   endif()
   # Milestone A: NBT parser against the committed flat-world chunk fixture.
   add_executable(plusmc-nbt-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/nbt_fixture_test.cpp)
@@ -1366,6 +1783,25 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME worldgen-loot
     COMMAND plusmc-worldgen-loot-test)
+  foreach(suite feature structure loot)
+    add_test(NAME worldgen-${suite}-templates COMMAND plusmc-worldgen-${suite}-test --templates)
+    set_tests_properties(worldgen-${suite}-templates PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
+  add_executable(plusmc-installed-templates-test tests/installed_templates_test.cpp)
+  target_link_libraries(plusmc-installed-templates-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-installed-templates-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+  add_test(NAME installed-templates COMMAND plusmc-installed-templates-test)
+  set_tests_properties(installed-templates PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME installed-templates-adversarial
+           COMMAND plusmc-installed-templates-test --adversarial)
+  add_test(NAME installed-templates-cache
+           COMMAND plusmc-installed-templates-test --cache)
+  set_tests_properties(installed-templates-cache PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME installed-templates-missing COMMAND plusmc-installed-templates-test --missing)
+  set_tests_properties(installed-templates-missing PROPERTIES
+    ENVIRONMENT "PLUSMC_MINECRAFT_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-such-game-install")
+
 
   # Phase 4 milestone B: the engine's bridge to a living world — the light
   # section index a packet uses, which writes mark which chunks, what a relight
@@ -1396,6 +1832,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME light_relight_race
     COMMAND plusmc-light-relight-race-test)
+
+  add_executable(plusmc-view-chunk-cache-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/view_chunk_cache_test.cpp)
+  target_link_libraries(plusmc-view-chunk-cache-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-view-chunk-cache-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME view_chunk_cache
+    COMMAND plusmc-view-chunk-cache-test)
 
   # Phase 5 ordered item 4, the eviction half: the world store's chunk budget.
   # A population's view set is bounded by it (that is why the 40-bot spread-256
@@ -1569,6 +2014,22 @@ if(BUILD_TESTING)
   add_test(NAME protocol-ids
     COMMAND plusmc-protocol-ids-test)
 
+  add_executable(plusmc-local-world-test tests/local_world_test.cpp client/local_world.cpp
+    client/player.cpp client/chunk_store.cpp client/chunk_data.cpp client/inventory.cpp)
+  add_executable(plusmc-local-container-test tests/local_container_test.cpp client/local_world.cpp
+    client/player.cpp client/chunk_store.cpp client/chunk_data.cpp client/inventory.cpp)
+  target_include_directories(plusmc-local-container-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+  target_link_libraries(plusmc-local-container-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-local-container-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME local-container COMMAND plusmc-local-container-test)
+  target_include_directories(plusmc-local-world-test PRIVATE src client)
+  target_link_libraries(plusmc-local-world-test PRIVATE plusmc-core)
+  add_test(NAME singleplayer COMMAND plusmc-local-world-test)
+
   # 14B step 4: the client's movement model (walk/sprint, jump, gravity and
   # AABB contact against the decoded spawn batch). Pure C++, no SDL or server.
   # player.cpp carries both block_solid_at overloads (the raw chunk vector and
@@ -1595,15 +2056,58 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_store.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_mesh.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_data.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/asset_cache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/block_models.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_stream_test.cpp)
   target_link_libraries(plusmc-client-stream-test PRIVATE plusmc-core)
   target_include_directories(plusmc-client-stream-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/client)
+    ${CMAKE_CURRENT_SOURCE_DIR}/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(plusmc-client-stream-test PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME client-stream COMMAND plusmc-client-stream-test)
+
+  # Phase 14D block-model loader: synthetic JSON fixtures pin uvlock, rotated
+  # element face normals, and the mesher's modeless fallbacks. The test builds
+  # its own synthetic jar/cache; it reads no installed game assets.
+  add_executable(plusmc-client-models-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_store.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_mesh.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/chunk_data.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/asset_cache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/block_models.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_models_test.cpp)
+  target_link_libraries(plusmc-client-models-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-client-models-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-models-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-models COMMAND plusmc-client-models-test)
+  # Client loader lifecycle events: SERVER_JOIN/LEAVE, TICK and frame events
+  # reach a real ABI 1 module, and the local player name persists correctly.
+  add_library(plusmc-client-event-mod MODULE tests/fixtures/client_event_mod.cpp)
+  set_target_properties(plusmc-client-event-mod PROPERTIES PREFIX "" OUTPUT_NAME "client-event-mod")
+  target_include_directories(plusmc-client-event-mod PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include)
+  add_executable(plusmc-client-mods-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/mod_loader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/client/pixel_font.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_mod_events_test.cpp)
+  target_include_directories(plusmc-client-mods-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/sdk/include)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-client-event-mod PRIVATE -Wall -Wextra)
+    target_compile_options(plusmc-client-mods-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME client-mod-events
+    COMMAND plusmc-client-mods-test $<TARGET_FILE:plusmc-client-event-mod>)
+  set_tests_properties(client-mod-events PROPERTIES LABELS "static" TIMEOUT 60)
 
   # 14C's first slice: the crosshair's pick (faces, cursor, reach, a chunk seam)
   # and the cell writes a block update applies (a change, a no-op, an appended
@@ -1678,8 +2182,263 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME client-container COMMAND plusmc-client-container-test)
 
+  # docs/PAPER_100_PLAN.md §2.3/§2.4: the bridge handle table (fail-closed
+  # uint64 handles with generations) and WorldSync (queued block writes,
+  # day time, weather) over the projection cache.
+  add_executable(bridge-handle-table-test tests/handle_table_test.cpp)
+  target_include_directories(bridge-handle-table-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(bridge-handle-table-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME bridge-handle-table COMMAND bridge-handle-table-test)
+
+  add_executable(bridge-world-sync-test tests/world_sync_test.cpp)
+  target_include_directories(bridge-world-sync-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(bridge-world-sync-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME bridge-world-sync COMMAND bridge-world-sync-test)
+
   find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_EXECUTABLE)
+    add_test(NAME soak-generation-summary
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/soak_generation_summary_test.py)
+    set_tests_properties(soak-generation-summary PROPERTIES LABELS "static")
+  endif()
   if(Python3_Interpreter_FOUND)
+    add_executable(bridge-jvm-host-test tests/bridge_jvm_host_test.cpp)
+    target_link_libraries(bridge-jvm-host-test PRIVATE plusmc-jvm-host)
+    if(PLUSMC_HAS_JVM)
+      add_dependencies(bridge-jvm-host-test plusmc-bridge-java)
+      # JNI's include directory identifies a real JDK even on macOS, where
+      # /usr/bin/javac can be a launcher rather than a symlink into the JDK.
+      get_filename_component(PLUSMC_TEST_JDK "${JAVA_INCLUDE_PATH}" DIRECTORY)
+      add_test(NAME bridge-jvm
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_jvm_test.py
+                $<TARGET_FILE:bridge-jvm-host-test> "${PLUSMC_TEST_JDK}"
+                "${PLUSMC_BRIDGE_JAR}" "${Java_JAVAC_EXECUTABLE}" "${Java_JAR_EXECUTABLE}")
+      add_test(NAME bridge-java
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_java_test.py
+                "${Java_JAVAC_EXECUTABLE}" "${Java_JAVA_EXECUTABLE}" "${PLUSMC_BRIDGE_JAR}")
+      add_test(NAME bridge-jvm-startup
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_jvm_startup_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                "${PLUSMC_TEST_JDK}" "${PLUSMC_BRIDGE_JAR}")
+      add_test(NAME bridge-plugin-lifecycle
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_plugin_lifecycle_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                "${PLUSMC_TEST_JDK}" "${PLUSMC_BRIDGE_JAR}")
+      set_tests_properties(bridge-jvm bridge-java bridge-jvm-startup bridge-plugin-lifecycle
+        PROPERTIES LABELS "static" TIMEOUT 180)
+      # Slice 2: real Paper boots in-process with no listener. The test needs a
+      # Paper runtime prepared by one paperclip run; elsewhere it SKIPs (77).
+      add_test(NAME bridge-headless-boot
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_headless_boot_test.py)
+      set_tests_properties(bridge-headless-boot PROPERTIES
+        LABELS "static" TIMEOUT 300 SKIP_RETURN_CODE 77)
+      # Slice 10 groundwork: the event matrix is generated from the pinned
+      # paper-api JAR, not typed by hand.
+      add_test(NAME paper-event-matrix
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_event_matrix_test.py)
+      set_tests_properties(paper-event-matrix PROPERTIES
+        LABELS "static" TIMEOUT 180 SKIP_RETURN_CODE 77)
+      # M1: the unmodified MiniMOTD JAR on the in-process boot.
+      add_test(NAME paper-anchor-minimotd
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_anchor_minimotd_test.py)
+      set_tests_properties(paper-anchor-minimotd PROPERTIES
+        LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+      # Slice 6: Bukkit scheduler tasks on the real Paper tick in the boot.
+      add_test(NAME bridge-scheduler
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_scheduler_test.py)
+      set_tests_properties(bridge-scheduler PROPERTIES
+        LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+      # Slice 2b: the same boot through +MC's JvmHost, not a standalone driver.
+      if(TARGET plusmc-paper-host)
+        add_test(NAME bridge-jvm-paper
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_jvm_paper_test.py
+                  --host $<TARGET_FILE:plusmc-paper-host>
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
+        set_tests_properties(bridge-jvm-paper PROPERTIES
+          LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+        # M1 network arm: a real status client sees MiniMOTD's MOTD through the
+        # Paper ping event, while Paper still owns no listener.
+        add_test(NAME paper-motd-live
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_motd_live_test.py
+                  --host $<TARGET_FILE:plusmc-paper-host>
+                  --server $<TARGET_FILE:plusmc>
+                  --data ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
+        set_tests_properties(paper-motd-live PROPERTIES
+          LABELS "static" TIMEOUT 600 SKIP_RETURN_CODE 77)
+        # M1 listener arm: a real protocol client logs in to Paper's own
+        # loopback listener and a loaded plugin observes PlayerJoinEvent, beside
+        # unmodified MiniMOTD. This proves Paper's join path, not the bridge's.
+        add_test(NAME paper-listener-join
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_listener_join_test.py
+                  --host $<TARGET_FILE:plusmc-paper-host>
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
+        set_tests_properties(paper-listener-join PROPERTIES
+          LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+        # M1 bridge join arm: the production plusmc server boots Paper with no
+        # listener, a real +MC client joins, and Paper's PlayerJoinEvent fires
+        # for that player. MiniMOTD stays loaded throughout.
+        add_test(NAME paper-bridge-join
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_bridge_join_test.py
+                  --host $<TARGET_FILE:plusmc>
+                  --data ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
+        set_tests_properties(paper-bridge-join PROPERTIES
+          LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+        # M2 command arm: a real +MC client runs unmodified MiniMOTD and
+        # EssentialsX commands through the bridge and receives their replies.
+        add_test(NAME paper-bridge-command
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_bridge_command_test.py
+                  --host $<TARGET_FILE:plusmc>
+                  --data ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  --bridge-jar "${PLUSMC_BRIDGE_JAR}"
+                  --evidence ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/paper/minimotd-2.2.5-bridge-command.json)
+        set_tests_properties(paper-bridge-command PROPERTIES
+          LABELS "static" TIMEOUT 500 SKIP_RETURN_CODE 77)
+      endif()
+      # Slice 7: plugin commands and suggestions through Paper's command map.
+      add_test(NAME bridge-commands
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge_commands_test.py)
+      set_tests_properties(bridge-commands PROPERTIES
+        LABELS "static" TIMEOUT 400 SKIP_RETURN_CODE 77)
+      # M2 probe: the unmodified EssentialsX JAR enables on the boot.
+      add_test(NAME paper-anchor-essentials
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_anchor_essentials_test.py)
+      set_tests_properties(paper-anchor-essentials PROPERTIES
+        LABELS "static" TIMEOUT 500 SKIP_RETURN_CODE 77)
+    else()
+      add_test(NAME bridge-jvm-stub COMMAND bridge-jvm-host-test stub)
+      set_tests_properties(bridge-jvm-stub PROPERTIES LABELS "static" TIMEOUT 30)
+    endif()
+    # Phase 6's frozen native-plugin ABI gate: run the baseline checker and
+    # its negative tests through CTest as well as the standalone CI job. This
+    # keeps the ABI policy in the ordinary plugin test set, including local
+    # builds that do not load a client or any vanilla data.
+    add_test(NAME plugin-abi
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_abi_test.py)
+    set_tests_properties(plugin-abi PROPERTIES LABELS "static")
+    add_test(NAME native-acceptance-report
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_acceptance_report_test.py)
+    set_tests_properties(native-acceptance-report PROPERTIES LABELS "static")
+    add_test(NAME native-ci-gate-report
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_ci_gate_test.py)
+    set_tests_properties(native-ci-gate-report PROPERTIES LABELS "native;static")
+    add_test(NAME native-toolchain
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_toolchain_test.py)
+    set_tests_properties(native-toolchain PROPERTIES LABELS "native;static")
+    add_test(NAME native-sdk-docs
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_docs_test.py)
+    add_custom_target(native-sdk-docs
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build_native_docs.py
+              --output ${CMAKE_CURRENT_BINARY_DIR}/native-sdk-docs
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      COMMENT "Build the offline native SDK documentation")
+    set_tests_properties(native-sdk-docs PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME native-sdk COMMAND plusmc-native-sdk-test)
+    set_tests_properties(native-sdk PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME config-document COMMAND config-document-test)
+    set_tests_properties(config-document PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME inventory-save COMMAND inventory-save-test)
+    set_tests_properties(inventory-save PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME plugin-command-tree
+      COMMAND plusmc-plugin-command-tree-test $<TARGET_FILE:plusmc-plugin-command-tree>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-command-tree-run)
+    set_tests_properties(plugin-command-tree PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME plugin-stack
+      COMMAND plusmc-plugin-stack-test $<TARGET_FILE:plusmc-plugin-stack>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-stack-run)
+    set_tests_properties(plugin-stack PROPERTIES LABELS "native;static" TIMEOUT 30)
+    add_test(NAME plugin-permission
+      COMMAND plusmc-plugin-permission-test
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-permission-run
+              $<TARGET_FILE:plusmc-plugin-permission-fixture>)
+    set_tests_properties(plugin-permission PROPERTIES LABELS "static")
+    add_test(NAME plugin-async-context
+      COMMAND plusmc-plugin-async-context-test
+              $<TARGET_FILE:plusmc-plugin-async-context-a>
+              $<TARGET_FILE:plusmc-plugin-async-context-b>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-async-context-run)
+    set_tests_properties(plugin-async-context PROPERTIES LABELS "static" TIMEOUT 30)
+    add_test(NAME plugin-scheduler-cancel
+      COMMAND plusmc-plugin-scheduler-cancel-test
+              $<TARGET_FILE:plusmc-plugin-scheduler-cancel>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-scheduler-cancel-run)
+    set_tests_properties(plugin-scheduler-cancel PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-scheduler-ownership
+      COMMAND plusmc-plugin-scheduler-ownership-test
+              $<TARGET_FILE:plusmc-plugin-scheduler-owner-a>
+              $<TARGET_FILE:plusmc-plugin-scheduler-owner-b>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-scheduler-ownership-run)
+    set_tests_properties(plugin-scheduler-ownership PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-async-unload-isolation
+      COMMAND plusmc-plugin-async-unload-isolation-test
+              $<TARGET_FILE:plusmc-plugin-async-unload-owner>
+              $<TARGET_FILE:plusmc-plugin-async-unload-peer>
+              $<TARGET_FILE:plusmc-plugin-async-unload-dependent>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-async-unload-isolation-run)
+    set_tests_properties(plugin-async-unload-isolation PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-event-envelope
+      COMMAND plusmc-plugin-event-envelope-test
+              $<TARGET_FILE:plusmc-plugin-event-envelope-mutator>
+              $<TARGET_FILE:plusmc-plugin-event-envelope-observer>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-event-envelope-run)
+    set_tests_properties(plugin-event-envelope PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-scheduler-command
+      COMMAND plusmc-plugin-scheduler-command-test
+              $<TARGET_FILE:plusmc-plugin-scheduler-command>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-scheduler-command-run)
+    set_tests_properties(plugin-scheduler-command PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-config-roundtrip
+      COMMAND plusmc-plugin-config-roundtrip-test
+              $<TARGET_FILE:plusmc-plugin-config-roundtrip>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-config-roundtrip-run)
+    set_tests_properties(plugin-config-roundtrip PROPERTIES LABELS "static" TIMEOUT 30)
+    add_test(NAME plugin-config-retirement
+      COMMAND plusmc-plugin-config-retirement-test
+              $<TARGET_FILE:plusmc-plugin-config-retirement>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-config-retirement-run)
+    set_tests_properties(plugin-config-retirement PROPERTIES
+                         LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-manifest-api
+      COMMAND plusmc-plugin-manifest-api-test
+              $<TARGET_FILE:plusmc-plugin-greeter>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-manifest-api-run)
+    set_tests_properties(plugin-manifest-api PROPERTIES LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-entity-visitor-contract
+      COMMAND plusmc-plugin-entity-visitor-test
+              $<TARGET_FILE:plusmc-plugin-entity-visitor-contract>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-entity-visitor-contract-run)
+    set_tests_properties(plugin-entity-visitor-contract PROPERTIES
+                         LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-enable-failure
+      COMMAND plusmc-plugin-enable-failure-test
+              $<TARGET_FILE:plusmc-plugin-enable-failure>
+              $<TARGET_FILE:plusmc-plugin-healthy-control>
+              $<TARGET_FILE:plusmc-plugin-enable-dependent>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-enable-failure-run)
+    set_tests_properties(plugin-enable-failure PROPERTIES LABELS "static" TIMEOUT 30)
+    add_test(NAME plugin-lifecycle-dependency-recheck
+      COMMAND plusmc-plugin-lifecycle-dependency-recheck-test
+              $<TARGET_FILE:plusmc-plugin-healthy-control>
+              $<TARGET_FILE:plusmc-plugin-enable-dependent>
+              ${CMAKE_CURRENT_BINARY_DIR}/plugin-lifecycle-dependency-recheck-run)
+    set_tests_properties(plugin-lifecycle-dependency-recheck PROPERTIES
+                         LABELS "plugin;native;static" TIMEOUT 30)
+    add_test(NAME plugin-dispatch-benchmark
+      COMMAND plusmc-native-dispatch-benchmark
+              $<TARGET_FILE:plusmc-plugin-dispatch-benchmark-fixture>
+              ${CMAKE_CURRENT_BINARY_DIR}/native-dispatch-benchmark-smoke.json
+              10000 5 1000)
+    set_tests_properties(plugin-dispatch-benchmark PROPERTIES LABELS "static;benchmark")
     # The wire client's transcript layer (tests/wire_client.py): record a run's
     # packets to a file, replay them without a server. No binary, no fixtures.
     add_test(NAME transcript
@@ -1736,9 +2495,7 @@ if(BUILD_TESTING)
     # The debug preview's block textures come from Java client assets, not from
     # the server. This gate resolves every block state through the source's
     # blockstates/models and compares the preview's sampled texels with the
-    # source PNGs. The default source is the newest prepared tree (or a client
-    # jar); the 26.2 variant scores that tree's own block-state subset. Mojang's
-    # data is gitignored, so a machine without it skips (77).
+    # source PNGs. Each version reads its own installed profile or skips.
     add_test(NAME block-texture-parity
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_texture_parity_test.py
@@ -1749,7 +2506,7 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/block_texture_parity_test.py
               --repo "${CMAKE_CURRENT_SOURCE_DIR}"
-              --assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.2/assets")
+              --version 26.2)
     set_tests_properties(block-texture-parity-26.2 PROPERTIES
                          LABELS "static" SKIP_RETURN_CODE 77)
     # Real model boxes: a bottom slab and bottom stair must let a ray through
@@ -1771,36 +2528,27 @@ if(BUILD_TESTING)
     add_test(NAME item-texture-parity-26.2
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/item_texture_parity_test.py
-              --assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/26.2/assets")
+              --version 26.2)
     set_tests_properties(item-texture-parity-26.2 PROPERTIES
                          LABELS "static" SKIP_RETURN_CODE 77)
-    # The local-only prepare step: extract the client jar's asset tree and the
-    # matching game asset store (sounds included) into data/vanilla/<version>/
-    # assets. The test uses a synthetic jar/index and needs no Mojang files.
+    # A synthetic installation verifies the metadata-only asset audit.
     add_test(NAME vanilla-assets
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/vanilla_assets_test.py)
     set_tests_properties(vanilla-assets PROPERTIES LABELS "static")
-    # The client's own prepared cache (`docs/PHASE14.md` §4 step 1): preparation
-    # writes a versioned, hash-indexed tree, the frame loop reads only that tree,
-    # and an absent or edited cache degrades to the generated art. A synthetic
-    # jar and asset store stand in for the player's copy.
+    # Verify that the client persists only metadata and rechecks the installation.
     add_test(NAME asset-cache
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/asset_cache_test.py
               $<TARGET_FILE:plusmc-client>)
     set_tests_properties(asset-cache PROPERTIES LABELS "static")
-    # 14B step 2: the block atlas built from that cache — a 16x16 grid with a mip
-    # chain, drawn one texel per pixel and as the scene's ground, with the jar
-    # deleted first so only the cache can be its source.
+    # Compare in-memory atlas and mip digests with synthetic installed textures.
     add_test(NAME asset-atlas
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/asset_atlas_test.py
               $<TARGET_FILE:plusmc-client>)
     set_tests_properties(asset-atlas PROPERTIES LABELS "static")
-    # 14B step 3: the spawn chunk batch decoded off the wire, meshed into per-face
-    # quads from the cache's atlas and drawn in first person from the server's
-    # synchronise-position camera, with the install deleted first.
+    # Mesh a spawn batch using the synthetic installation.
     add_test(NAME world-mesh
       COMMAND ${Python3_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_mesh_test.py
@@ -1936,8 +2684,9 @@ if(BUILD_TESTING)
     if(TARGET plusmc)
       # End-to-end player session: real login/chunk/block packets, break and
       # place-back, the rendered frames and the live inventory sheet. The test
-      # checks every artifact and enforces a fixed wall-clock budget, so this
-      # stays a smoke rather than a screenshot benchmark.
+      # checks every artifact and fails a run whose server tick count stops
+      # moving, so a loaded suite only makes it longer while a hang still
+      # fails.
       add_test(NAME player-session-smoke
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_smoke_test.py
@@ -1955,22 +2704,17 @@ if(BUILD_TESTING)
       set_tests_properties(player-session-smoke-negative PROPERTIES
                            LABELS "smoke" RUN_SERIAL TRUE
                            SKIP_RETURN_CODE 77 TIMEOUT 300)
-      # The same preview smoke against each prepared local asset tree. These
-      # are opt-in by data: the trees are git-ignored and only registered when
-      # `tools/vanilla_assets.py` has prepared them. Each test sets
-      # PLUSMC_ASSETS so it cannot silently fall back to the other release's
-      # tree (or a cached jar).
+      # Opt in with an installed Java Edition root. Do not use extracted trees.
       foreach(version IN ITEMS 26.2 26.3)
-        set(preview_assets "${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla/${version}/assets")
-        if(EXISTS "${preview_assets}/minecraft/blockstates"
-           AND EXISTS "${preview_assets}/minecraft/models")
+        set(preview_assets "$ENV{PLUSMC_MINECRAFT_DIR}/versions/${version}/${version}.jar")
+        if(DEFINED ENV{PLUSMC_MINECRAFT_DIR} AND EXISTS "${preview_assets}")
           add_test(NAME preview-smoke-${version}
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/player_session_smoke_test.py
                     $<TARGET_FILE:plusmc>)
           set_tests_properties(preview-smoke-${version} PROPERTIES
                                LABELS "smoke;preview" RUN_SERIAL TRUE
-                               ENVIRONMENT "PLUSMC_ASSETS=${preview_assets}"
+                               ENVIRONMENT "PLUSMC_CLIENT_JAR=${preview_assets}"
                                SKIP_RETURN_CODE 77 TIMEOUT 600)
         endif()
       endforeach()
@@ -2053,7 +2797,7 @@ if(BUILD_TESTING)
       # proves a plugin that registers and then refuses on_load is purged
       # before its module is closed.
       if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-oldhost
-         AND TARGET plusmc-plugin-refusing)
+         AND TARGET plusmc-plugin-refusing AND TARGET plusmc-plugin-truncated-descriptor)
         add_test(NAME plugin-loader
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_loader_test.py
@@ -2063,8 +2807,192 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-plugin-oldhost>
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml
                   $<TARGET_FILE:plusmc-plugin-refusing>
-                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/refusing_plugin.toml)
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/refusing_plugin.toml
+                  $<TARGET_FILE:plusmc-plugin-truncated-descriptor>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/truncated_plugin_descriptor.toml)
       endif()
+      if(TARGET plusmc-plugin-registration-lifecycle)
+        add_test(NAME plugin-registration-lifecycle
+          COMMAND $<TARGET_FILE:plusmc-plugin-registration-lifecycle-test>
+                  $<TARGET_FILE:plusmc-plugin-registration-lifecycle>
+                  ${CMAKE_CURRENT_BINARY_DIR}/registration-lifecycle-run)
+        set_tests_properties(plugin-registration-lifecycle PROPERTIES LABELS "plugin;native")
+      endif()
+      if(TARGET plusmc-plugin-inflight-lifecycle)
+        add_test(NAME plugin-inflight-lifecycle
+          COMMAND $<TARGET_FILE:plusmc-plugin-inflight-lifecycle-test>
+                  $<TARGET_FILE:plusmc-plugin-inflight-lifecycle>
+                  ${CMAKE_CURRENT_BINARY_DIR}/inflight-lifecycle-run)
+        set_tests_properties(plugin-inflight-lifecycle PROPERTIES
+          LABELS "plugin;native;static" TIMEOUT 30)
+      endif()
+      # A standalone C11 consumer is compiled at test time with the configured
+      # C compiler, then loaded through the same real-server path.  The CMake
+      # module target above separately keeps the public header in the normal
+      # build graph; this test records source/header/module hashes as evidence.
+      if(TARGET plusmc-plugin-c-abi)
+        add_test(NAME plugin-c-abi
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_c_abi_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/c_abi_plugin.c
+                  ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginapi/plugin.h
+                  ${CMAKE_CURRENT_SOURCE_DIR}/src
+                  ${CMAKE_C_COMPILER}
+                  ${CMAKE_CURRENT_BINARY_DIR}/native-c-abi-evidence.json)
+        set_tests_properties(plugin-c-abi PROPERTIES LABELS "plugin;native;abi"
+                             TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+      endif()
+      add_test(NAME plugin-native-command-tree
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_command_tree_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                $<TARGET_FILE:plusmc-plugin-command-tree>
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-command-tree.json)
+      set_tests_properties(plugin-native-command-tree PROPERTIES
+        LABELS "native;integration" TIMEOUT 180 RUN_SERIAL TRUE)
+      add_test(NAME plugin-native-player-damage
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_player_damage_event_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-player-damage.json)
+      set_tests_properties(plugin-native-player-damage PROPERTIES
+        LABELS "native;integration" TIMEOUT 180 RUN_SERIAL TRUE)
+      add_test(NAME native-stack
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_stack_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-stack.json)
+      set_tests_properties(native-stack PROPERTIES
+        LABELS "native;integration" TIMEOUT 180 RUN_SERIAL TRUE)
+      add_test(NAME native-sdk-install
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_sdk_install_test.py
+                $<TARGET_FILE:plusmc> ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_C_COMPILER} ${CMAKE_CXX_COMPILER} ${CMAKE_COMMAND})
+      set_tests_properties(native-sdk-install PROPERTIES
+        LABELS "native;integration" TIMEOUT 180 RUN_SERIAL TRUE)
+      # Optional second-toolchain gate: explicitly select a C compiler whose
+      # version identity differs from the actual server C++ compiler. Missing
+      # or identical compilers fail this gate rather than silently skipping.
+      set(PLUSMC_NATIVE_ACCEPTANCE_C_COMPILER "" CACHE FILEPATH
+          "Alternate C compiler for real-server native ABI acceptance")
+      if(PLUSMC_NATIVE_ACCEPTANCE_C_COMPILER)
+        add_test(NAME plugin-native-cross-compiler
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_cross_compiler_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  ${CMAKE_CXX_COMPILER}
+                  ${PLUSMC_NATIVE_ACCEPTANCE_C_COMPILER}
+                  ${CMAKE_CURRENT_BINARY_DIR}/native-cross-compiler-evidence.json)
+        set_tests_properties(plugin-native-cross-compiler PROPERTIES
+                             LABELS "plugin;native;abi;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE)
+      endif()
+      # Compile two isolated native fixtures at test time and exercise their
+      # commands, shared event dispatch and shutdown in one live server.
+      add_test(NAME plugin-native-worker-smoke
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_worker_test.py
+                $<TARGET_FILE:plusmc> --smoke ${CMAKE_CXX_COMPILER})
+      set_tests_properties(plugin-native-worker-smoke PROPERTIES
+                           LABELS "plugin;native;integration" TIMEOUT 120 RUN_SERIAL TRUE)
+      add_test(NAME plugin-native-worker
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_worker_test.py
+                $<TARGET_FILE:plusmc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER})
+      set_tests_properties(plugin-native-worker PROPERTIES
+                           LABELS "plugin;native;integration" TIMEOUT 120 RUN_SERIAL TRUE)
+      add_test(NAME plugin-native-multi
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_multi_plugin_test.py
+                $<TARGET_FILE:plusmc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-multi-plugin.json)
+      set_tests_properties(plugin-native-multi PROPERTIES
+                           LABELS "plugin;native;integration"
+                           TIMEOUT 180 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+      if(TARGET plusmc-plugin-greeter AND TARGET plusmc-plugin-reload-load
+         AND TARGET plusmc-plugin-reload-enable AND TARGET plusmc-plugin-reload-descriptor)
+        add_test(NAME plugin-native-reload-preflight
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_reload_preflight_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc-plugin-reload-descriptor>
+                  $<TARGET_FILE:plusmc-plugin-reload-load>
+                  $<TARGET_FILE:plusmc-plugin-reload-enable>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-reload-preflight.json)
+        set_tests_properties(plugin-native-reload-preflight PROPERTIES
+                             LABELS "plugin;native;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE)
+      endif()
+      # Compile a native fixture independently, write plugin-owned bytes below
+      # api->data_dir, restart the real server, and read them back through a
+      # fresh plugin instance. This is separate from config.toml persistence.
+      add_test(NAME plugin-native-data-persistence
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_data_persistence_test.py
+                $<TARGET_FILE:plusmc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-data-persistence.json)
+      set_tests_properties(plugin-native-data-persistence PROPERTIES
+                           LABELS "plugin;native;integration"
+                           TIMEOUT 180 RUN_SERIAL TRUE)
+      # Named permission defaults and per-player decisions are checked through
+      # actual client command dispatch, including the server's global ops gate.
+      if(TARGET plusmc-plugin-permission-fixture)
+        add_test(NAME plugin-native-permissions-live
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_permission_live_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  $<TARGET_FILE:plusmc-plugin-permission-fixture>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-permissions-live.json)
+        set_tests_properties(plugin-native-permissions-live PROPERTIES
+                             LABELS "plugin;native;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE)
+      endif()
+      if(TARGET plusmc-plugin-player-op-level-fixture)
+        add_test(NAME plugin-native-player-op-level-live
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_player_op_level_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  $<TARGET_FILE:plusmc-plugin-player-op-level-fixture>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-player-op-level.json)
+        set_tests_properties(plugin-native-player-op-level-live PROPERTIES
+                             LABELS "plugin;native;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE)
+      endif()
+      # Compile the item-use observer at test time and verify its event against
+      # a real client snowball use, including tick dispatch and gameplay result.
+      add_test(NAME plugin-native-item-use
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_item_use_event_test.py
+                $<TARGET_FILE:plusmc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-item-use-event.json)
+      set_tests_properties(plugin-native-item-use PROPERTIES
+                           LABELS "plugin;native;integration"
+                           TIMEOUT 180 RUN_SERIAL TRUE)
+      # A second live client use covers the modeled golden-apple consumable:
+      # native event payload, applied gameplay effects, and item consumption.
+      add_test(NAME plugin-native-consumable-use
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_consumable_item_use_event_test.py
+                $<TARGET_FILE:plusmc>
+                ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                ${CMAKE_CXX_COMPILER}
+                ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-consumable-item-use-event.json)
+      set_tests_properties(plugin-native-consumable-use PROPERTIES
+                           LABELS "plugin;native;integration"
+                           TIMEOUT 180 RUN_SERIAL TRUE)
       # Phase 6 seed set: the four examples load and enable together, register
       # their commands, and unload in the ordinary shutdown path. No client, so
       # this runs on a runner without vanilla data.
@@ -2084,6 +3012,72 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/examples/kit/+mc-plugin.toml)
         set_tests_properties(plugin-seeds PROPERTIES LABELS "static")
       endif()
+      # The automated mod build CLI: syncs the generated ABI header from the
+      # Rust declarations, refuses hybrid Rust+C++ projects and builds the
+      # sample Rust and C++ mods for the host.
+      if(TARGET plusmc-mod AND Python3_EXECUTABLE)
+        add_test(NAME mod-build-cli
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mod_build_cli_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(mod-build-cli PROPERTIES
+                             LABELS "static" TIMEOUT 600 SKIP_RETURN_CODE 77)
+        add_test(NAME client-abi-sync
+          COMMAND $<TARGET_FILE:plusmc-mod> sync-headers --check --root
+                  ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(client-abi-sync PROPERTIES
+                             LABELS "native;static" TIMEOUT 30)
+      endif()
+      # Rust SDK gate: ABI layout parity against the C headers, macro/runtime
+      # unit tests, sample builds, and a live server load of the Rust plugin.
+      if(TARGET plusmc AND Python3_EXECUTABLE)
+        add_test(NAME rust-sdk
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/rust_sdk_test.py
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(rust-sdk PROPERTIES
+                             LABELS "native;integration" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+      endif()
+      # Full native mod build gate: ABI sync generation, pure-language project
+      # rejection, and real Rust/C++ cross-builds for macOS, Windows and Linux.
+      # Registered only when a Zig executable is configured or found, because
+      # cross-linking libc++ and the Rust cross targets needs it.
+      set(PLUSMC_ZIG_EXECUTABLE "" CACHE FILEPATH
+          "Zig executable used for cross-OS native mod build tests")
+      if(TARGET plusmc-mod AND Python3_EXECUTABLE AND NOT PLUSMC_ZIG_EXECUTABLE)
+        find_program(PLUSMC_ZIG_EXECUTABLE_AUTO zig)
+        if(PLUSMC_ZIG_EXECUTABLE_AUTO)
+          set(PLUSMC_ZIG_EXECUTABLE "${PLUSMC_ZIG_EXECUTABLE_AUTO}")
+        endif()
+      endif()
+      if(TARGET plusmc-mod AND Python3_EXECUTABLE AND PLUSMC_ZIG_EXECUTABLE)
+        add_test(NAME mod-build
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mod_build_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  ${CMAKE_CURRENT_SOURCE_DIR}
+                  ${PLUSMC_ZIG_EXECUTABLE})
+        set_tests_properties(mod-build PROPERTIES
+                             LABELS "native;integration" TIMEOUT 900 RUN_SERIAL TRUE)
+      endif()
+      # Phase 4: the simulated-player integration harness. Builds the sample
+      # Rust and C++ server mods through `plusmc-mod build`, boots one server
+      # with both loaded, and drives one probe player plus bench/botnet.py
+      # simulated players. Skips when data/vanilla or the build tools are absent.
+      if(TARGET plusmc-mod AND TARGET plusmc AND Python3_EXECUTABLE)
+        add_test(NAME mod-integration
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/mod_integration_harness.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(mod-integration PROPERTIES
+                             LABELS "plugin;native;integration" TIMEOUT 600
+                             SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+      endif()
       # Phase 13A: signed .pmcmod preflight, deterministic pack, verified
       # extract and the real server --mods path. Builds archives and signs them
       # with the CLI, so it needs no vanilla data and no joining client.
@@ -2095,6 +3089,29 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-plugin-greeter>
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(mod-package PROPERTIES LABELS "static")
+      endif()
+      # Phase 13A persistence acceptance: execute a signed package through live
+      # gameplay, restart the server, and prove plugin-private data survives the
+      # verified cache refresh that happens on the next boot.
+      if(TARGET plusmc-mod AND TARGET plusmc)
+        add_test(NAME mod-package-persistence
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/signed_mod_persistence_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
+                  ${CMAKE_CXX_COMPILER}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/signed-mod-persistence.json)
+        set_tests_properties(mod-package-persistence PROPERTIES
+                             LABELS "plugin;native;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        add_test(NAME native-frost
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_frost_test.py
+                  $<TARGET_FILE:plusmc-mod> $<TARGET_FILE:plusmc>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla $<TARGET_FILE:plusmc-plugin-frost>
+                  ${CMAKE_CURRENT_SOURCE_DIR}/docs/evidence/native-frost.json)
+        set_tests_properties(native-frost PROPERTIES LABELS "plugin;native;integration"
+                             TIMEOUT 180 RUN_SERIAL TRUE)
       endif()
       # Phase 13B, server half: the login-time pack advertisement
       # (plusmc:mods/v1) against a packaged mod and a scripted launcher.
@@ -2110,6 +3127,10 @@ if(BUILD_TESTING)
       # The launcher's saved preferences, with no display and no Python: the
       # same load/save path the Settings window uses.
       if(TARGET plusmc-launcher-settings)
+        add_executable(plusmc-launcher-account-test tests/launcher_account_test.cpp)
+        target_link_libraries(plusmc-launcher-account-test PRIVATE plusmc-account)
+        add_test(NAME launcher-account COMMAND plusmc-launcher-account-test)
+        set_tests_properties(launcher-account PROPERTIES LABELS "static")
         add_executable(plusmc-launcher-settings-test launcher/settings_test.cpp)
         target_link_libraries(plusmc-launcher-settings-test PRIVATE plusmc-launcher-settings)
         add_test(NAME launcher-settings COMMAND $<TARGET_FILE:plusmc-launcher-settings-test>)
@@ -2140,6 +3161,15 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-launch>
                   $<TARGET_FILE:plusmc-client>)
         set_tests_properties(launcher-flows PROPERTIES LABELS "static" TIMEOUT 300)
+        add_test(NAME launcher-security
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_security_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-launch>
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(launcher-security PROPERTIES LABELS "static" TIMEOUT 600 RUN_SERIAL TRUE)
       endif()
       # Phase 14B: the native client's first frame, headless (SDL dummy driver).
       if(TARGET plusmc-client AND PLUSMC_SDL3_AVAILABLE)
@@ -2148,6 +3178,35 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_window_test.py
                   $<TARGET_FILE:plusmc-client>)
         set_tests_properties(client-window PROPERTIES LABELS "static" TIMEOUT 180)
+        # End-to-end SDL window-input smoke for local containers: real SDL
+        # hover/click/Shift-click/number-key/Escape events through the window
+        # event loop against a local chest.
+        add_test(NAME local-container-input
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/local_container_input_test.py
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(local-container-input PROPERTIES LABELS "static" TIMEOUT 240)
+        add_test(NAME client-mods
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_mods_test.py
+                  $<TARGET_FILE:plusmc-client>
+                  ${CMAKE_CXX_COMPILER}
+                  ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(client-mods PROPERTIES LABELS "static" TIMEOUT 180)
+        # Real-asset world smoke with both native client mod samples. Skips
+        # (exit 77) on runners without an installed Minecraft version.
+        if(TARGET plusmc AND TARGET plusmc-mod)
+          add_test(NAME client-real-world-mods
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/client_real_world_mods_test.py
+                    $<TARGET_FILE:plusmc-client>
+                    $<TARGET_FILE:plusmc>
+                    $<TARGET_FILE:plusmc-mod>
+                    ${CMAKE_CURRENT_SOURCE_DIR})
+          set_tests_properties(client-real-world-mods PROPERTIES
+                               LABELS "native;integration" TIMEOUT 600
+                               SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endif()
       endif()
       # The native launcher's Settings screen, rendered with SDL's dummy driver.
       if(TARGET plusmc-launcher AND PLUSMC_SDL3_AVAILABLE)
@@ -2156,6 +3215,24 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_ui_test.py
                   $<TARGET_FILE:plusmc-launcher>)
         set_tests_properties(launcher-ui PROPERTIES LABELS "static" TIMEOUT 180)
+        if(TARGET plusmc-launch AND TARGET plusmc-mod AND TARGET plusmc-plugin-greeter AND TARGET plusmc AND TARGET plusmc-client)
+          add_executable(plusmc-launcher-actions-test tests/launcher_actions_test.cpp
+                         client/menu.cpp client/multiplayer.cpp launcher/text.cpp client/pixel_font.cpp)
+          target_link_libraries(plusmc-launcher-actions-test PRIVATE plusmc-launcher-settings plusmc-account SDL3::SDL3)
+          target_include_directories(plusmc-launcher-actions-test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/client ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
+          target_compile_definitions(plusmc-launcher-actions-test PRIVATE PLUSMC_HAVE_SDL3=1)
+          if(PLUSMC_FREETYPE_FOUND)
+            target_link_libraries(plusmc-launcher-actions-test PRIVATE PkgConfig::PLUSMC_FREETYPE)
+            target_compile_definitions(plusmc-launcher-actions-test PRIVATE PLUSMC_LAUNCHER_FREETYPE=1)
+          endif()
+          add_test(NAME launcher-actions COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_actions_test.py
+            $<TARGET_FILE:plusmc-mod> $<TARGET_FILE:plusmc-plugin-greeter>
+            $<TARGET_FILE:plusmc> $<TARGET_FILE:plusmc-launch> $<TARGET_FILE:plusmc-launcher-actions-test>
+            $<TARGET_FILE:plusmc-client>)
+          set_tests_properties(launcher-actions PROPERTIES LABELS "static" TIMEOUT 180)
+        endif()
       endif()
       # Phase 7 slice 1: the converter analyzer. Builds synthetic class files
       # and JARs in the test, so it needs no Java toolchain and no fixtures.
@@ -2208,6 +3285,36 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-mod>)
         set_tests_properties(converter-publish PROPERTIES LABELS "static")
       endif()
+      # docs/PAPER_100_PLAN.md §8.2: the converter's speed claim is a gate.
+      # The test builds a 500-class jar and asserts the median CPU time, never
+      # wall clock, so a loaded machine cannot hide or fake a regression.
+      if(TARGET plusmc-convert)
+        add_test(NAME converter-speed
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_speed_test.py
+                  $<TARGET_FILE:plusmc-convert>)
+        set_tests_properties(converter-speed PROPERTIES LABELS "static")
+      endif()
+      # docs/PAPER_100_PLAN.md §11.1: Paper is fetched, hash-verified and
+      # cached, never bundled. No network: a local server speaks Fill's v3
+      # shape and serves a fake jar.
+      add_test(NAME paper-artifact
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_artifact_test.py)
+      set_tests_properties(paper-artifact PROPERTIES LABELS "static")
+      # docs/PAPER_100_PLAN.md §2.3: the projection's read path. A fake
+      # provider proves the hit rate and the bounded cache without a JVM.
+      add_executable(plusmc-world-projection-test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/world_projection_cache_test.cpp)
+      target_include_directories(plusmc-world-projection-test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+      target_compile_features(plusmc-world-projection-test PRIVATE cxx_std_20)
+      if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(plusmc-world-projection-test PRIVATE -Wall -Wextra)
+      endif()
+      add_test(NAME bridge-world-read
+        COMMAND plusmc-world-projection-test)
+      set_tests_properties(bridge-world-read PROPERTIES LABELS "static")
       # Phase 10 slice 1: the bridge's plugin front end. Builds real jars in
       # Python (no JDK, no plugin binaries) and pins the resolved order, every
       # refusal with its reason and the library coordinates.
@@ -2282,19 +3389,6 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc>
                   ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla)
         set_tests_properties(bridge-startup PROPERTIES LABELS "static")
-      endif()
-      # Status path: the production +MC server boots Paper headless with no
-      # listener and forwards its status MOTD through Paper's server-list ping
-      # event.
-      if(TARGET plusmc-paper-host AND TARGET plusmc)
-        add_test(NAME paper-motd-live
-          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/paper_motd_live_test.py
-                  --host $<TARGET_FILE:plusmc-paper-host>
-                  --server $<TARGET_FILE:plusmc>
-                  --data ${CMAKE_CURRENT_SOURCE_DIR}/data/vanilla
-                  --bridge-jar "${PLUSMC_BRIDGE_JAR}")
-        set_tests_properties(paper-motd-live PROPERTIES
-          LABELS "static" TIMEOUT 600 SKIP_RETURN_CODE 77)
       endif()
       # Phase 8 slice 1: the WASM package gate. Builds real WebAssembly bytes
       # in Python (no toolchain, no checked-in binaries) and pins the hostable
@@ -2420,6 +3514,14 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/chat_isolation_test.py
                   $<TARGET_FILE:plusmc>)
         set_tests_properties(chat-isolation PROPERTIES TIMEOUT 180)
+        # The same property for the translated registry: `/say` queues into every
+        # translated peer's mailbox and that session's own pump writes it, so a
+        # translated client that stopped reading delays neither.
+        add_test(NAME translated-chat-isolation
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_chat_isolation_test.py
+                  $<TARGET_FILE:plusmc>)
+        set_tests_properties(translated-chat-isolation PROPERTIES TIMEOUT 180)
         # The forwarded address at the ops surface: a full join through the live
         # proxy, with the address the proxy names distinct from its own socket
         # peer, asserting the join and disconnect lines carry it. (The login
@@ -2507,6 +3609,7 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tools/tier_c_coverage.py
                   --check --repo ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(tier-coverage PROPERTIES SKIP_RETURN_CODE 77)
         # Phase 4 milestone C: `NaturalSpawner` over the wire — a flat plains
         # chunk spawns nothing in daylight, monsters at midnight, and nothing at
         # all inside the player's own 24 blocks.
@@ -2905,6 +4008,7 @@ if(BUILD_TESTING)
           COMMAND ${Python3_EXECUTABLE}
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/advancement_wire_test.py
                   $<TARGET_FILE:plusmc>)
+        set_tests_properties(advancement-wire PROPERTIES SKIP_RETURN_CODE 77)
         # Phase 4 milestone N's persistence: the store across a restart — the
         # tick row and the story branch earned on the wire, an autosave and a
         # shutdown that write <world>/advancements.dat, a disconnect whose

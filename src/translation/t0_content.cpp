@@ -225,6 +225,12 @@ void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack, int
   // one of its registry ids is absent from the target release.
   mc::net::Writer patch;
   int32_t added = 0;
+  const auto label_type = target_component_id(protocol, mc::world::kComponentCustomNameId);
+  if (label_type >= 0 && stack.has_variant_label()) {
+    patch.varint(static_cast<uint32_t>(label_type));
+    patch.component_text(stack.variant_label, "aqua");
+    ++added;
+  }
 
   const int32_t damage_component = target_component_id(protocol, mc::world::kComponentDamageId);
   if (stack.damage > 0 && damage_component >= 0) {

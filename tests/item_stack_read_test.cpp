@@ -36,9 +36,10 @@ namespace {
 
 // The target id of a canonical component, or -1. The reverse lookup is the
 // public API, so the test does not depend on the generated tables' layout.
-int32_t target_component(int32_t canonical_component) {
+int32_t target_component(int32_t canonical_component, int protocol = 0) {
   for (int32_t target = 0; target < 256; ++target)
-    if (mc::translation::t1::canonical_component_id(target) == canonical_component)
+    if ((protocol ? mc::translation::t0::canonical_component_id(protocol, target)
+                  : mc::translation::t1::canonical_component_id(target)) == canonical_component)
       return target;
   return -1;
 }
@@ -74,7 +75,10 @@ int main() {
     const std::vector<uint8_t> body = stack_body(3, t1_stone, glint, payload);
     mc::net::Reader r(body);
     ItemStack stack;
+    stack.variant_id = "frost:stone";
+    stack.variant_label = "Ice";
     CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.variant_id.empty() && stack.variant_label.empty());
     CHECK(stack.item == kStone);
     CHECK(stack.count == 3);
     CHECK(stack.damage == 0);
@@ -86,6 +90,29 @@ int main() {
       CHECK(stack.raw_components[0].type == kComponentEnchantmentGlintOverrideId);
       CHECK(stack.raw_components[0].value == payload);
     }
+  }
+
+  // Translated clients receive a display name, never the server identity.
+  for (int protocol : {0, 775, 776}) {
+    ItemStack stack;
+    stack.item = kStone;
+    stack.count = 1;
+    stack.variant_id = "frost:stone";
+    stack.variant_label = "Ice";
+    mc::net::Writer w;
+    if (protocol)
+      mc::translation::t0::write_item_stack(w, stack, protocol);
+    else
+      mc::translation::t1::write_item_stack(w, stack);
+    const auto body = std::move(w).take();
+    mc::net::Writer expected;
+    expected.varint(1);
+    expected.varint(protocol ? mc::translation::t0::target_item_id(protocol, kStone) : t1_stone);
+    expected.varint(1);
+    expected.varint(0);
+    expected.varint(target_component(kComponentCustomNameId, protocol));
+    expected.component_text("Ice", "aqua");
+    CHECK(body == std::move(expected).take());
   }
 
   // --- count 0 is an empty stack, and it consumes only its own varint ------
@@ -102,6 +129,25 @@ int main() {
   // --- an item the canonical registry does not know refuses the write ------
   {
     const std::vector<uint8_t> body = stack_body(1, 99999, 0, {});
+    mc::net::Reader r(body);
+    ItemStack stack;
+    CHECK(!mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.item == kAirItemId);
+  }
+
+  // --- the count is the stack's invariant, from both sides ------------------
+  // Stone stacks to 64, so the boundary is the interesting input: 64 is a
+  // stack, 65 is not, and 2^32-1 narrows to -1, which `empty()` reports as
+  // empty and every `count > max_stack_size()` test downstream accepts.
+  {
+    const std::vector<uint8_t> at_limit = stack_body(64, t1_stone, 0, {});
+    mc::net::Reader r(at_limit);
+    ItemStack stack;
+    CHECK(mc::translation::t1::read_item_stack(r, &stack));
+    CHECK(stack.count == 64);
+  }
+  for (const uint32_t bad_count : {65u, 0xffffffffu}) {
+    const std::vector<uint8_t> body = stack_body(bad_count, t1_stone, 0, {});
     mc::net::Reader r(body);
     ItemStack stack;
     CHECK(!mc::translation::t1::read_item_stack(r, &stack));

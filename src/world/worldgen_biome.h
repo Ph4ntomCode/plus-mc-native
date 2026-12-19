@@ -69,6 +69,10 @@ const char* wg_canonical_biome(const char* name);
 // linear scan) pin the search to the minimum without depending on which of
 // several tied rows won it.
 size_t wg_select_biome_index(const WgClimateTarget& target);
+// The same row selection with the per-thread memo bypassed. The memo only
+// caches pure search results, so this is the reference arm tests compare the
+// memoized answer against even after a hash collision evicts a slot.
+size_t wg_select_biome_index_uncached(const WgClimateTarget& target);
 int64_t wg_biome_fitness(const WgClimateTarget& target, size_t parameter_index);
 
 // The per-thread memo's own accounting, as one line for the shutdown report:

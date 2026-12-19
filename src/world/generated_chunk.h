@@ -40,6 +40,10 @@
 // meant (tests/worldgen_test.cpp, tests/worldgen_feature_test.cpp).
 #pragma once
 
+#include <atomic>
+#include <memory>
+#include <vector>
+
 #include "world/chunk.h"
 
 namespace mc::world {
@@ -76,6 +80,29 @@ void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, 
 // decorated cells, so a lava lake the feature stage leaves is lit when sent.
 void fill_generated_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
                                     Chunk& out);
+
+// The client's local Overworld column: the same noise/biome/carve/surface and
+// structure passes, but decoration runs against a 3x3 chunk region with the
+// region-aware feature stream (as vanilla's WorldGenRegion does), so trees,
+// disks and other border-crossing features are no longer clipped at the chunk
+// edge. The served-world entry point above stays byte-stable for its pinned
+// parity fixtures.
+void fill_generated_local_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                          Chunk& out, WgDecorationStats* stats = nullptr);
+
+// A complete rectangle of local Overworld columns `[x0, x0+width) x [z0,
+// z0+height)`. One halo of generated columns is built around the rectangle, so
+// every returned chunk sees all eight neighbours during feature placement and
+// decoration; each input column is carved, structured and decorated only once
+// for the whole rectangle instead of once per output column. Non-overlapping
+// decorations run in parallel, while chunks whose 3x3 neighbourhoods overlap
+// are ordered deterministically (row-major), so the result is the same every
+// run. `out` is row-major: `out[(z-z0)*width + (x-x0)]`. `cancel` may be set by
+// the caller to stop a stale background batch between columns. Only the
+// Overworld local path is optimised here; callers handle other dimensions.
+void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0,
+                                 int width, int height, std::vector<Chunk>& out,
+                                 const std::shared_ptr<std::atomic<bool>>& cancel = nullptr);
 
 // The noise and biome stages of a non-overworld table, with no surface rules,
 // carvers, features or structures: the table's own `min_y`/`height` section

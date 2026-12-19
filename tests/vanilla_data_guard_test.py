@@ -57,6 +57,9 @@ def main() -> int:
     refuses("create", lambda: open(root / "new.bin", "xb"))
     refuses("os.open", lambda: os.open(inside, os.O_WRONLY))
     refuses("copyfile", lambda: shutil.copyfile(other, inside))
+    refuses("copy out", lambda: shutil.copy2(inside, other))
+    refuses("copytree out", lambda: shutil.copytree(root, sibling / "copy"))
+    assert other.read_bytes() == b"ok"
     refuses("mkdir", lambda: (root / "newdir").mkdir())
     refuses("remove", lambda: inside.unlink())
     refuses("rename in", lambda: other.rename(root / "moved.png"))

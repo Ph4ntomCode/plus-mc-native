@@ -2,6 +2,58 @@
   "abi_version": 1,
   "manifest_api": 1,
   "structs": {
+    "pmc_command_suggestion_request": [
+      {
+        "name": "struct_size",
+        "decl": "uint32_t struct_size"
+      },
+      {
+        "name": "player",
+        "decl": "const char*player"
+      },
+      {
+        "name": "input",
+        "decl": "const char*input"
+      },
+      {
+        "name": "cursor",
+        "decl": "uint32_t cursor"
+      },
+      {
+        "name": "argument_index",
+        "decl": "uint32_t argument_index"
+      },
+      {
+        "name": "partial",
+        "decl": "const char*partial"
+      },
+      {
+        "name": "completed_count",
+        "decl": "uint32_t completed_count"
+      },
+      {
+        "name": "completed_arguments",
+        "decl": "const char*const*completed_arguments"
+      }
+    ],
+    "pmc_command_suggestion_list": [
+      {
+        "name": "struct_size",
+        "decl": "uint32_t struct_size"
+      },
+      {
+        "name": "capacity",
+        "decl": "uint32_t capacity"
+      },
+      {
+        "name": "count",
+        "decl": "uint32_t count"
+      },
+      {
+        "name": "values",
+        "decl": "char values[PMC_COMMAND_SUGGESTION_MAX_COUNT*PMC_COMMAND_SUGGESTION_MAX_BYTES]"
+      }
+    ],
     "pmc_event": [
       {
         "name": "struct_size",
@@ -78,6 +130,22 @@
       {
         "name": "killer_name",
         "decl": "const char*killer_name"
+      },
+      {
+        "name": "damage_type",
+        "decl": "const char*damage_type"
+      },
+      {
+        "name": "damage_amount",
+        "decl": "float damage_amount"
+      },
+      {
+        "name": "damage_attacker_entity_id",
+        "decl": "int32_t damage_attacker_entity_id"
+      },
+      {
+        "name": "damage_direct_entity_id",
+        "decl": "int32_t damage_direct_entity_id"
       }
     ],
     "pmc_command": [
@@ -104,6 +172,90 @@
       {
         "name": "reply",
         "decl": "pmc_reply*reply"
+      }
+    ],
+    "pmc_command_node": [
+      {
+        "name": "struct_size",
+        "decl": "uint32_t struct_size"
+      },
+      {
+        "name": "parent",
+        "decl": "uint32_t parent"
+      },
+      {
+        "name": "type",
+        "decl": "uint32_t type"
+      },
+      {
+        "name": "name",
+        "decl": "const char*name"
+      },
+      {
+        "name": "flags",
+        "decl": "uint32_t flags"
+      },
+      {
+        "name": "min_integer",
+        "decl": "int64_t min_integer"
+      },
+      {
+        "name": "max_integer",
+        "decl": "int64_t max_integer"
+      },
+      {
+        "name": "min_decimal",
+        "decl": "double min_decimal"
+      },
+      {
+        "name": "max_decimal",
+        "decl": "double max_decimal"
+      }
+    ],
+    "pmc_command_tree": [
+      {
+        "name": "struct_size",
+        "decl": "uint32_t struct_size"
+      },
+      {
+        "name": "name",
+        "decl": "const char*name"
+      },
+      {
+        "name": "aliases",
+        "decl": "const char*const*aliases"
+      },
+      {
+        "name": "alias_count",
+        "decl": "uint32_t alias_count"
+      },
+      {
+        "name": "nodes",
+        "decl": "const pmc_command_node*nodes"
+      },
+      {
+        "name": "node_count",
+        "decl": "uint32_t node_count"
+      },
+      {
+        "name": "flags",
+        "decl": "uint32_t flags"
+      },
+      {
+        "name": "op_level",
+        "decl": "int32_t op_level"
+      },
+      {
+        "name": "permission",
+        "decl": "const char*permission"
+      },
+      {
+        "name": "callback",
+        "decl": "pmc_command_fn callback"
+      },
+      {
+        "name": "plugin_data",
+        "decl": "void*plugin_data"
       }
     ],
     "pmc_player": [
@@ -206,6 +358,50 @@
       {
         "name": "name",
         "decl": "char name[64]"
+      }
+    ],
+    "pmc_item_enchantment": [
+      {
+        "name": "name",
+        "decl": "char name[64]"
+      },
+      {
+        "name": "level",
+        "decl": "int32_t level"
+      }
+    ],
+    "pmc_item_stack": [
+      {
+        "name": "struct_size",
+        "decl": "uint32_t struct_size"
+      },
+      {
+        "name": "item",
+        "decl": "int32_t item"
+      },
+      {
+        "name": "count",
+        "decl": "int32_t count"
+      },
+      {
+        "name": "damage",
+        "decl": "int32_t damage"
+      },
+      {
+        "name": "max_stack_size",
+        "decl": "int32_t max_stack_size"
+      },
+      {
+        "name": "name",
+        "decl": "char name[64]"
+      },
+      {
+        "name": "revision",
+        "decl": "uint64_t revision"
+      },
+      {
+        "name": "enchantment_count",
+        "decl": "uint32_t enchantment_count"
       }
     ],
     "pmc_host_api": [
@@ -380,6 +576,46 @@
       {
         "name": "config_set_bool",
         "decl": "int(*config_set_bool)(void*host,const char*key,int value)"
+      },
+      {
+        "name": "permission_register",
+        "decl": "int(*permission_register)(void*host,const char*node,int default_value)"
+      },
+      {
+        "name": "player_has_permission",
+        "decl": "int(*player_has_permission)(void*host,const char*player,const char*node)"
+      },
+      {
+        "name": "command_permission",
+        "decl": "int(*command_permission)(void*host,const char*name,const char*usage,const char*node,pmc_command_fn fn,void*plugin_data)"
+      },
+      {
+        "name": "command_suggestions",
+        "decl": "int(*command_suggestions)(void*host,const char*name,pmc_command_suggestions_fn fn,void*plugin_data)"
+      },
+      {
+        "name": "command_tree",
+        "decl": "int(*command_tree)(void*host,const pmc_command_tree*tree)"
+      },
+      {
+        "name": "config_json",
+        "decl": "const char*(*config_json)(void*host,const char*pointer)"
+      },
+      {
+        "name": "config_set_json",
+        "decl": "int(*config_set_json)(void*host,const char*pointer,const char*json)"
+      },
+      {
+        "name": "inventory_stack_get",
+        "decl": "int(*inventory_stack_get)(void*host,const char*player,int32_t slot,pmc_item_stack*out,pmc_item_enchantment*enchantments,uint32_t capacity)"
+      },
+      {
+        "name": "inventory_stack_replace",
+        "decl": "int(*inventory_stack_replace)(void*host,const char*player,int32_t slot,const pmc_item_stack*stack,const pmc_item_enchantment*enchantments,uint32_t count,uint64_t*receipt)"
+      },
+      {
+        "name": "inventory_stack_status",
+        "decl": "int(*inventory_stack_status)(void*host,uint64_t receipt,int consume)"
       }
     ],
     "pmc_plugin": [
@@ -442,7 +678,44 @@
       "PMC_EVENT_BLOCK_PLACE": 20,
       "PMC_EVENT_BLOCK_BREAK": 21,
       "PMC_EVENT_ITEM_USE_ON": 30,
-      "PMC_EVENT_ENTITY_DEATH": 40
+      "PMC_EVENT_ITEM_USE": 31,
+      "PMC_EVENT_ENTITY_DEATH": 40,
+      "PMC_EVENT_PLAYER_DEATH": 41,
+      "PMC_EVENT_PLAYER_DAMAGE": 42
+    },
+    "pmc_command_suggestions_result": {
+      "PMC_COMMAND_SUGGESTIONS_ERROR": -1,
+      "PMC_COMMAND_SUGGESTIONS_FALLBACK": 0,
+      "PMC_COMMAND_SUGGESTIONS_HANDLED": 1
+    },
+    "pmc_command_node_type": {
+      "PMC_COMMAND_LITERAL": 0,
+      "PMC_COMMAND_BOOL": 1,
+      "PMC_COMMAND_INT32": 2,
+      "PMC_COMMAND_INT64": 3,
+      "PMC_COMMAND_FLOAT": 4,
+      "PMC_COMMAND_DOUBLE": 5,
+      "PMC_COMMAND_WORD": 6,
+      "PMC_COMMAND_QUOTED": 7,
+      "PMC_COMMAND_GREEDY": 8
+    },
+    "pmc_command_node_flags": {
+      "PMC_COMMAND_EXECUTABLE": 1,
+      "PMC_COMMAND_HAS_MIN": 2,
+      "PMC_COMMAND_HAS_MAX": 4
+    },
+    "pmc_stack_result": {
+      "PMC_STACK_APPLIED": 0,
+      "PMC_STACK_PENDING": 1,
+      "PMC_STACK_NO_PLAYER": -1,
+      "PMC_STACK_INVALID": -2,
+      "PMC_STACK_UNKNOWN_ITEM": -3,
+      "PMC_STACK_FAILED": -4,
+      "PMC_STACK_STALE": -5,
+      "PMC_STACK_BUFFER_TOO_SMALL": -6,
+      "PMC_STACK_LIMIT": -7,
+      "PMC_STACK_CANCELLED": -8,
+      "PMC_STACK_UNKNOWN_RECEIPT": -9
     },
     "pmc_inventory_result": {
       "PMC_INVENTORY_OK": 0,
@@ -491,6 +764,16 @@
       "PMC_CONFIG_OK": 0,
       "PMC_CONFIG_INVALID": -1,
       "PMC_CONFIG_IO": -2
+    },
+    "pmc_permission_default": {
+      "PMC_PERMISSION_DEFAULT_DENY": 0,
+      "PMC_PERMISSION_DEFAULT_ALLOW": 1,
+      "PMC_PERMISSION_DEFAULT_OPERATOR": 2
+    },
+    "pmc_permission_decision": {
+      "PMC_PERMISSION_DEFER": -1,
+      "PMC_PERMISSION_DENY": 0,
+      "PMC_PERMISSION_ALLOW": 1
     }
   }
 }

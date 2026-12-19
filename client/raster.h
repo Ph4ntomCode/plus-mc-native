@@ -36,6 +36,10 @@ struct Camera {
   // Fog: full colour past `fog_end`, none before `fog_start`.
   float fog_start = 64.0f;
   float fog_end = 112.0f;
+  std::uint32_t zenith = 0x00789BFF, horizon = 0x00C6DCFF;
+  // True when the eye is inside a water block: the rasteriser switches to
+  // dense blue water fog and tints the frame instead of showing an air sky.
+  bool underwater = false;
 };
 
 struct RenderStats {
