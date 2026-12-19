@@ -1207,7 +1207,6 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
       if (!marked(root, hash) || !regular(archive))
         return fail("invalid installed package");
       expected.insert(root / ".plusmc-installed");
-      expected.insert(root / kVerifiedMarkerName);
       expected.insert(archive);
       ZipArchive zip;
       auto client_policy = options;
@@ -1215,9 +1214,6 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
       auto report = verify_package_snapshot(archive, client_policy, &zip);
       if (!report.ready || report.signature != "signed" || report.archive_sha256 != hash)
         return fail(report.reason.empty() ? "installed archive mismatch" : report.reason);
-      std::string marker_error;
-      if (!marker_file_matches(root, report, &marker_error))
-        return fail(marker_error);
       for (const auto& entry : zip.entries()) {
         if (ends_with(entry.name, "/"))
           continue;
