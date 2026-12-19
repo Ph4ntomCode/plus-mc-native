@@ -18,6 +18,9 @@ struct ZipWriteEntry {
   std::vector<uint8_t> data;
 };
 
+bool encode_zip(std::vector<ZipWriteEntry> entries, std::vector<uint8_t>* encoded,
+                std::string* error);
+
 bool write_zip(const std::filesystem::path& path, std::vector<ZipWriteEntry> entries,
                std::string* error);
 

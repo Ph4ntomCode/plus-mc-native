@@ -1,0 +1,5 @@
+name = "player-op-level-fixture"
+version = "1.0.0"
+api = 1
+library = "player-op-level-fixture"
+entry = "pmc_plugin_entry"

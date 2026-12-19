@@ -1,0 +1,24 @@
+# Command declarations are YAML-based because this is a Bukkit plugin, not a
+# Paper plugin; Paper plugins cannot declare commands in paper-plugin.yml.
+name: PlayerCommands
+version: 1.0.0
+main: plusmc.fixtures.playercommands.PlayerCommands
+api-version: '1.21'
+description: Player command sender, delayed reply and throwing-command fixture.
+author: plusmc
+commands:
+  plusmc-player:
+    description: Report the command sender's real type and identity.
+    usage: /plusmc-player
+  plusmc-move:
+    description: Move the real Paper player to x y z.
+    usage: /plusmc-move <x> <y> <z>
+  plusmc-async:
+    description: Send one reply now and one from the next tick.
+    usage: /plusmc-async
+  plusmc-throw:
+    description: Throw from the command executor.
+    usage: /plusmc-throw
+  plusmc-command-list-test:
+    description: Arm or clear the Paper command-list refresh failure hook.
+    usage: /plusmc-command-list-test <fail|ok>

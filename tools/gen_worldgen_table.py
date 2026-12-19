@@ -4,7 +4,7 @@
 
 Phase 4 wants "a world generator that reads vanilla's own JSON (density
 functions etc.)", and this is the reading half. The tool walks the *actual*
-`data/minecraft/worldgen` tree of an extracted version:
+`data/minecraft/worldgen` tree of an installed version:
 
   * `noise_settings/overworld.json` — the router (fifteen density functions),
     the noise settings (min_y, height, cell sizes), the default block and
@@ -29,7 +29,7 @@ Usage:
     gen_worldgen_table.py <worldgen dir> <out header>
 
 e.g.
-    gen_worldgen_table.py data/vanilla/26.2/data/minecraft/worldgen \\
+    gen_worldgen_table.py \\
         src/world/worldgen_table.h
 """
 
@@ -39,6 +39,8 @@ import pathlib
 import struct
 import sys
 from fractions import Fraction
+
+from installed_pack import installed_pack
 
 # The density-function node kinds. The names are the JSON type names minus the
 # namespace; `kBeardifier` and the two blend markers have no fields.
@@ -650,18 +652,18 @@ def emit_dimension(gen: Generator, dimension: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("worldgen", type=pathlib.Path, help="<version>/data/minecraft/worldgen")
     parser.add_argument("out", type=pathlib.Path, help="output header")
     parser.add_argument("--dimension", choices=("overworld", "nether", "end"),
                         default="overworld", help="noise_settings/<dimension>.json")
     args = parser.parse_args()
 
-    settings_path = args.worldgen / f"noise_settings/{args.dimension}.json"
+    worldgen = installed_pack() / "worldgen"
+    settings_path = worldgen / f"noise_settings/{args.dimension}.json"
     if not settings_path.is_file():
         print(f"no {settings_path}", file=sys.stderr)
         return 1
 
-    generator = Generator(args.worldgen, args.dimension)
+    generator = Generator(worldgen, args.dimension)
     generator.build()
     if args.dimension == "overworld":
         text = emit(generator)

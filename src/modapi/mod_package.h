@@ -27,6 +27,11 @@ struct VerifyOptions {
   // Permit a package with no `mod.sig`. A present-but-invalid signature is
   // never excused by this flag.
   bool allow_unsigned = false;
+  // Require a canonical signed client export. Server payloads must be absent.
+  bool client_only = false;
+  // Optional additional policy. Both the signed file and its pinned root are required.
+  std::filesystem::path catalog;
+  std::filesystem::path catalog_key;
 };
 
 struct ModuleReport {
@@ -35,6 +40,11 @@ struct ModuleReport {
   std::string sha256;
   std::string format;
   uint64_t size = 0;
+};
+
+struct PackageDependency {
+  std::string id;
+  std::string range;
 };
 
 struct VerifyReport {
@@ -50,8 +60,24 @@ struct VerifyReport {
   std::string engine;
   std::string api;
   std::string signature;
+  std::string signer_sha256;
+  std::string client_module;
+  std::string client_sha256;
+  uint64_t archive_size = 0;
+  std::string client_archive_sha256;
+  uint64_t client_archive_size = 0;
   ModuleReport module;
+  std::vector<PackageDependency> dependencies;
   std::vector<std::string> notes;
+};
+
+struct DependencyResolution {
+  // True for individually verified packages whose complete dependency graph
+  // resolves. Entries correspond to the input reports.
+  std::vector<bool> accepted;
+  std::vector<std::string> reasons;
+  // Accepted package indexes in deterministic dependency-first load order.
+  std::vector<std::size_t> load_order;
 };
 
 struct ExtractOptions {
@@ -59,6 +85,10 @@ struct ExtractOptions {
   // Replace an existing destination directory only after a complete temp
   // extraction has succeeded. False keeps an operator's directory safe.
   bool replace = false;
+  // Preserve the existing extracted plugin data directory when replacing a server package.
+  // This is mutable runtime state, not archive content, and survives verified refreshes.
+  // Preservation failures abort before the existing install is moved or replaced.
+  bool preserve_data = false;
 };
 
 struct ExtractReport {
@@ -75,7 +105,40 @@ std::string current_host_target();
 
 // Verify a package without extracting it or loading its module. A refusal is a
 // normal result with `ready == false`, not an exception.
-VerifyReport verify_package(const std::filesystem::path& path, const VerifyOptions& options);
+// Derive the client export from this same verified snapshot when requested.
+VerifyReport verify_package(const std::filesystem::path& path, const VerifyOptions& options,
+                            std::vector<uint8_t>* client_archive = nullptr);
+
+// Validate a configured catalog policy before any network or package action.
+// Empty options return an empty string. A partially configured, missing,
+// unreadable, invalid or expired catalog returns a refusal reason so callers
+// fail closed immediately.
+std::string check_catalog_configuration(const VerifyOptions& options);
+
+struct CatalogOffer {
+  std::string id;
+  std::string version;
+  std::string sha256;
+};
+
+// Check untrusted manifest offer fields against the signed catalog before a
+// download. This enforces revoked archive digests and a matching allowlist
+// entry (id, version and archive digest); the signer is checked again after
+// the package signature is verified.
+std::string catalog_offer_refusal(const VerifyOptions& options,
+                                  const std::vector<CatalogOffer>& offers);
+
+// Check a launcher revision against its retained signed archives and current policy.
+// Returns packages in advertisement order. A failure leaves no usable results.
+bool verify_profile(const std::filesystem::path& directory, const std::string& revision,
+                    const VerifyOptions& options, std::vector<VerifyReport>* reports,
+                    std::string* error);
+
+// Resolve dependencies across individually verified packages. Duplicate IDs
+// are ambiguous and refused; missing, version-incompatible, cyclic, and
+// transitively blocked packages are refused while unrelated packages remain
+// eligible. Does not load or extract packages.
+DependencyResolution resolve_package_dependencies(const std::vector<VerifyReport>& packages);
 
 // Verify, then extract into `destination` via a temporary sibling and a rename.
 // A refused package is reported in `verification` and never writes anything.

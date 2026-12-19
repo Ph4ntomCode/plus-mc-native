@@ -1,0 +1,396 @@
+{
+  "acceptance": "native typed command grammar matches advertised protocol",
+  "artifacts": {
+    "fixture": {
+      "path": "/Users/zaid/other projects/plus-mc/tests/fixtures/command_tree_plugin.cpp",
+      "sha256": "607f20632a2d5b026279ed7bdad4c2f913a3fa32d8d9b796f208c921305fe041"
+    },
+    "module": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/command-tree.so",
+      "sha256": "722278a3c91636900c4f8ee290228d6c85e5ed2993339ef93d41707dbb558d27"
+    },
+    "server": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+      "sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b"
+    },
+    "test": {
+      "path": "/Users/zaid/other projects/plus-mc/tests/native_command_tree_test.py",
+      "sha256": "65377635ab09de5ba2cfcbbde02ae636f1ed13272665bb644abf8e90472a0ec3"
+    }
+  },
+  "cases": [
+    {
+      "chat": [
+        "tree:ntree|bool|true"
+      ],
+      "expected": "tree:ntree|bool|true",
+      "input": "/ntree bool true"
+    },
+    {
+      "chat": [
+        "tree:ntree|bool|true"
+      ],
+      "expected": "tree:ntree|bool|true",
+      "input": "/ntree bool \"true\""
+    },
+    {
+      "chat": [
+        "tree:ntree|bool|false"
+      ],
+      "expected": "tree:ntree|bool|false",
+      "input": "/ntree bool 'false'"
+    },
+    {
+      "chat": [
+        "tree:ntree|ordinary"
+      ],
+      "expected": "tree:ntree|ordinary",
+      "input": "/ntree ordinary"
+    },
+    {
+      "chat": [
+        "tree:nt|int|-2"
+      ],
+      "expected": "tree:nt|int|-2",
+      "input": "/nt int -2"
+    },
+    {
+      "chat": [
+        "tree:ntree|long|-9223372036854775808"
+      ],
+      "expected": "tree:ntree|long|-9223372036854775808",
+      "input": "/ntree long -9223372036854775808"
+    },
+    {
+      "chat": [
+        "tree:ntree|float|2.5"
+      ],
+      "expected": "tree:ntree|float|2.5",
+      "input": "/ntree float 2.5"
+    },
+    {
+      "chat": [
+        "tree:ntree|double|-1.5"
+      ],
+      "expected": "tree:ntree|double|-1.5",
+      "input": "/ntree double -1.5"
+    },
+    {
+      "chat": [
+        "tree:ntree|word|alpha_1-2.3"
+      ],
+      "expected": "tree:ntree|word|alpha_1-2.3",
+      "input": "/ntree word alpha_1-2.3"
+    },
+    {
+      "chat": [
+        "tree:ntree|quote|hello world"
+      ],
+      "expected": "tree:ntree|quote|hello world",
+      "input": "/ntree quote \"hello world\""
+    },
+    {
+      "chat": [
+        "tree:ntree|quote|say \"hello\""
+      ],
+      "expected": "tree:ntree|quote|say \"hello\"",
+      "input": "/ntree quote \"say \\\"hello\\\"\""
+    },
+    {
+      "chat": [
+        "tree:ntree|greedy|hello   world"
+      ],
+      "expected": "tree:ntree|greedy|hello   world",
+      "input": "/ntree greedy hello   world"
+    },
+    {
+      "chat": [
+        "tree:ntree|greedy| hello "
+      ],
+      "expected": "tree:ntree|greedy| hello ",
+      "input": "/ntree greedy  hello "
+    },
+    {
+      "chat": [
+        "tree:ntroot"
+      ],
+      "expected": "tree:ntroot",
+      "input": "/ntroot"
+    },
+    {
+      "chat": [
+        "tree:ntree|nested"
+      ],
+      "expected": "tree:ntree|nested",
+      "input": "/ntree nested"
+    },
+    {
+      "chat": [
+        "tree:ntree|nested|hello world|false"
+      ],
+      "expected": "tree:ntree|nested|hello world|false",
+      "input": "/ntree nested \"hello world\" false"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree bool True"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree int 6"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree int 1.2"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree long 9223372036854775808"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree float nan"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree double 3"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree quote \"unfinished"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree bool true extra"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree word a:b"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree nested \"hello world\""
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree double 1e0"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree reserved"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree  word value"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree word  value"
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree word value "
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree nested "
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree greedy "
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntree."
+      ],
+      "expected": "Invalid arguments for /ntree.",
+      "input": "/ntree quote \"hello world\" "
+    },
+    {
+      "chat": [
+        "Invalid arguments for /ntroot."
+      ],
+      "expected": "Invalid arguments for /ntroot.",
+      "input": "/ntroot "
+    },
+    {
+      "chat": [
+        "You do not have permission to use /ntsecret (requires tree.secret)."
+      ],
+      "expected": "requires tree.secret",
+      "input": "/ntsecret int 1"
+    },
+    {
+      "chat": [
+        "You do not have permission to use /ntop (requires operator level 3)."
+      ],
+      "expected": "requires operator level 3",
+      "input": "/ntop bool true"
+    },
+    {
+      "chat": [
+        "Reloading plugin 'command-tree'"
+      ],
+      "expected": "Reloading plugin 'command-tree'",
+      "input": "/plugins reload command-tree"
+    },
+    {
+      "chat": [
+        "tree:nt|quote|after reload"
+      ],
+      "expected": "tree:nt|quote|after reload",
+      "input": "/nt quote \"after reload\""
+    },
+    {
+      "chat": [
+        "Unloading plugin 'command-tree'"
+      ],
+      "expected": "Unloading plugin 'command-tree'",
+      "input": "/plugins unload command-tree"
+    },
+    {
+      "chat": [
+        "Unknown command '/nt'"
+      ],
+      "expected": "Unknown command",
+      "input": "/nt bool true"
+    }
+  ],
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "server_exit_code": 0,
+  "server_log": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[info ] plugins: loaded command-tree 1 (5 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-command-tree-m5h0d8is/plugins/command-tree/command-tree.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-command-tree-m5h0d8is/plugins\n[info ] plugins: enabled command-tree\n[info ] listening on 127.0.0.1:50141\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: TreeBot (offline)\n[info ] TreeBot joined the game (entity 1)\n[info ] plugins: TreeBot denied /ntsecret (permission tree.secret)\n[info ] plugins: TreeBot denied /ntop (operator level -1 < 3)\n[info ] TreeBot /plugins reload command-tree\n[info ] plugins: loaded command-tree 1 (5 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-command-tree-m5h0d8is/plugins/command-tree/.pmc-reload-0.so\n[info ] plugins: enabled command-tree\n[info ] plugins: unloaded command-tree\n[info ] plugins: reloaded command-tree 1\n[info ] TreeBot disconnected\n[info ] login: TreeReloadBot (offline)\n[info ] TreeReloadBot joined the game (entity 2)\n[info ] TreeReloadBot /plugins unload command-tree\n[info ] plugins: unloaded command-tree\n[info ] TreeReloadBot disconnected\n[info ] login: TreeUnloadBot (offline)\n[info ] world store: released 225 idle columns; 67 resident (0 MB), 0 carrying writes; rss 26.1953 -> 25.4727 MB, footprint 22.0664 -> 19.5156 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] TreeUnloadBot joined the game (entity 3)\n[info ] TreeUnloadBot disconnected\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 867 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+  "status": "passed",
+  "suggestions": [
+    {
+      "input": "nt bool t",
+      "reply": [
+        9100,
+        8,
+        1,
+        [
+          "true"
+        ]
+      ]
+    },
+    {
+      "input": "ntree n",
+      "reply": [
+        9101,
+        6,
+        1,
+        [
+          "nested"
+        ]
+      ]
+    },
+    {
+      "input": "ntree nested \"hello world\" f",
+      "reply": [
+        9102,
+        27,
+        1,
+        [
+          "false"
+        ]
+      ]
+    },
+    {
+      "input": "nt nested \"hello world\" dyn",
+      "reply": [
+        9104,
+        24,
+        3,
+        [
+          "dyn_quoted"
+        ]
+      ]
+    }
+  ],
+  "unload_removes_execution_suggestions_wire": true,
+  "wire_grammar": {
+    "nt": {
+      "alias_same_grammar": true,
+      "bounded_int_float_double": true,
+      "nested_executable": true,
+      "typed_branches": 8
+    },
+    "ntree": {
+      "alias_same_grammar": true,
+      "bounded_int_float_double": true,
+      "nested_executable": true,
+      "typed_branches": 8
+    }
+  },
+  "wire_grammar_after_reload": {
+    "nt": {
+      "alias_same_grammar": true,
+      "bounded_int_float_double": true,
+      "nested_executable": true,
+      "typed_branches": 8
+    },
+    "ntree": {
+      "alias_same_grammar": true,
+      "bounded_int_float_double": true,
+      "nested_executable": true,
+      "typed_branches": 8
+    }
+  }
+}

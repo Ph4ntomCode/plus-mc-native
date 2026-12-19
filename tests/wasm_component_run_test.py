@@ -3472,7 +3472,7 @@ def main():
             / "pumpkin_plugin.wasm"
         )
         fixture_sha = hashlib.sha256(pumpkin_plugin.read_bytes()).hexdigest()
-        if fixture_sha != "ae44be4cd31c4da3543d377b3f0794e99e10812f3bdd59671c8a2f3f69952793":
+        if fixture_sha != "eb8d645ab3c7d2962f8f82b8f2d4aef9dd8f44071bd17ba84ea1b4d82b7c420c":
             raise AssertionError(f"compiled Pumpkin fixture changed: {fixture_sha}")
         report = json.loads(run(cli, ["run", pumpkin_plugin, "--json"]).stdout)
         if report["status"] != "completed":
@@ -3517,9 +3517,9 @@ def main():
             "command_node_literal=3",
             "command_node_execute=21",
             "command_node_suggest=22",
-            "command_node_require=23",
             "command_node_literal=4",
             "command_node_execute=24",
+            "command_node_require=23",
             "command_node_then=1",
             "command_node_argument=3",
             "command_node_argument_min=1",

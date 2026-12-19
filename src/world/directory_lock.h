@@ -42,12 +42,20 @@ inline constexpr const char* kWorldLockFileName = "session.lock";
 // destruction; a default-constructed value holds nothing.
 class DirectoryLock {
 public:
+  enum class Mode {
+    Exclusive,
+    Shared,
+  };
+
   // `DirectoryLock.create`. Creates `dir` when missing (vanilla's
   // `FileUtil.createDirectoriesSafe`), writes the dummy contents, and takes the
   // lock. On failure returns nullopt and, when `why` is not null, the refusal
   // in vanilla's own words (`<path>: already locked (possibly by other
-  // Minecraft instance?)` for the contended case).
-  static std::optional<DirectoryLock> acquire(const std::filesystem::path& dir, std::string* why);
+  // Minecraft instance?)` for the contended case). `Shared` takes a
+  // non-exclusive lock for readers that must exclude an exclusive holder
+  // without excluding each other; the default remains exclusive.
+  static std::optional<DirectoryLock> acquire(const std::filesystem::path& dir, std::string* why,
+                                              Mode mode = Mode::Exclusive);
 
   // `DirectoryLock.isLocked`: whether another process holds the world's lock.
   // Never call this from the process holding it (see the note above).

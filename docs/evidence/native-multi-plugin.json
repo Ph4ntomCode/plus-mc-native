@@ -1,0 +1,77 @@
+{
+  "acceptance": "two native plugins loaded together in a live server",
+  "assertions": [
+    "both plugins loaded and enabled in one server process",
+    "dependency loaded and enabled before its dependent despite reversed directory order",
+    "dependent observed dependency's completed enable side effect from its own on_enable",
+    "each plugin's distinct command reached its own handler",
+    "one real chat event dispatched to both plugin listeners",
+    "normal chat relay continued after both listeners ran",
+    "live unload of dependency refused and both original command handlers remained usable",
+    "live reload of dependency refused and both original command handlers remained usable",
+    "dependent disabled and unloaded before its dependency and observed dependency still enabled",
+    "multi-a completed shutdown lifecycle",
+    "multi-b completed shutdown lifecycle"
+  ],
+  "compiler": "/usr/bin/c++",
+  "compiler_version": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "limitations": [
+    "repository-authored fixtures, not independently maintained third-party plugins",
+    "dependency state is observed through a fixture-owned file, not a public plugin service API"
+  ],
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "plugins": {
+    "multi-a": {
+      "compile_command": [
+        "/usr/bin/c++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-I",
+        "/Users/zaid/other projects/plus-mc/src",
+        "/Users/zaid/other projects/plus-mc/tests/fixtures/multi_plugin_a.cpp",
+        "-dynamiclib",
+        "-o",
+        "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-multi-2ee4jp5a/native-multi-a.dylib"
+      ],
+      "manifest_content": "name = \"multi-a\"\nversion = \"1.0.0\"\napi = 1\nlibrary = \"native-multi-a\"\nentry = \"pmc_plugin_entry\"\nauthor = \"+MC\"\ndescription = \"First two-plugin live-server acceptance fixture.\"\n",
+      "manifest_sha256": "a532944b8c78ceff8fd4ea49c86a3794fa16f8fc891353141cb3d25067d0464c",
+      "manifest_source_sha256": "a532944b8c78ceff8fd4ea49c86a3794fa16f8fc891353141cb3d25067d0464c",
+      "module_sha256": "7d72978b5ba1f723ecedfafffbe6015fe85d9debab346a1056e0c1de297268b2",
+      "source": "/Users/zaid/other projects/plus-mc/tests/fixtures/multi_plugin_a.cpp",
+      "source_sha256": "7d76eccf3f34a1a2c7bd2e323a3be36297e69bd99344fa132eb05a76256016e9"
+    },
+    "multi-b": {
+      "compile_command": [
+        "/usr/bin/c++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-I",
+        "/Users/zaid/other projects/plus-mc/src",
+        "/Users/zaid/other projects/plus-mc/tests/fixtures/multi_plugin_b.cpp",
+        "-dynamiclib",
+        "-o",
+        "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-multi-2ee4jp5a/native-multi-b.dylib"
+      ],
+      "manifest_content": "name = \"multi-b\"\nversion = \"1.0.0\"\napi = 1\nlibrary = \"native-multi-b\"\nentry = \"pmc_plugin_entry\"\nauthor = \"+MC\"\ndescription = \"Second two-plugin live-server acceptance fixture.\"\n\ndepends = [\"multi-a >=1.0 <2.0\"]\n",
+      "manifest_sha256": "d97243872f9a24d48390da83d98885722b47481dcf5297b2e0abb2a0a095cbc2",
+      "manifest_source_sha256": "d83bea97899e85debf96df5015d076b17af1a0e098999951b435df4d2b5a609d",
+      "module_sha256": "0eb88ced4e97a4af86e30b70e1b79a2dffd2c443ff4e46c597d2344294792fe4",
+      "source": "/Users/zaid/other projects/plus-mc/tests/fixtures/multi_plugin_b.cpp",
+      "source_sha256": "751ac72d0e7239868f4db0c6b896b54b7d5e31873d7f8a86a6c1ef8efc21a9df"
+    }
+  },
+  "server": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+  "server_exit_code": 0,
+  "server_log_sha256": "6e6a808578cb5d356d697a37d4cab4a27f4f282ffacce936eb5acaab00499cc8",
+  "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[info ] plugins: [multi-a] multi-a on_load\n[info ] plugins: loaded multi-a 1.0.0 (1 command, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-multi-2ee4jp5a/plugins/99-core/native-multi-a.dylib\n[info ] plugins: [multi-b] multi-b on_load\n[info ] plugins: loaded multi-b 1.0.0 (1 command, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-multi-2ee4jp5a/plugins/00-dependent/native-multi-b.dylib\n[info ] plugins: 2 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-multi-2ee4jp5a/plugins\n[info ] plugins: [multi-a] multi-a on_enable\n[info ] plugins: enabled multi-a\n[info ] plugins: [multi-b] multi-b confirmed dependency already enabled\n[info ] plugins: [multi-b] multi-b on_enable\n[info ] plugins: enabled multi-b\n[info ] listening on 127.0.0.1:50367\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: MultiPluginBot (offline)\n[info ] MultiPluginBot joined the game (entity 1)\n[info ] plugins: [multi-a] multi-a saw chat: multi-plugin-probe\n[info ] plugins: [multi-b] multi-b saw chat: multi-plugin-probe\n[info ] <MultiPluginBot> multi-plugin-probe\n[info ] MultiPluginBot /plugins unload multi-a refused: multi-b depends on it\n[info ] MultiPluginBot /plugins reload multi-a refused: multi-b depends on it\n[info ] MultiPluginBot disconnected\n[info ] plugins: [multi-b] multi-b confirmed dependency still enabled during disable\n[info ] plugins: [multi-b] multi-b on_disable\n[info ] plugins: disabled multi-b\n[info ] plugins: [multi-b] multi-b on_unload\n[info ] plugins: unloaded multi-b\n[info ] plugins: [multi-a] multi-a on_disable\n[info ] plugins: disabled multi-a\n[info ] plugins: [multi-a] multi-a on_unload\n[info ] plugins: unloaded multi-a\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+  "server_sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b",
+  "status": "passed",
+  "test_script": "/Users/zaid/other projects/plus-mc/tests/native_multi_plugin_test.py",
+  "test_script_sha256": "e02e23a39212608983ef66c2f8dff7f260d136e24286d5f290722a94c0e2e722",
+  "vanilla_data": "/Users/zaid/other projects/plus-mc/data/vanilla"
+}

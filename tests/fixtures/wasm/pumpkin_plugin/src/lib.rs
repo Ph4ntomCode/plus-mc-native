@@ -16,7 +16,9 @@ use bindings::pumpkin::plugin::event::{Event, EventPriority, EventType};
 use bindings::pumpkin::plugin::i18n;
 use bindings::pumpkin::plugin::item_stack;
 use bindings::pumpkin::plugin::logging::{self, Level};
-use bindings::pumpkin::plugin::permission::{Permission, PermissionChild, PermissionDefault};
+use bindings::pumpkin::plugin::permission::{
+    Permission, PermissionChild, PermissionDefault, PermissionLevel,
+};
 use bindings::pumpkin::plugin::player::Player;
 use bindings::pumpkin::plugin::scheduler;
 use bindings::pumpkin::plugin::text::TextComponent;
@@ -247,9 +249,9 @@ impl Guest for Component {
         let child = CommandNode::literal("sub");
         child.execute_with_handler_id(21);
         child.suggest_with_handler_id(22);
-        child.require_with_handler_id(23);
         let leaf = CommandNode::literal("leaf");
         leaf.execute_with_handler_id(24);
+        leaf.require_with_handler_id(23);
         child.then(leaf);
         let count = CommandNode::argument(
             "count",
@@ -265,7 +267,7 @@ impl Guest for Component {
         child.then(label);
         command.then(child);
         command.execute_with_handler_id(7);
-        ctx.register_command(command, "compiled:command");
+        ctx.register_command(command, "compiled:use");
         logging::log(
             Level::Info,
             "command tree nodes=4 execute=21 suggest=22 require=23 leaf=24 count=25 label=26",
@@ -273,7 +275,7 @@ impl Guest for Component {
         let permission = Permission {
             node: "compiled:use".to_string(),
             description: "Allows the compiled fixture command".to_string(),
-            default: PermissionDefault::Allow,
+            default: PermissionDefault::Op(PermissionLevel::Four),
             children: vec![PermissionChild {
                 node: "compiled:child".to_string(),
                 value: true,

@@ -1,0 +1,2248 @@
+{
+  "acceptance": "native name/UUID permissions and global ops.json gate in a live server",
+  "fixture_manifest": "/Users/zaid/other projects/plus-mc/tests/fixtures/permission_plugin.toml",
+  "fixture_manifest_sha256": "70139e1fcfcb91a735ce198cab1bbad2d46d06635d5675bc5e15c6efd766fa83",
+  "fixture_source": "/Users/zaid/other projects/plus-mc/tests/fixtures/permission_plugin.cpp",
+  "fixture_source_sha256": "8af1d5e28eea6d1d0fe31e876b2bb169a17768a40b14f1c83baaed821b1fd61f",
+  "invocation": [
+    "/Users/zaid/other projects/plus-mc/tests/native_permission_live_test.py",
+    "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+    "/Users/zaid/other projects/plus-mc/data/vanilla",
+    "/Users/zaid/other projects/plus-mc/build-fresh/permission-fixture.so",
+    "/Users/zaid/other projects/plus-mc/docs/evidence/native-permissions-live.json"
+  ],
+  "known_limits": [
+    "The permission fixture exposes one command for each default decision.",
+    "pmc_command.player and player_has_permission identify players by name; UUID overrides resolve the actual live session identity, with per-node UUID decisions before case-insensitive name decisions.",
+    "The clients use offline mode; authenticated online-mode and proxy identity forwarding are not exercised by this test.",
+    "The global ops.json gate remains name-based; its UUID fields are not exercised as identity keys."
+  ],
+  "module": "/Users/zaid/other projects/plus-mc/build-fresh/permission-fixture.so",
+  "module_sha256": "455ac56d9213ae56ed84b32bcc92aa716d126513bfda06dc90dda85ee0252265",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "runs": [
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "observed_name": "Guest",
+          "observed_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "player": "Guest"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "direct player_has_permission call returns the deny default",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "direct player_has_permission call returns the allow default",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.operator=0"
+          ],
+          "check": "direct player_has_permission call denies an unlisted player by operator default",
+          "command": "/permquery test.operator",
+          "expected_text": "permission-query test.operator=0",
+          "observed_text": "permission-query test.operator=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.unknown=-1"
+          ],
+          "check": "direct player_has_permission call identifies an unregistered permission",
+          "command": "/permquery test.unknown",
+          "expected_text": "permission-query test.unknown=-1",
+          "observed_text": "permission-query test.unknown=-1"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "registered deny default refuses absent grant",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-allow ran"
+          ],
+          "check": "registered allow default permits absent override",
+          "command": "/permallow",
+          "expected_text": "permission-allow ran",
+          "observed_text": "permission-allow ran"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permop (requires test.operator)."
+          ],
+          "check": "operator default refuses unlisted player",
+          "command": "/permop",
+          "expected_text": "requires test.operator",
+          "observed_text": "You do not have permission to use /permop (requires test.operator)."
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "observed_name": "Builder",
+          "observed_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "player": "Builder"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "direct player_has_permission call applies a case-insensitive per-player grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-deny ran"
+          ],
+          "check": "explicit per-player grant overrides deny default",
+          "command": "/permdeny",
+          "expected_text": "permission-deny ran",
+          "observed_text": "permission-deny ran"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "observed_name": "bUiLdEr",
+          "observed_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "case-varied offline identity receives the same normalized name grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "check": "case-insensitive name policy is independent of offline UUID spelling",
+          "client_names": [
+            "Builder",
+            "bUiLdEr"
+          ],
+          "configuration_name": "BuIlDeR",
+          "original_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "variant_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "80e74c6d-08db-3db1-a66f-aa56e103ff4a",
+          "observed_name": "Blocked",
+          "observed_uuid": "80e74c6d-08db-3db1-a66f-aa56e103ff4a",
+          "player": "Blocked"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Blocked"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Blocked"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=0"
+          ],
+          "check": "direct player_has_permission call applies a case-insensitive per-player denial",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=0",
+          "observed_text": "permission-query test.allow=0"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permallow (requires test.allow)."
+          ],
+          "check": "explicit per-player denial overrides allow default",
+          "command": "/permallow",
+          "expected_text": "requires test.allow",
+          "observed_text": "You do not have permission to use /permallow (requires test.allow)."
+        },
+        "empty ops.json leaves the command surface open for bootstrap",
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": null,
+        "plugin_permissions": {
+          "players": {
+            "BuIlDeR": {
+              "test.deny": "allow"
+            },
+            "bLoCkEd": {
+              "test.allow": "deny"
+            },
+            "oPsAdMiN": {
+              "test.allow": "deny",
+              "test.deny": "allow"
+            }
+          }
+        }
+      },
+      "config_key": "bootstrap-no-ops",
+      "config_reused_without_recreation": false,
+      "label": "bootstrap-no-ops",
+      "ops_json": null,
+      "plugin_permissions_sha256_after_stop": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "plugin_permissions_sha256_before_start": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "server_exit_code": 0,
+      "server_log_sha256": "5e23d268472d35869c246c888acf42dd68886bb96daac7d1406bf6681ecd5ad4",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] plugins: loaded per-player permission overrides for 3 player(s)\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/bootstrap-no-ops-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/bootstrap-no-ops-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49767\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Guest (offline)\n[info ] Guest joined the game (entity 1)\n[info ] Guest help (34 commands)\n[info ] plugins: Guest denied /permdeny (permission test.deny)\n[info ] plugins: Guest denied /permop (permission test.operator)\n[info ] login: Builder (offline)\n[info ] Builder joined the game (entity 2)\n[info ] Builder help (36 commands)\n[info ] Guest help (34 commands)\n[info ] Builder disconnected\n[info ] login: bUiLdEr (offline)\n[info ] bUiLdEr joined the game (entity 3)\n[info ] bUiLdEr help (36 commands)\n[info ] login: Blocked (offline)\n[info ] Blocked joined the game (entity 4)\n[info ] Blocked help (33 commands)\n[info ] plugins: Blocked denied /permallow (permission test.allow)\n[info ] Guest disconnected\n[info ] bUiLdEr disconnected\n[info ] Blocked disconnected\n[info ] world store: released 225 idle columns; 64 resident (0 MB), 0 carrying writes; rss 26.7773 -> 25.043 MB, footprint 22.4727 -> 17.9648 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 1156 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    },
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "observed_name": "Guest",
+          "observed_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "player": "Guest"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "direct player_has_permission call returns the deny default",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "direct player_has_permission call returns the allow default",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.operator=0"
+          ],
+          "check": "direct player_has_permission call denies an unlisted player by operator default",
+          "command": "/permquery test.operator",
+          "expected_text": "permission-query test.operator=0",
+          "observed_text": "permission-query test.operator=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.unknown=-1"
+          ],
+          "check": "direct player_has_permission call identifies an unregistered permission",
+          "command": "/permquery test.unknown",
+          "expected_text": "permission-query test.unknown=-1",
+          "observed_text": "permission-query test.unknown=-1"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "registered deny default refuses absent grant",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-allow ran"
+          ],
+          "check": "registered allow default permits absent override",
+          "command": "/permallow",
+          "expected_text": "permission-allow ran",
+          "observed_text": "permission-allow ran"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permop (requires test.operator)."
+          ],
+          "check": "operator default refuses unlisted player",
+          "command": "/permop",
+          "expected_text": "requires test.operator",
+          "observed_text": "You do not have permission to use /permop (requires test.operator)."
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "observed_name": "Builder",
+          "observed_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "player": "Builder"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "direct player_has_permission call applies a case-insensitive per-player grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-deny ran"
+          ],
+          "check": "explicit per-player grant overrides deny default",
+          "command": "/permdeny",
+          "expected_text": "permission-deny ran",
+          "observed_text": "permission-deny ran"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "observed_name": "bUiLdEr",
+          "observed_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "case-varied offline identity receives the same normalized name grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "check": "case-insensitive name policy is independent of offline UUID spelling",
+          "client_names": [
+            "Builder",
+            "bUiLdEr"
+          ],
+          "configuration_name": "BuIlDeR",
+          "original_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "variant_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "80e74c6d-08db-3db1-a66f-aa56e103ff4a",
+          "observed_name": "Blocked",
+          "observed_uuid": "80e74c6d-08db-3db1-a66f-aa56e103ff4a",
+          "player": "Blocked"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permquery"
+          ],
+          "observed": [
+            "permquery"
+          ],
+          "player": "Blocked"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Blocked"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Blocked"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=0"
+          ],
+          "check": "direct player_has_permission call applies a case-insensitive per-player denial",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=0",
+          "observed_text": "permission-query test.allow=0"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permallow (requires test.allow)."
+          ],
+          "check": "explicit per-player denial overrides allow default",
+          "command": "/permallow",
+          "expected_text": "requires test.allow",
+          "observed_text": "You do not have permission to use /permallow (requires test.allow)."
+        },
+        "empty ops.json leaves the command surface open for bootstrap",
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": null,
+        "plugin_permissions": {
+          "players": {
+            "BuIlDeR": {
+              "test.deny": "allow"
+            },
+            "bLoCkEd": {
+              "test.allow": "deny"
+            },
+            "oPsAdMiN": {
+              "test.allow": "deny",
+              "test.deny": "allow"
+            }
+          }
+        }
+      },
+      "config_key": "bootstrap-no-ops",
+      "config_reused_without_recreation": true,
+      "label": "permission-restart",
+      "ops_json": null,
+      "plugin_permissions_sha256_after_stop": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "plugin_permissions_sha256_before_start": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "server_exit_code": 0,
+      "server_log_sha256": "f22d83bd6d715a5e87e4d27b0e6dcd404ed1c1f1226e38faba05c3078231bad8",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] plugins: loaded per-player permission overrides for 3 player(s)\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/bootstrap-no-ops-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/bootstrap-no-ops-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49785\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Guest (offline)\n[info ] Guest joined the game (entity 1)\n[info ] Guest help (34 commands)\n[info ] plugins: Guest denied /permdeny (permission test.deny)\n[info ] plugins: Guest denied /permop (permission test.operator)\n[info ] login: Builder (offline)\n[info ] Builder joined the game (entity 2)\n[info ] Builder help (36 commands)\n[info ] Guest help (34 commands)\n[info ] Builder disconnected\n[info ] login: bUiLdEr (offline)\n[info ] bUiLdEr joined the game (entity 3)\n[info ] bUiLdEr help (36 commands)\n[info ] login: Blocked (offline)\n[info ] Blocked joined the game (entity 4)\n[info ] Blocked help (33 commands)\n[info ] plugins: Blocked denied /permallow (permission test.allow)\n[info ] Guest disconnected\n[info ] bUiLdEr disconnected\n[info ] Blocked disconnected\n[info ] world store: released 225 idle columns; 64 resident (0 MB), 0 carrying writes; rss 26.793 -> 25.0625 MB, footprint 22.6445 -> 17.918 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 1156 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    },
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "observed_name": "Guest",
+          "observed_uuid": "404198aa-cc64-3021-9fdf-8766c0d0096c",
+          "player": "Guest"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use this command"
+          ],
+          "check": "global operator gate also refuses help",
+          "command": "/help",
+          "expected_text": "You do not have permission to use this command",
+          "observed_text": "You do not have permission to use this command"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use this command"
+          ],
+          "check": "non-operator is denied by populated ops.json gate",
+          "command": "/permallow",
+          "expected_text": "You do not have permission to use this command",
+          "observed_text": "You do not have permission to use this command"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "02de433c-ad2b-3910-92bf-4b41bfdfd1a6",
+          "observed_name": "OpsAdmin",
+          "observed_uuid": "02de433c-ad2b-3910-92bf-4b41bfdfd1a6",
+          "player": "OpsAdmin"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "opsecret",
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "opsecret",
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "OpsAdmin"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "opsecret",
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "opsecret",
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "OpsAdmin"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permdeny",
+            "permop",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "OpsAdmin"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "OpsAdmin"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "OpsAdmin"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, opsecret, permdeny, permop, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, opsecret, permdeny, permop, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Guest"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use this command"
+          ],
+          "check": "global operator gate also refuses help",
+          "command": "/help",
+          "expected_text": "You do not have permission to use this command",
+          "observed_text": "You do not have permission to use this command"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "direct permission query honors an explicit grant for a listed operator",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=0"
+          ],
+          "check": "direct permission query honors an explicit denial for a listed operator",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=0",
+          "observed_text": "permission-query test.allow=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.operator=1"
+          ],
+          "check": "direct permission query resolves operator default using ops.json",
+          "command": "/permquery test.operator",
+          "expected_text": "permission-query test.operator=1",
+          "observed_text": "permission-query test.operator=1"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permallow (requires test.allow)."
+          ],
+          "check": "named denial still applies to listed operator",
+          "command": "/permallow",
+          "expected_text": "requires test.allow",
+          "observed_text": "You do not have permission to use /permallow (requires test.allow)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-deny ran"
+          ],
+          "check": "named grant allows listed operator",
+          "command": "/permdeny",
+          "expected_text": "permission-deny ran",
+          "observed_text": "permission-deny ran"
+        },
+        {
+          "all_chat_lines": [
+            "permission-operator ran"
+          ],
+          "check": "positive ops level permits operator-default permission",
+          "command": "/permop",
+          "expected_text": "permission-operator ran",
+          "observed_text": "permission-operator ran"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "b9268c66-452e-335d-8927-4fc98ec0c4a5",
+          "observed_name": "OpsNoOp",
+          "observed_uuid": "b9268c66-452e-335d-8927-4fc98ec0c4a5",
+          "player": "OpsNoOp"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "opsecret",
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "opsecret",
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "player": "OpsNoOp"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "opsecret",
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "opsecret",
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "player": "OpsNoOp"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permop",
+            "permquery"
+          ],
+          "player": "OpsNoOp"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "OpsNoOp"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "OpsNoOp"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, opsecret, permallow, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, opsecret, permallow, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.operator=1"
+          ],
+          "check": "direct permission query matches the listed level-zero server default",
+          "command": "/permquery test.operator",
+          "expected_text": "permission-query test.operator=1",
+          "observed_text": "permission-query test.operator=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-operator ran"
+          ],
+          "check": "listed level-zero entry inherits the configured server operator default",
+          "command": "/permop",
+          "expected_text": "permission-operator ran",
+          "observed_text": "permission-operator ran"
+        },
+        "ops.json membership admits the command to the plugin permission layer",
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": [
+          {
+            "bypassesPlayerLimit": false,
+            "level": 4,
+            "name": "opsadmin",
+            "uuid": "11111111-1111-1111-1111-111111111111"
+          },
+          {
+            "bypassesPlayerLimit": false,
+            "level": 0,
+            "name": "opsnoop",
+            "uuid": "22222222-2222-2222-2222-222222222222"
+          }
+        ],
+        "plugin_permissions": {
+          "players": {
+            "BuIlDeR": {
+              "test.deny": "allow"
+            },
+            "bLoCkEd": {
+              "test.allow": "deny"
+            },
+            "oPsAdMiN": {
+              "test.allow": "deny",
+              "test.deny": "allow"
+            }
+          }
+        }
+      },
+      "config_key": "ops-json-gate",
+      "config_reused_without_recreation": false,
+      "label": "ops-json-gate",
+      "ops_json": [
+        {
+          "bypassesPlayerLimit": false,
+          "level": 4,
+          "name": "opsadmin",
+          "uuid": "11111111-1111-1111-1111-111111111111"
+        },
+        {
+          "bypassesPlayerLimit": false,
+          "level": 0,
+          "name": "opsnoop",
+          "uuid": "22222222-2222-2222-2222-222222222222"
+        }
+      ],
+      "plugin_permissions_sha256_after_stop": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "plugin_permissions_sha256_before_start": "4938b87554994d5071392244f3e6ba3421919621e4cf0c2b6a6fb05a8d9a885e",
+      "server_exit_code": 0,
+      "server_log_sha256": "ff99f7e7c1837d5e8447fb59ce74c038cc15d4c898083ed264b156600fe9be41",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] ops: 2 operators (gameplay commands are op-only)\n[info ] plugins: loaded per-player permission overrides for 3 player(s)\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/ops-json-gate-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/ops-json-gate-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49800\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Guest (offline)\n[info ] Guest joined the game (entity 1)\n[info ] Guest denied command '/help' (not an operator)\n[info ] Guest denied command '/permallow' (not an operator)\n[info ] login: OpsAdmin (offline)\n[info ] OpsAdmin joined the game (entity 2)\n[info ] OpsAdmin help (37 commands)\n[info ] Guest denied command '/help' (not an operator)\n[info ] plugins: OpsAdmin denied /permallow (permission test.allow)\n[info ] login: OpsNoOp (offline)\n[info ] OpsNoOp joined the game (entity 3)\n[info ] OpsNoOp help (36 commands)\n[info ] Guest disconnected\n[info ] OpsAdmin disconnected\n[info ] OpsNoOp disconnected\n[info ] world store: released 225 idle columns; 64 resident (0 MB), 0 carrying writes; rss 26.4883 -> 24.7578 MB, footprint 22.3398 -> 17.9102 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 867 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    },
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "11f4f517-853c-3cf3-a01b-95809db70061",
+          "observed_name": "Observer",
+          "observed_uuid": "11f4f517-853c-3cf3-a01b-95809db70061",
+          "player": "Observer"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "UUID-only overrides are not guessed for an offline target",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "observed_name": "Builder",
+          "observed_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "player": "Builder"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-deny ran"
+          ],
+          "check": "UUID-only grant permits the actual login identity",
+          "command": "/permdeny",
+          "expected_text": "permission-deny ran",
+          "observed_text": "permission-deny ran"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "cross-session lookup resolves the live UUID by case-insensitive name",
+          "command": "/permquery test.deny bUiLdEr",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "absent UUID and name nodes use registered defaults",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "observer remains usable after target disconnect",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "disconnected UUID identity is removed from lookup",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "observed_name": "bUiLdEr",
+          "observed_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "a different offline UUID cannot inherit the original UUID grant",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "cross-session lookup uses the replacement identity",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "ab1d9962-e998-3229-b953-a4fec4e4fee2",
+          "observed_name": "Conflict",
+          "observed_uuid": "ab1d9962-e998-3229-b953-a4fec4e4fee2",
+          "player": "Conflict"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Conflict"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Conflict"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "UUID denial takes precedence over a name grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "UUID precedence is enforced during command dispatch",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=0"
+          ],
+          "check": "missing UUID node falls back to the name denial",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=0",
+          "observed_text": "permission-query test.allow=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-operator ran"
+          ],
+          "check": "UUID grant overrides name denial without changing numeric operator level",
+          "command": "/permop",
+          "expected_text": "permission-operator ran",
+          "observed_text": "permission-operator ran"
+        },
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": null,
+        "plugin_permissions": {
+          "players": {
+            "A1B1B4DE-45BE-3659-B2E1-5C9A1693E63B": {
+              "test.deny": "allow"
+            },
+            "ab1d9962-e998-3229-b953-a4fec4e4fee2": {
+              "test.deny": "deny",
+              "test.operator": "allow"
+            },
+            "cOnFlIcT": {
+              "test.allow": "deny",
+              "test.deny": "allow",
+              "test.operator": "deny"
+            }
+          }
+        }
+      },
+      "config_key": "uuid-overrides",
+      "config_reused_without_recreation": false,
+      "label": "uuid-overrides",
+      "ops_json": null,
+      "plugin_permissions_sha256_after_stop": "b8f8f489bad84a2907061a50d0a6986df68aaa42a7847ac3204a5fda74b26a0f",
+      "plugin_permissions_sha256_before_start": "b8f8f489bad84a2907061a50d0a6986df68aaa42a7847ac3204a5fda74b26a0f",
+      "server_exit_code": 0,
+      "server_log_sha256": "0d1019a30dbd9cc8519e33556052441054008084be2a505fdf69f742409a9ff2",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] plugins: loaded per-player permission overrides for 3 player(s)\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/uuid-overrides-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/uuid-overrides-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49814\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Observer (offline)\n[info ] Observer joined the game (entity 1)\n[info ] login: Builder (offline)\n[info ] Builder joined the game (entity 2)\n[info ] Builder help (36 commands)\n[info ] Builder disconnected\n[info ] login: bUiLdEr (offline)\n[info ] bUiLdEr joined the game (entity 3)\n[info ] bUiLdEr help (34 commands)\n[info ] plugins: bUiLdEr denied /permdeny (permission test.deny)\n[info ] login: Conflict (offline)\n[info ] Conflict joined the game (entity 4)\n[info ] Conflict help (34 commands)\n[info ] plugins: Conflict denied /permdeny (permission test.deny)\n[info ] Observer disconnected\n[info ] bUiLdEr disconnected\n[info ] Conflict disconnected\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 1156 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    },
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "11f4f517-853c-3cf3-a01b-95809db70061",
+          "observed_name": "Observer",
+          "observed_uuid": "11f4f517-853c-3cf3-a01b-95809db70061",
+          "player": "Observer"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "UUID-only overrides are not guessed for an offline target",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "observed_name": "Builder",
+          "observed_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "player": "Builder"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "observed": [
+            "permallow",
+            "permdeny",
+            "permquery",
+            "permsecret"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [
+            "vault"
+          ],
+          "observed": [
+            "vault"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permdeny, permquery, permsecret, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-deny ran"
+          ],
+          "check": "UUID-only grant permits the actual login identity",
+          "command": "/permdeny",
+          "expected_text": "permission-deny ran",
+          "observed_text": "permission-deny ran"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=1"
+          ],
+          "check": "cross-session lookup resolves the live UUID by case-insensitive name",
+          "command": "/permquery test.deny bUiLdEr",
+          "expected_text": "permission-query test.deny=1",
+          "observed_text": "permission-query test.deny=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "absent UUID and name nodes use registered defaults",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=1"
+          ],
+          "check": "observer remains usable after target disconnect",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=1",
+          "observed_text": "permission-query test.allow=1"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "disconnected UUID identity is removed from lookup",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "observed_name": "bUiLdEr",
+          "observed_uuid": "b4955ef8-3df9-35a2-85ee-50f4af98a2dc",
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "bUiLdEr"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "a different offline UUID cannot inherit the original UUID grant",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "cross-session lookup uses the replacement identity",
+          "command": "/permquery test.deny Builder",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "ab1d9962-e998-3229-b953-a4fec4e4fee2",
+          "observed_name": "Conflict",
+          "observed_uuid": "ab1d9962-e998-3229-b953-a4fec4e4fee2",
+          "player": "Conflict"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permop",
+            "permquery"
+          ],
+          "observed": [
+            "permop",
+            "permquery"
+          ],
+          "player": "Conflict"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Conflict"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Conflict"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permop, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "UUID denial takes precedence over a name grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "UUID precedence is enforced during command dispatch",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.allow=0"
+          ],
+          "check": "missing UUID node falls back to the name denial",
+          "command": "/permquery test.allow",
+          "expected_text": "permission-query test.allow=0",
+          "observed_text": "permission-query test.allow=0"
+        },
+        {
+          "all_chat_lines": [
+            "permission-operator ran"
+          ],
+          "check": "UUID grant overrides name denial without changing numeric operator level",
+          "command": "/permop",
+          "expected_text": "permission-operator ran",
+          "observed_text": "permission-operator ran"
+        },
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": null,
+        "plugin_permissions": {
+          "players": {
+            "A1B1B4DE-45BE-3659-B2E1-5C9A1693E63B": {
+              "test.deny": "allow"
+            },
+            "ab1d9962-e998-3229-b953-a4fec4e4fee2": {
+              "test.deny": "deny",
+              "test.operator": "allow"
+            },
+            "cOnFlIcT": {
+              "test.allow": "deny",
+              "test.deny": "allow",
+              "test.operator": "deny"
+            }
+          }
+        }
+      },
+      "config_key": "uuid-overrides",
+      "config_reused_without_recreation": true,
+      "label": "uuid-restart",
+      "ops_json": null,
+      "plugin_permissions_sha256_after_stop": "b8f8f489bad84a2907061a50d0a6986df68aaa42a7847ac3204a5fda74b26a0f",
+      "plugin_permissions_sha256_before_start": "b8f8f489bad84a2907061a50d0a6986df68aaa42a7847ac3204a5fda74b26a0f",
+      "server_exit_code": 0,
+      "server_log_sha256": "a61a8cacefc92cc027b6ae1ddb0fe2620dbc3fb5e822f686b9d3417f48b0252c",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] plugins: loaded per-player permission overrides for 3 player(s)\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/uuid-overrides-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/uuid-overrides-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49828\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Observer (offline)\n[info ] Observer joined the game (entity 1)\n[info ] login: Builder (offline)\n[info ] Builder joined the game (entity 2)\n[info ] Builder help (36 commands)\n[info ] Builder disconnected\n[info ] login: bUiLdEr (offline)\n[info ] bUiLdEr joined the game (entity 3)\n[info ] bUiLdEr help (34 commands)\n[info ] plugins: bUiLdEr denied /permdeny (permission test.deny)\n[info ] login: Conflict (offline)\n[info ] Conflict joined the game (entity 4)\n[info ] Conflict help (34 commands)\n[info ] plugins: Conflict denied /permdeny (permission test.deny)\n[info ] Observer disconnected\n[info ] bUiLdEr disconnected\n[info ] Conflict disconnected\n[info ] world store: released 225 idle columns; 64 resident (0 MB), 0 carrying writes; rss 26.625 -> 24.8945 MB, footprint 22.4766 -> 18.0195 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 1156 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    },
+    {
+      "assertions": [
+        "native permission fixture loaded and enabled",
+        {
+          "check": "actual login UUID matches independent offline identity derivation",
+          "expected_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "observed_name": "Builder",
+          "observed_uuid": "a1b1b4de-45be-3659-b2e1-5c9a1693e63b",
+          "player": "Builder"
+        },
+        {
+          "check": "join command tree exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "partial root completion exposes only permitted native roots",
+          "expected": [
+            "permallow",
+            "permquery"
+          ],
+          "observed": [
+            "permallow",
+            "permquery"
+          ],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "permsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "check": "argument completion obeys named and operator permission gates",
+          "command": "opsecret",
+          "expected": [],
+          "observed": [],
+          "player": "Builder"
+        },
+        {
+          "all_chat_lines": [
+            "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+          ],
+          "check": "help exposes only permitted native roots",
+          "command": "/help",
+          "expected_text": "Commands:",
+          "observed_text": "Commands: clear, damage, effect, enchant, experience, gamemode, give, gm, help, kill, list, mobs, msg, permallow, permquery, plugins, r, reply, say, scoreboard, seed, setblock, summon, tags, teleport, tell, time, tp, tpa, tpaccept, tpdeny, w, weather, xp"
+        },
+        {
+          "all_chat_lines": [
+            "permission-query test.deny=0"
+          ],
+          "check": "malformed UUID key rejects the file including a valid named grant",
+          "command": "/permquery test.deny",
+          "expected_text": "permission-query test.deny=0",
+          "observed_text": "permission-query test.deny=0"
+        },
+        {
+          "all_chat_lines": [
+            "You do not have permission to use /permdeny (requires test.deny)."
+          ],
+          "check": "invalid override file cannot grant command access",
+          "command": "/permdeny",
+          "expected_text": "requires test.deny",
+          "observed_text": "You do not have permission to use /permdeny (requires test.deny)."
+        },
+        {
+          "check": "malformed UUID configuration is logged and ignored as a whole",
+          "rejected_key": "g1b1b4de-45be-3659-b2e1-5c9a1693e63b"
+        },
+        "permission configuration was unchanged across the process boundary"
+      ],
+      "config_files": {
+        "ops": null,
+        "plugin_permissions": {
+          "players": {
+            "Builder": {
+              "test.deny": "allow"
+            },
+            "g1b1b4de-45be-3659-b2e1-5c9a1693e63b": {
+              "test.deny": "allow"
+            }
+          }
+        }
+      },
+      "config_key": "malformed-uuid-rejected",
+      "config_reused_without_recreation": false,
+      "label": "malformed-uuid-rejected",
+      "ops_json": null,
+      "plugin_permissions_sha256_after_stop": "234d12bb62cbf576dc44e3ff5f361ebe4e512746ae0457396e280f01dcaab6bd",
+      "plugin_permissions_sha256_before_start": "234d12bb62cbf576dc44e3ff5f361ebe4e512746ae0457396e280f01dcaab6bd",
+      "server_exit_code": 0,
+      "server_log_sha256": "cc4b07b33ddfdfa3099d0dc81c265e3d42cd68875f8fe3f7012b82e9eb0bbc45",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[warn ] plugins: ignoring plugin-permissions.json: invalid player name 'g1b1b4de-45be-3659-b2e1-5c9a1693e63b'\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] invalid permission node or default\n[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin\n[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/malformed-uuid-rejected-plugins/permission-fixture/permission-fixture.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-permissions-qlmucfaf/malformed-uuid-rejected-plugins\n[info ] plugins: enabled permission-fixture\n[info ] listening on 127.0.0.1:49841\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: Builder (offline)\n[info ] Builder joined the game (entity 1)\n[info ] Builder help (34 commands)\n[info ] plugins: Builder denied /permdeny (permission test.deny)\n[info ] Builder disconnected\n[info ] plugins: unloaded permission-fixture\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "status": "passed"
+    }
+  ],
+  "server": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+  "server_sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b",
+  "status": "passed",
+  "test_script": "/Users/zaid/other projects/plus-mc/tests/native_permission_live_test.py",
+  "test_script_sha256": "d450f43b3d71378e7a2391eb6dd0341be91bf99d2e9e36c008db31583380e229",
+  "vanilla_data": "/Users/zaid/other projects/plus-mc/data/vanilla"
+}

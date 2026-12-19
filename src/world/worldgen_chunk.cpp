@@ -20,6 +20,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 
 #include "world/worldgen_math.h"
 
@@ -548,9 +549,19 @@ std::optional<WgNoiseBlock> WgOreVeinifier::compute(int32_t x, int32_t y, int32_
 std::shared_ptr<const WgSurfaceRuleTree> WgOverworldGenerator::surface_rules() const {
   std::shared_ptr<const WgSurfaceRuleTree> tree = std::atomic_load(&surface_rules_);
   if (!tree) {
-    tree = table_->dimension == WgDimensionKind::kNether ? wg_build_nether_rules(state_, seed_)
-                                                         : wg_build_overworld_rules(state_);
-    std::atomic_store(&surface_rules_, tree);
+    // Local chunk workers share one generator and reach this together on the
+    // first column. Serialising the build keeps them from each constructing
+    // the same rule tree and throwing all but one away. The lock is process-
+    // wide only for the first-use check; the fast path above stays lock-free.
+    static std::mutex build_mutex;
+    std::lock_guard<std::mutex> lock(build_mutex);
+    tree = std::atomic_load(&surface_rules_);
+    if (!tree) {
+      tree = table_->dimension == WgDimensionKind::kNether
+                 ? wg_build_nether_rules(state_, seed_)
+                 : wg_build_overworld_rules(state_);
+      std::atomic_store(&surface_rules_, tree);
+    }
   }
   return tree;
 }
@@ -559,8 +570,16 @@ const WgStructurePlacementState& WgOverworldGenerator::structure_placement_state
   std::shared_ptr<const WgStructurePlacementState> state =
       std::atomic_load(&structure_placement_state_);
   if (!state) {
-    state = std::make_shared<WgStructurePlacementState>(*this);
-    std::atomic_store(&structure_placement_state_, state);
+    // Same first-use race as the surface rule tree: building the ring state
+    // samples the climate graph hundreds of thousands of times, so four
+    // workers must not build four copies of it.
+    static std::mutex placement_mutex;
+    std::lock_guard<std::mutex> lock(placement_mutex);
+    state = std::atomic_load(&structure_placement_state_);
+    if (!state) {
+      state = std::make_shared<WgStructurePlacementState>(*this);
+      std::atomic_store(&structure_placement_state_, state);
+    }
   }
   return *state;
 }

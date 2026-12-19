@@ -233,10 +233,58 @@ def main():
         assert "java/lang/Class#forName" in text, text
         print("PASS reflection refused to green")
 
+        # Lambdas and string concatenation are `invokedynamic` plumbing, not
+        # reflection: almost every modern plugin carries these constants, and
+        # counting them as reflection made the score meaningless.
+        lambda_classes = green_classes()
+        lambda_classes["com/example/Lambdas.class"] = class_bytes(
+            "com/example/Lambdas",
+            classes=[
+                "java/lang/invoke/LambdaMetafactory",
+                "java/lang/invoke/StringConcatFactory",
+                "java/lang/invoke/MethodType",
+            ],
+        )
+        lambdas = make_jar(root / "lambdas.jar", lambda_classes, MANIFEST)
+        text = run(cli, ["analyze", lambdas]).stdout
+        assert "score: green" in text, text
+        assert "reflection:" not in text, text
+        print("PASS lambdas are not reflection")
+
+        # Brigadier ships in `paper-api`: a command plugin must be yellow (needs
+        # mapping), never red as "server internals".
+        brigadier_classes = green_classes()
+        brigadier_classes["com/example/Commands.class"] = class_bytes(
+            "com/example/Commands", classes=["com/mojang/brigadier/Command"]
+        )
+        brigadier = make_jar(root / "brigadier.jar", brigadier_classes, MANIFEST)
+        text = run(cli, ["analyze", brigadier]).stdout
+        assert "score: yellow" in text, text
+        assert "needs mapping: 1" in text, text
+        assert "com/mojang/brigadier/Command" in text, text
+        assert "server internals:" not in text, text
+        print("PASS Brigadier is Paper API, not NMS")
+
+        combined_classes = green_classes()
+        combined_classes["com/example/Deep.class"] = class_bytes(
+            "com/example/Deep",
+            classes=["net/minecraft/server/level/ServerLevel"],
+            methods=[("java/lang/Class", "forName", "(Ljava/lang/String;)Ljava/lang/Class;")],
+        )
+        combined = make_jar(root / "nms-reflection.jar", combined_classes, MANIFEST)
+        text = run(cli, ["analyze", combined]).stdout
+        assert "score: red" in text, text
+        assert "server internals: 1" in text, text
+        assert "reflection members: 1" in text, text
+        assert "server-internal class and reflection" in text, text
+        print("PASS NMS and reflection both reported")
+
         report = json.loads(run(cli, ["analyze", green, "--json"]).stdout)
         assert report["ok"] is True, report
         assert report["score"] == "green", report
         assert report["manifest"]["api_version"] == "1.20", report
+        assert report["manifest"]["file"] == "plugin.yml", report
+        assert report["manifest"]["main_source"] == "plugin.yml", report
         assert report["manifest"]["depend"] == ["Core"], report
         assert report["classes"][0]["name"] == "com/example/Plugin", report
         assert "org/bukkit/plugin/java/JavaPlugin" in report["usage"]["supported"], report
@@ -248,6 +296,85 @@ def main():
         proc = run(cli, ["analyze", broken_manifest], expect=1)
         assert "plugin.yml: line 2" in proc.stderr, proc.stderr
         print("PASS malformed manifest")
+
+        # Real manifests use block lists, nested command/permission maps and
+        # folded scalars. The analyzer used to refuse `- jmp` under `authors:`.
+        real_manifest = """name: MiniMOTD
+version: 2.2.5
+main: com.example.Plugin
+api-version: '1.20'
+authors:
+- jmp
+- second
+website: https://example.invalid/#fragment
+description: >-
+  A server list MOTD plugin,
+  described over two lines.
+depend:
+- Core
+commands:
+  minimotd:
+    description: Manage the MOTD
+    aliases: [motd]
+  minimotd-reload:
+    permission: minimotd.reload
+permissions:
+  minimotd.reload:
+    description: Reload the plugin
+    default: op
+"""
+        nested = make_jar(root / "nested.jar", green_classes(), real_manifest)
+        text = run(cli, ["analyze", nested]).stdout
+        assert "authors: jmp second" in text, text
+        assert "depend: 1" in text, text
+        assert "commands: 2" in text, text
+        assert "permissions: 1" in text, text
+        report = json.loads(run(cli, ["analyze", nested, "--json"]).stdout)
+        assert report["manifest"]["authors"] == ["jmp", "second"], report
+        assert report["manifest"]["commands"] == ["minimotd", "minimotd-reload"], report
+        assert report["manifest"]["permissions"] == ["minimotd.reload"], report
+        assert report["manifest"]["depend"] == ["Core"], report
+        assert report["manifest"]["description"] == (
+            "A server list MOTD plugin, described over two lines."
+        ), report
+        assert report["manifest"]["api_version"] == "1.20", report
+        print("PASS block lists, nested maps and folded scalars")
+
+        # A shape the reader cannot honour is refused with its number, never
+        # guessed at: a catalog must not publish a score for such a manifest.
+        anchored = make_jar(root / "anchor.jar", green_classes(), "name: X\nversion: &v 1.0\n")
+        proc = run(cli, ["analyze", anchored], expect=1)
+        assert "line 2" in proc.stderr, proc.stderr
+        assert "anchors, aliases and tags" in proc.stderr, proc.stderr
+
+        tabbed = make_jar(root / "tabbed.jar", green_classes(), "name: X\n\tversion: 1.0\n")
+        proc = run(cli, ["analyze", tabbed], expect=1)
+        assert "line 2" in proc.stderr, proc.stderr
+        assert "tab indentation" in proc.stderr, proc.stderr
+
+        documents = make_jar(root / "documents.jar", green_classes(), "name: X\n---\nversion: 1.0\n")
+        proc = run(cli, ["analyze", documents], expect=1)
+        assert "line 2" in proc.stderr, proc.stderr
+        assert "multiple YAML documents" in proc.stderr, proc.stderr
+
+        # A flow mapping is a shape this reader does not parse. Refusing with
+        # the line is honest; turning `{greet: ...}` into a command name is not.
+        flow = make_jar(
+            root / "flow.jar",
+            green_classes(),
+            "name: X\ncommands: {greet: {description: hi}}\n",
+        )
+        proc = run(cli, ["analyze", flow], expect=1)
+        assert "line 2" in proc.stderr, proc.stderr
+        assert "flow mappings" in proc.stderr, proc.stderr
+
+        anchored_list = make_jar(
+            root / "anchor-list.jar", green_classes(), "name: X\nauthors:\n- &a jmp\n"
+        )
+        proc = run(cli, ["analyze", anchored_list], expect=1)
+        assert "line 3" in proc.stderr, proc.stderr
+        assert "anchors, aliases and tags" in proc.stderr, proc.stderr
+        print("PASS manifest refusals carry a line number")
 
         broken_class = make_jar(
             root / "broken-class.jar", {"com/example/Broken.class": b"\xca\xfe\xba\xbe\x00\x00\x00\x3d"}, MANIFEST
@@ -303,6 +430,115 @@ def main():
         assert "classes: 1" in text, text
         assert "multi-release entry skipped" in text, text
         print("PASS multi-release entries")
+
+        # Paper's real loader prefers `paper-plugin.yml`. MiniMOTD's plugin.yml
+        # points at a stub that disables itself; the analyzer must report the
+        # entry point the server would actually load, and only that file's
+        # metadata (never a merge with plugin.yml).
+        paper_manifest = """api-version: '1.20'
+name: Example
+version: 1.2.3
+main: com.example.PaperMain
+bootstrapper: com.example.Bootstrap
+loader: com.example.Loader
+dependencies:
+  server:
+    RequiredA:
+      load: BEFORE
+      required: true
+    OptionalB:
+      load: AFTER
+      required: false
+  bootstrap:
+    BootstrapC:
+      load: BEFORE
+      required: true
+"""
+        both = make_jar(
+            root / "both-manifests.jar",
+            green_classes(),
+            MANIFEST,
+            extra={"paper-plugin.yml": paper_manifest},
+        )
+        text = run(cli, ["analyze", both]).stdout
+        assert "manifest: paper-plugin.yml (name Example" in text, text
+        assert "main: com.example.PaperMain" in text, text
+        assert "main-source: paper-plugin.yml" in text, text
+        assert "bootstrapper: com.example.Bootstrap" in text, text
+        assert "loader: com.example.Loader" in text, text
+        assert "main: com.example.Plugin" not in text, text
+        report = json.loads(run(cli, ["analyze", both, "--json"]).stdout)
+        manifest = report["manifest"]
+        assert manifest["file"] == "paper-plugin.yml", manifest
+        assert manifest["main"] == "com.example.PaperMain", manifest
+        assert manifest["main_source"] == "paper-plugin.yml", manifest
+        assert manifest["bootstrapper"] == "com.example.Bootstrap", manifest
+        assert manifest["loader"] == "com.example.Loader", manifest
+        assert manifest["depend"] == ["RequiredA", "BootstrapC"], manifest
+        assert manifest["softdepend"] == ["OptionalB"], manifest
+        print("PASS paper-plugin.yml preferred (map dependencies, bootstrapper, loader)")
+
+        # Paper also accepts a block list of dependency objects.
+        paper_list = """name: Example
+version: 1.2.3
+main: com.example.Plugin
+api-version: '1.20'
+dependencies:
+  server:
+  - name: ListRequired
+    load: BEFORE
+    required: true
+  - name: ListOptional
+    required: false
+"""
+        listed = make_jar(
+            root / "paper-list.jar",
+            green_classes(),
+            None,
+            extra={"paper-plugin.yml": paper_list},
+        )
+        report = json.loads(run(cli, ["analyze", listed, "--json"]).stdout)
+        assert report["manifest"]["file"] == "paper-plugin.yml", report
+        assert report["manifest"]["depend"] == ["ListRequired"], report
+        assert report["manifest"]["softdepend"] == ["ListOptional"], report
+        print("PASS paper-plugin.yml list dependencies")
+
+        # A broken preferred manifest is refused with its own file name and
+        # line, and the plugin.yml next to it is not silently used instead.
+        broken_paper = make_jar(
+            root / "broken-paper.jar",
+            green_classes(),
+            MANIFEST,
+            extra={"paper-plugin.yml": "name: X\n\tversion: 1.0\n"},
+        )
+        proc = run(cli, ["analyze", broken_paper], expect=1)
+        assert "paper-plugin.yml: line 2" in proc.stderr, proc.stderr
+        assert "tab indentation" in proc.stderr, proc.stderr
+        assert "main:" not in proc.stdout, proc.stdout
+
+        paper_only = make_jar(
+            root / "paper-only-broken.jar",
+            green_classes(),
+            None,
+            extra={"paper-plugin.yml": "name: X\ntabbed:\n\tversion: 1.0\n"},
+        )
+        proc = run(cli, ["analyze", paper_only], expect=1)
+        assert "paper-plugin.yml: line 3" in proc.stderr, proc.stderr
+        print("PASS broken paper-plugin.yml is refused without fallback")
+
+        # The unmodified upstream artifact, when it is present on this host.
+        minimotd = Path("/tmp/minimotd-paper-2.2.5.jar")
+        if minimotd.is_file():
+            report = json.loads(run(cli, ["analyze", minimotd, "--json"]).stdout)
+            manifest = report["manifest"]
+            assert manifest["file"] == "paper-plugin.yml", manifest
+            assert manifest["main"] == "xyz.jpenilla.minimotd.paper.MiniMOTDPaper", manifest
+            assert manifest["main_source"] == "paper-plugin.yml", manifest
+            assert manifest["depend"] == [], manifest
+            assert manifest["softdepend"] == ["MiniPlaceholders"], manifest
+            print("PASS MiniMOTD paper main MiniMOTDPaper")
+        else:
+            print("SKIP MiniMOTD fixture (not present)")
 
     print("converter-analyze: all checks passed")
 

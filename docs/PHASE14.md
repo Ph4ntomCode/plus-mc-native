@@ -2,7 +2,7 @@
 
 **Status: 14A (headless protocol client) was already in the tree. 14B-1 — the
 window, the frame loop and the first rendered frame — 14B-2, the title screen,
-14B-3, the prepared asset cache, 14B-4, the block texture atlas, 14B-5, chunk
+14B-3, the installed resource index, 14B-4, the block texture atlas, 14B-5, chunk
 meshing with a first-person camera on a server's spawn batch, 14B-6, mouse look
 and WASD/jump movement over that batch, and 14B-5b, the streaming world that
 replaces the batch as the player walks, are delivered here. 14B is complete, and
@@ -25,7 +25,7 @@ evidence.
   (`third_party/SDL3/PLUSMC-VENDORING.md`).
 - **Assets: the player's own client jar**, at
   `~/.dawn/cache/minecraft/versions/26.3/26.3.jar` on this machine. Nothing from
-  Mojang is shipped in the repository; the prepared cache is built locally.
+  Mojang is shipped in the repository; only a metadata index is saved locally.
 - **No Lua anywhere in the stack** (`docs/PHASE12.md` §6), so nothing in the
   client's future is script-driven.
 
@@ -59,135 +59,28 @@ What is *not* claimed: this is not a playable client. It draws a placeholder
 frame; it does not yet load textures, build chunk meshes from a live server, or
 handle input beyond quit.
 
-## 2b. 14B-2 — the title screen
+## 2b. Title screen
 
-`plusmc-client --window` now opens the client's real first screen, laid out the
-way the game's menu is:
+[Home Play](LAUNCHER_UI.md) starts `plusmc-client --window --launcher-menu`
+with the selected profile and no server address. Multiplayer opens Servers
+in the same window. Escape returns to the title. The title uses resources from the installed game. Missing required
+resources stop the launch and preserve the profile.
 
-- a **dirt backdrop** of deterministic 16-pixel tiles, dimmed, so no image asset
-  is needed and two runs are identical;
-- the **wordmark** — `MINECRAFT` in a pixel face, near-white with the game's drop
-  shadow — and the subtitle **in cpp** under it in lime. Both are text, so
-  renaming the client is a one-line change and not a second asset to rebuild;
-- a **tilted splash line** on the right of the wordmark, the colour and angle the
-  game uses for its own splashes;
-- **Singleplayer / Play Multiplayer / Options... / Quit Game**, full width,
-  centred, in the game's button column, with its bevel, its hover tint and the
-  white inner outline for the keyboard selection;
-- a **Play Multiplayer screen** with the heading, one server slot
-  (`localhost:25565`, `+MC local server`) and `Join Server / Add Server... /
-  Cancel`, so the flow has somewhere to grow when the play loop is wired.
-- the footer line, left and right, as the game has one.
+## 2c. Installed resource index
 
-Input: mouse hover selects, a click activates, Up/Down move the selection and
-Enter activates it, Escape backs out of a sub-screen and quits from the title
-screen. What the buttons do today is honest and visible in the status line:
-Quit Game exits, both screens cross over, and the world-facing ones say that
-singleplayer and joining arrive with the world renderer, because they do —
-this is the shell of the client, not its play loop.
+The [resource policy](../NOTICE.md#mojang-data) supersedes historical references
+to extracted caches and gameplay after removing the installation. The format 2
+`cache.json` stores file references, sizes and digests. Startup still needs the
+profile, client jar, matching asset index and required objects. See [setup and
+verification](NATIVE-CLIENT.md#6-installed-resources).
 
-The font is `client/pixel_font.{h,cpp}`: 5x7 glyphs as seven 5-bit rows, so the
-table reads as the letters. It is this repository's own face on purpose —
-vanilla's `ascii.png` is Mojang artwork and never ships here — and it scales by
-whole pixels without a shaper, which is all a menu needs.
+## 2d. In-memory block texture atlas
 
-## 2c. 14B-3 — the prepared asset cache
-
-The client no longer parses the vanilla jar when it draws. Preparation reads the
-player's own copy **once** and writes a derived cache under the user's own
-directory; the frame loop reads only that cache (`docs/NATIVE-CLIENT.md` §3,
-`docs/VANILLA_CLIENT_UI.md` §6).
-
-```
-plusmc-client --prepare-assets [--assets <game dir|jar>] [--cache <root>] [--json]
-plusmc-client --menu-smoke frame.ppm [--menu-screen title|select-world|multiplayer]
-               [--cache <root>]
-```
-
-- **Layout.** `<root>/<version>/cache.json` plus `<root>/<version>/assets/**`.
-  The root is `$PLUSMC_ASSET_CACHE` when set, `~/Library/Application Support/
-  plusMC/assets` on macOS, `%APPDATA%/plusMC/assets` on Windows and
-  `$XDG_DATA_HOME/plusmc/assets` (or `~/.local/share/plusmc/assets`) elsewhere.
-  A version gets its own directory, so two installs never collide.
-- **Hash-indexed.** `cache.json` lists every file with its size and its SHA-1 —
-  the same digest the game's own asset index uses. The reader verifies each file
-  it loads, so an edited or half-written cache is detected instead of drawn.
-- **What is extracted.** Everything under the jar's `assets/`: textures, block
-  and item models, blockstates, language files, fonts and shaders (11,604 files
-  and 10.3 MB for 26.3). The six panorama faces are the exception: 26.3 ships
-  1×1 placeholders in the jar, so they come from the game's own asset store,
-  addressed by the version's index.
-- **Atomic.** Preparation builds `<root>/<version>.new` and renames it into
-  place, so an interrupted run never leaves a half-built cache that looks
-  complete; the manifest is written last, inside the build directory.
-- **No fallback.** The window reads a valid cache and reports
-  `assets: vanilla` with the directory it used. If the cache is missing or a file
-  no longer matches its digest, the loader rebuilds it from the install when that
-  is still present; when there is nothing to prepare from, the menu run fails and
-  names the file that disagreed and how. It never draws generated art: the only
-  art it can draw is the player's own. The jar is read by *preparation* only,
-  never by the frame loop.
-- **Cost, measured when 14B-3 landed, on an idle machine.** Preparation is 4.8 s
-  once (jar parse, inflate, 11,604 writes). A warm `--menu-smoke` frame — cache
-  read, twelve PNG decodes, the whole title screen — is **0.49 s** against
-  **4.7 s** for a run that has to prepare first, i.e. the frame loop no longer
-  pays the jar's extraction on every start. These are that pass's numbers, not a
-  figure re-measured since.
-
-`tests/asset_cache_test.py` (ctest `asset-cache`) proves it with a synthetic jar
-and store: the manifest's digests against `hashlib`, a jar entry that climbs out
-of the tree (`assets/../escape.txt`) skipped and never written, the rendered frame
-byte-identical after the install is deleted, one edited byte and a missing
-manifest each making a menu run exit non-zero while naming the file (no generated
-art is drawn), and an explicit `--assets` path that does not exist reported
-rather than silently replaced by some other install.
-
-## 2d. 14B-4 — the block texture atlas
-
-`docs/PHASE14.md` §4 step 2, built on §2c's cache: the world placeholder's flat
-checker ground is now the game's own block textures, packed into a 16×16 grid.
-
-```
-plusmc-client --render-smoke frame.ppm [--cache <root>]   # the scene, ground textured
-plusmc-client --atlas-smoke atlas.ppm [--atlas-mip N]      # the atlas itself, 1 texel per pixel
-```
-
-- **Source.** `client/atlas.cpp` reads `assets/minecraft/textures/block/*.png`
-  from the prepared cache, hash-checking every file against its manifest entry
-  first. The client jar is not opened: in the test the jar and the asset store are
-  deleted before anything is rendered, and the atlas and the scene still come out.
-- **Layout.** One 256×256 RGBA atlas, 16×16 tiles of 16×16 texels, tiles placed in
-  sorted path order so two runs — and two machines with the same client version —
-  produce the same grid. 26.3 fills all 256 slots; a synthetic jar with five
-  usable block textures fills five and leaves the rest transparent.
-- **Vanilla pixels.** A tile is the texture's pixels, unscaled and unfiltered, so
-  nearest sampling at 1:1 reproduces the file exactly. Animated strips
-  (`water_still.png` and friends, 16×N) contribute their **first frame**, as a
-  static view of the block would; anything that is not 16-wide and a multiple of
-  16 tall is skipped rather than guessed at.
-- **Mip chain.** Four levels beyond the base (128, 64, 32, 16 texels square), each
-  built **tile by tile** with an alpha-weighted 2×2 average. Filtering inside a
-  tile is what keeps an atlas from bleeding one block's colour into its
-  neighbour. The ground plane samples level 0–2 by row height; the deeper levels
-  are there for the chunk mesher.
-- **Where it is drawn.** `--scene` draws a ground of block rows that grow toward
-  the viewer, each row sampling the mip that matches its size, with the game's
-  depth shading; a cache-less run still draws the old flat checker, and the JSON
-  report says which happened (`atlas_tiles`, `atlas_mips`, `atlas`).
-- **Cost, and the guard.** Building the atlas decodes 256 PNGs and uploads five
-  textures: about **0.15 s** on an idle machine when 14B-4 landed (`--atlas-smoke`
-  0.64 s against `--menu-smoke` 0.49 s before the guard existed). The title screen
-  draws no block, so the atlas is built only for runs that draw one — `--scene` and
-  `--atlas-smoke`. Under load the difference is inside the noise (`0.99 s` vs
-  `1.01 s`, minima `0.77` vs `0.87`), which is why the justification is the idle
-  measurement and the fact that a title screen cannot use the atlas at all.
-
-`tests/asset_atlas_test.py` (ctest `asset-atlas`) proves it with a synthetic jar:
-the atlas compared texel for texel against the cache's PNGs (`hashlib`-checked,
-first frame only, the 32×32 image skipped), mip 1 compared against the
-alpha-weighted average computed independently in the test, the scene rendered
-with the jar **and** store deleted, the ground carrying the textures' colours, two
-runs byte-identical, and a cache-less run still drawing the checker.
+`plusmc-client --atlas-smoke --json` reports the RGB digest, tile count and mip
+levels without writing an atlas image. `asset-atlas` compares synthetic textures
+and mips. [Current packaged evidence](evidence/launcher-13b/installed-resources.md)
+covers an installed 26.3 profile. The remaining milestone notes and old command
+transcripts below record the implementation at the time of each experiment.
 
 ## 2e. Chunk meshing (14B-5)
 

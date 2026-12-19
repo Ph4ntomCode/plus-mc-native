@@ -6,9 +6,8 @@ This is deliberately *not* a test of the +MC server: the server never renders a
 texture. It measures the preview's texture path against the Java Edition assets
 it claims to draw, one texel at a time.
 
-Inputs are Mojang data and are never committed. The test exits 77 (CTest's
-"skip") when neither prepared assets nor a ``client-*.jar`` is available; set
-``PLUSMC_ASSETS`` for an extracted tree or ``PLUSMC_CLIENT_JAR`` for a jar.
+Set PLUSMC_MINECRAFT_DIR to an installed game or PLUSMC_CLIENT_JAR to its
+client jar. An absent installation skips the test with exit status 77.
 When a source is present it:
 
 * resolves every state in ``src/world/block_states.h`` through blockstate JSON,
@@ -66,14 +65,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--assets", "--jar", dest="source", type=Path,
-                        help="prepared asset tree or client jar")
+                        help="installed client jar")
+    parser.add_argument("--version", help="installed game profile to check")
     parser.add_argument("--min", type=float, default=0.90)
     args = parser.parse_args()
 
-    source = args.source or find_texture_source(args.repo)
+    source = args.source or find_texture_source(args.repo, args.version)
     if source is None or not source.exists():
-        print("skip: no client assets; run tools/vanilla_assets.py, set "
-              "PLUSMC_ASSETS, or put client-*.jar under data/vanilla/_cache/")
+        print("skip: no installed game for the selected version")
         return 77
 
     textures = BlockTextures(source)

@@ -653,13 +653,16 @@ def main():
         command(bot, f"/effect give {bot.name} minecraft:resistance 999 4")
         command(bot, f"/effect give {bot.name} minecraft:regeneration 999 4")
         command(bot, f"/effect give {bot.name} minecraft:absorption 999 4")
-        opening = drain(bot, 0.2)
+        ok, opening = poll(bot, metrics_path,
+                           lambda p: last_position(p, wither_eid) is not None)
+        assert ok, "the wither's position must be synced before the sheep"
         before = track_bar(opening, wither["uuid"], before)
-        # The wither has walked while the player was out, so the return uses its
-        # own last synced position, not the summon column. Once the player is
-        # back in reach and sight the main head stops and fires from there.
+        # The wither has walked while the player was out, so the return waits
+        # for its own synced position rather than using the summon column. Once
+        # the player is back in reach and sight the main head stops and fires
+        # from there.
         at = last_position(opening, wither_eid)
-        wx, wy, wz = (at["x"], at["y"], at["z"]) if at is not None else spawned[1:]
+        wx, wy, wz = at["x"], at["y"], at["z"]
         command(bot, f"/tp {bot.name} {wx + 3:.1f} {wy + 1:.1f} {wz:.1f}")
         settle = drain(bot, 0.8)
         before = track_bar(settle, wither["uuid"], before)

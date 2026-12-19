@@ -26,14 +26,8 @@ client, the server runs ``--test-t0-visibility``, and the test asserts the
 logged player pair in both directions across a tracking-range exit and re-entry
 while both clients stay connected.
 
-Library lookup defaults to the repository's vanilla cache::
-
-    data/vanilla/_cache/real-client/<version>/libraries
-    data/vanilla/_cache/real-client/<version>/natives
-
-Use ``--libraries``/``--natives`` for an installation elsewhere. When no
-extracted natives directory exists, the native classifier jars under the
-library tree are unpacked into a temporary directory.
+Supply an installed jar, with its launcher profile and matching native libraries.
+Use --libraries and --natives for nonstandard installed library locations.
 """
 from __future__ import annotations
 
@@ -98,44 +92,6 @@ def read_jar_version(jar: Path) -> dict:
         if "version.json" not in archive.namelist():
             raise ValueError("jar has no version.json")
         return json.loads(archive.read("version.json"))
-
-
-def native_classifier() -> str:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    if system == "darwin":
-        return "natives-macos-arm64" if machine in ("arm64", "aarch64") else "natives-macos"
-    if system == "windows":
-        return "natives-windows-arm64" if machine in ("arm64", "aarch64") else "natives-windows"
-    if machine in ("arm64", "aarch64"):
-        return "natives-linux-arm64"
-    return "natives-linux"
-
-
-def extract_natives(library_jars: list[Path], destination: Path) -> None:
-    """Unpack the host classifier jars (and plain jtracy native jars)."""
-    classifier = native_classifier()
-    destination.mkdir(parents=True, exist_ok=True)
-    unpacked = 0
-    for jar in library_jars:
-        name = jar.name
-        if "natives" not in name:
-            continue
-        host_jar = f"-{classifier}.jar" in name
-        # jtracy publishes `natives-macos` as the x64 file and a separate
-        # `natives-macos-arm64`; older layouts have no classifier in the name.
-        if not host_jar and "jtracy" in name and "natives" in name:
-            host_jar = ("arm64" in name) == (platform.machine().lower() in ("arm64", "aarch64"))
-        if not host_jar:
-            continue
-        with zipfile.ZipFile(jar) as archive:
-            for member in archive.namelist():
-                if member.endswith("/") or member.startswith("META-INF/"):
-                    continue
-                archive.extract(member, destination)
-                unpacked += 1
-    if unpacked == 0:
-        raise ValueError(f"no {classifier} native jars under {library_jars[0].parent}")
 
 
 def wait_for_join(server: subprocess.Popen, client: subprocess.Popen,
@@ -250,7 +206,9 @@ def prepare_client(label: str, jar_path: str, libraries_path, natives_path,
     Raises ValueError with the message the failure output should carry; the
     caller turns that into the test's exit code.
     """
-    jar = Path(jar_path).expanduser().resolve()
+    sys.path.insert(0, str(REPO / "tools"))
+    from vanilla_assets import installed_jar
+    jar = installed_jar(Path(jar_path))
     if not jar.is_file():
         raise ValueError(f"{label} client jar does not exist: {jar}")
     try:
@@ -265,24 +223,17 @@ def prepare_client(label: str, jar_path: str, libraries_path, natives_path,
         version = {775: "26.1", 776: "26.2", 777: "26.3"}.get(protocol, "")
     libraries_arg = "--canonical-libraries" if label == "canonical" else "--libraries"
     libraries = (Path(libraries_path).expanduser().resolve() if libraries_path
-                 else REPO / "data" / "vanilla" / "_cache" / "real-client" / version
-                 / "libraries")
+                 else jar.parents[2] / "libraries")
     if not libraries.is_dir():
         raise ValueError(f"{label} client libraries not found: {libraries} "
                          f"(pass {libraries_arg})")
     library_jars = sorted(libraries.rglob("*.jar"))
     if not library_jars:
         raise ValueError(f"no library jars under {libraries}")
-    natives = natives_path
-    if natives is None:
-        cached = libraries.parent / "natives"
-        natives = cached if cached.is_dir() else temp_root / f"{label.lower()}-natives"
-    natives = Path(natives).expanduser().resolve()
-    if not natives.is_dir():
-        try:
-            extract_natives(library_jars, natives)
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            raise ValueError(f"cannot prepare {label} native libraries: {exc}") from exc
+    natives = Path(natives_path or jar.parent / "natives").expanduser().resolve()
+    if not natives.is_dir() or not any(natives.iterdir()):
+        raise ValueError(f"Supply an existing {label} native library directory: {natives}")
+    library_jars = [p for p in library_jars if "-natives-" not in p.name]
     classpath = os.pathsep.join([str(jar), *(str(path) for path in library_jars)])
     return {"jar": jar, "version": version, "protocol": protocol,
             "classpath": classpath, "natives": natives}
@@ -296,7 +247,7 @@ def launch_client(java: str, client: dict, username: str, game_dir: Path,
         command.append("-XstartOnFirstThread")
     command.extend([
         f"-Djava.library.path={client['natives']}",
-        f"-Dorg.lwjgl.system.SharedLibraryExtractPath={client['natives']}",
+        f"-Dorg.lwjgl.librarypath={client['natives']}",
         "-cp", client["classpath"],
         "net.minecraft.client.main.Main",
         "--username", username,

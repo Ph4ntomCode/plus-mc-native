@@ -6,8 +6,8 @@ Slice 1 proved the loader through `plusmc-bridge-plan`. This test proves the
 server itself consumes it: boot discovers the plugins directory, resolves the
 enable order and reports every refusal in its own log, so an operator learns
 about a broken plugin set from the running server, not from a side tool. There
-is still no embedded JVM, so nothing is loaded or executed — the assertions are
-about what boot reports and that boot continues.
+is no JVM started in this test (no --bridge-jvm flag), so nothing is loaded or
+executed — the assertions are about what boot reports and that boot continues.
 
 Cases, each starting the real binary:
   * a good set in the default `<config-dir>/plugins` folder (no flag): the order

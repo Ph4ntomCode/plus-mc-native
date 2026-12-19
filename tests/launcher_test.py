@@ -24,18 +24,20 @@ Usage: launcher_test.py <plusmc-mod> <greeter-module> <plusmc> <plusmc-launch>
 from __future__ import annotations
 
 import http.server
+import hashlib
 import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mod_package_test import host_target, make_key, make_package, manifest_for  # noqa: E402
+from mod_package_test import host_target, make_key, make_package, manifest_for, run, verify  # noqa: E402
 
 HOST = "127.0.0.1"
 DATA = Path(__file__).resolve().parent.parent / "data" / "vanilla"
@@ -111,6 +113,21 @@ def launch(launcher: Path, port: int, cache: Path, *extra: str, input_text: str 
         text=True, capture_output=True, timeout=180, input=input_text, env=env)
 
 
+def client_pack(cli: Path, package: Path, public: Path) -> Path:
+    output = package.with_suffix(".pmcpack")
+    run([cli, "client-pack", package, "--key", public, "--out", output])
+    verify(cli, output, "--client", "--key", public, "--host", "foreign-client")
+    with zipfile.ZipFile(package) as source, zipfile.ZipFile(output) as export:
+        client = json.loads(source.read("mod.json")).get("client", {})
+        expected = {"mod.json", "mod.sig", *(a["path"] for a in client.get("assets", []))}
+        if "module" in client:
+            expected.add(client["module"]["path"])
+        assert sorted(expected) == export.namelist(), export.namelist()
+        for name in expected:
+            assert source.read(name) == export.read(name), name
+    return output
+
+
 def main() -> int:
     if len(sys.argv) not in (5, 6):
         print("usage: launcher_test.py <plusmc-mod> <greeter-module> <plusmc> <plusmc-launch> "
@@ -132,19 +149,55 @@ def main() -> int:
         private, public = make_key(cli, root, "author")
         module_bytes = greeter.read_bytes()
         module_path = f"server/{host}/{greeter.name}"
-        package = make_package(cli, root, manifest=manifest_for(host, module_path, module_bytes),
+        asset = b"frost colours"
+        asset_path = "assets/frost/palette.txt"
+        descriptor = {"assets": [{"path": asset_path, "size": len(asset),
+                                   "sha256": hashlib.sha256(asset).hexdigest()}]}
+        package = make_package(cli, root, manifest=manifest_for(host, module_path, module_bytes,
+                                                                client=descriptor),
+                               extra_entries={asset_path: asset, "assets/private": b"server only"},
                                module_path=module_path, module_bytes=module_bytes,
                                private_key=private)
         served = root / "served"
         served.mkdir()
-        shutil.copyfile(package, served / "addon.pmcmod")
+        exported = client_pack(cli, package, public)
+        served_pack = served / "addon.pmcmod"
+        run([cli, "client-pack", package, "--key", public, "--out", served_pack])
+        assert exported.read_bytes() == served_pack.read_bytes()
+        run([cli, "client-pack", package, "--key", public, "--out", exported], expect=2)
+        verify(cli, package, "--client", "--key", public, expect=1)
+        verify(cli, exported, "--key", public, expect=1)
+        _, wrong = make_key(cli, root, "wrong-client")
+        verify(cli, exported, "--client", "--key", wrong, expect=1)
+        damaged = root / "bad.pmcpack"
+        for case in ("extra", "missing", "altered", "unsigned", "repacked"):
+            with zipfile.ZipFile(exported) as source, zipfile.ZipFile(damaged, "w") as out:
+                for name in source.namelist():
+                    if ((case == "missing" and name == asset_path) or
+                            (case == "unsigned" and name == "mod.sig")):
+                        continue
+                    data = source.read(name)
+                    out.writestr(name, b"X" * len(data) if case == "altered" and name == asset_path else data)
+                if case == "extra":
+                    out.writestr(module_path, module_bytes)
+                if case == "repacked":
+                    out.comment = b"unexpected bytes"
+            verify(cli, damaged, "--client", "--key", public, "--allow-unsigned", expect=1)
+        disguised = dict(path=asset_path, size=len(module_bytes), sha256=hashlib.sha256(module_bytes).hexdigest())
+        unsafe = make_package(cli, root, manifest=manifest_for(host, module_path, module_bytes,
+                              client={"assets": [disguised]}), module_path=module_path,
+                              module_bytes=module_bytes, private_key=private, package_name="unsafe.pmcmod",
+                              extra_entries={asset_path: module_bytes})
+        run([cli, "client-pack", unsafe, "--key", public, "--out", root / "unsafe.pmcpack"], expect=1)
+        assert not (root / "unsafe.pmcpack").exists()
+        print("  OK deterministic client-only exports preserve signed assets and reject server payloads")
         httpd, http_port = serve(served)
         url = f"http://{HOST}:{http_port}/addon.pmcmod"
         archive_sha = __import__("hashlib").sha256((served / "addon.pmcmod").read_bytes()).hexdigest()
 
         mods = root / "mods"
         mods.mkdir()
-        (mods / "addon.pmcmod").write_bytes((served / "addon.pmcmod").read_bytes())
+        shutil.copyfile(package, mods / "addon.pmcmod")
 
         try:
             # --- listing only ------------------------------------------------
@@ -159,7 +212,12 @@ def main() -> int:
                 assert report["offered"] is True and report["required"] is False, report
                 pack = report["packs"][0]
                 assert pack["id"] == "com.example.modtest" and pack["version"] == "1.0.0", pack
-                assert pack["sha256"] == archive_sha, (pack, archive_sha)
+                assert pack["sha256"] == report["revision"] == archive_sha, (pack, archive_sha)
+                CountingHandler.requests.clear()
+                changed = launch(launcher, port, cache, "--accept", "--key", str(public),
+                                 "--expect-revision", "0" * 64, "--json")
+                assert changed.returncode == 1 and "offer changed" in json.loads(changed.stdout)["error"]
+                assert not CountingHandler.requests
                 assert not cache.exists() or not any(cache.iterdir()), "listed run installed something"
                 print("  OK probe lists the pack and installs nothing without --accept")
 
@@ -167,14 +225,15 @@ def main() -> int:
                 CountingHandler.requests.clear()
                 installed = launch(launcher, port, cache, "--accept", "--key", str(public))
                 assert installed.returncode == 0, installed.stderr
-                assert "Installed com.example.modtest 1.0.0" in installed.stdout, installed.stdout
+                assert "Installed 1 pack(s) for " in installed.stdout, installed.stdout
                 profile = cache / f"{HOST}_{port}" / archive_sha
-                assert (profile / "+mc-plugin.toml").is_file(), profile
+                assert not (profile / "+mc-plugin.toml").exists() and not (profile / "server").exists()
+                assert not (profile / "assets/private").exists()
                 assert (profile / "mod.json").is_file(), profile
                 assert (profile / ".plusmc-installed").read_text().strip() == archive_sha
                 assert (cache / f"{HOST}_{port}" / "active").read_text().strip() == archive_sha
                 leftovers = [p.name for p in (cache / f"{HOST}_{port}").iterdir()
-                             if p.name not in (archive_sha, "active")]
+                             if p.name not in (archive_sha, "active", ".plusmc-policy.json")]
                 assert not leftovers, leftovers
                 assert CountingHandler.requests == ["/addon.pmcmod"], CountingHandler.requests
                 print("  OK --accept downloads, verifies and installs into the per-server profile")
@@ -186,8 +245,128 @@ def main() -> int:
                 assert "Already installed" in again.stdout, again.stdout
                 assert CountingHandler.requests == [], CountingHandler.requests
                 print("  OK a second run is a cache hit and downloads nothing")
+
+                # A marker is only a cache hint. If it no longer records the
+                # advertised archive digest, verify and extract the package
+                # again instead of trusting the damaged installed tree.
+                (profile / ".plusmc-installed").write_text("stale\n", encoding="ascii")
+                CountingHandler.requests.clear()
+                repaired = launch(launcher, port, cache, "--accept", "--key", str(public))
+                assert repaired.returncode == 0, repaired.stderr
+                assert CountingHandler.requests == ["/addon.pmcmod"], CountingHandler.requests
+                assert (profile / ".plusmc-installed").read_text().strip() == archive_sha
+                print("  OK a cache revision with a stale digest marker is reverified")
+
+                # A valid marker must not hide corruption or files injected
+                # into the extracted tree. Each case fetches the signed
+                # archive again and replaces the whole damaged revision.
+                cached_asset = profile / asset_path
+                original_asset = cached_asset.read_bytes()
+                corruptions = (
+                    ("modified asset", lambda: cached_asset.write_bytes(original_asset + b"bad")),
+                    ("missing asset", lambda: cached_asset.unlink()),
+                    ("unexpected file", lambda: (profile / "unexpected.txt").write_text(
+                        "contamination", encoding="utf-8")),
+                )
+                for label, corrupt in corruptions:
+                    corrupt()
+                    CountingHandler.requests.clear()
+                    repaired = launch(launcher, port, cache, "--accept", "--key", str(public))
+                    assert repaired.returncode == 0, (label, repaired.stdout, repaired.stderr)
+                    assert CountingHandler.requests == ["/addon.pmcmod"], (
+                        label, CountingHandler.requests)
+                    assert cached_asset.read_bytes() == original_asset, label
+                    assert not (profile / "unexpected.txt").exists(), label
+                    print(f"  OK cache integrity repairs {label}")
             finally:
                 assert stop_server(proc) == 0
+
+            # --- multiple packages via a hash URL template --------------------
+            second_root = root / "second-package"
+            second_root.mkdir()
+            second_package = make_package(
+                cli, second_root,
+                manifest=manifest_for(host, module_path, module_bytes,
+                                      id="com.example.modtest.extra", version="2.0.0"),
+                module_path=module_path, module_bytes=module_bytes, private_key=private,
+                package_name="extra.pmcmod")
+            second_client = client_pack(cli, second_package, public)
+            second_sha = hashlib.sha256(second_client.read_bytes()).hexdigest()
+            template_served = root / "template-served"
+            template_served.mkdir()
+            shutil.copyfile(served / "addon.pmcmod", template_served / f"{archive_sha}.pmcmod")
+            shutil.copyfile(second_client, template_served / f"{second_sha}.pmcmod")
+            template_httpd, template_port = serve(template_served)
+            template_mods = root / "template-mods"
+            template_mods.mkdir()
+            shutil.copyfile(package, template_mods / "first.pmcmod")
+            shutil.copyfile(second_package, template_mods / "second.pmcmod")
+            config = root / "cfg-multiple"
+            proc, log = start_server(
+                binary, config, template_mods, public, "--mods-url",
+                f"http://{HOST}:{template_port}/{{sha256}}.pmcmod")
+            try:
+                port = wait_listening(proc, log)
+                multi_cache = root / "cache-multiple"
+                CountingHandler.requests.clear()
+                offer = launch(launcher, port, multi_cache, "--inspect", "--json")
+                assert offer.returncode == 0 and not CountingHandler.requests, offer
+                offered = json.loads(offer.stdout)
+                revision = hashlib.sha256("".join(pack["sha256"] + "\n" for pack in offered["packs"]).encode()).hexdigest()
+                assert offered["revision"] == revision
+                member = template_served / (offered["packs"][1]["sha256"] + ".pmcmod")
+                original = member.read_bytes()
+                member.write_bytes(b"incomplete")
+                failed = launch(launcher, port, multi_cache, "--accept", "--key", str(public), "--json")
+                assert failed.returncode == 1 and len(CountingHandler.requests) == 2, failed
+                assert not any((multi_cache / f"{HOST}_{port}").iterdir())
+                member.write_bytes(original)
+                print("  OK failure on the second archive leaves no selection or staged files")
+                CountingHandler.requests.clear()
+                installed = launch(launcher, port, multi_cache, "--accept", "--key", str(public),
+                                   "--expect-revision", revision, "--json")
+                assert installed.returncode == 0, installed.stderr
+                report = json.loads(installed.stdout)
+                assert report["packs"] == 2 and report["active"] == revision, report
+                assert set(CountingHandler.requests) == {f"/{archive_sha}.pmcmod", f"/{second_sha}.pmcmod"}, CountingHandler.requests
+                assert len(CountingHandler.requests) == 2, CountingHandler.requests
+                profile = multi_cache / f"{HOST}_{port}"
+                active = profile / report["active"]
+                assert (active / ".plusmc-installed").is_file(), active
+                assert sorted(p.name for p in (active / "packages").iterdir()) == sorted([archive_sha, second_sha])
+                assert (active / "manifest.json").is_file()
+                assert sorted(p.name for p in profile.iterdir()) == sorted(
+                    [report["active"], "active", ".plusmc-policy.json"])
+                CountingHandler.requests.clear()
+                cached = launch(launcher, port, multi_cache, "--accept", "--key", str(public), "--json")
+                assert cached.returncode == 0, cached.stderr
+                assert json.loads(cached.stdout)["already"] is True, cached.stdout
+                assert CountingHandler.requests == [], CountingHandler.requests
+                print("  OK --accept downloads and activates every package from a {sha256} URL template")
+                root_key, root_public = make_key(cli, root, "set-root")
+                author = verify(cli, package, "--key", public).stdout.split("author sha256: ")[1].splitlines()[0]
+                catalog = root / "set-catalog.json"
+                policy = ("--accept", "--key", str(public), "--catalog", str(catalog),
+                          "--catalog-key", str(root_public))
+                listings = [dict(id="com.example.modtest", version="1.0.0", author=author, sha256=archive_sha),
+                            dict(id="com.example.modtest.extra", version="2.0.0", author=author, sha256=second_sha)]
+                for revoked in ([], [second_sha]):
+                    catalog.write_text(json.dumps(dict(schema=1, expires=4102444800, packages=listings,
+                                                       revoked_authors=[], revoked_archives=revoked)))
+                    run([cli, "sign", "--key", root_key, "--in", catalog, "--out", str(catalog) + ".sig"])
+                    result = launch(launcher, port, multi_cache, *policy)
+                    if revoked:
+                        assert result.returncode != 0 and "revoked this archive" in result.stderr, result
+                    else:
+                        assert result.returncode == 0 and "Already installed" in result.stdout, result
+                        assert not CountingHandler.requests, CountingHandler.requests
+                    assert (profile / "active").read_text().strip() == report["active"]
+                    assert sorted(p.name for p in profile.iterdir()) == sorted(
+                        [report["active"], "active", ".plusmc-policy.json"])
+                print("  OK revocation of one cached member refuses the entire set without partial activation")
+            finally:
+                assert stop_server(proc) == 0
+                template_httpd.shutdown()
 
             # --- a server that serves different bytes --------------------------
             tampered_dir = root / "tampered"
@@ -217,6 +396,10 @@ def main() -> int:
                                      "--mods-required")
             try:
                 port = wait_listening(proc, log)
+                CountingHandler.requests.clear()
+                inspected = launch(launcher, port, root / "cache-required", "--inspect", "--json")
+                assert inspected.returncode == 0 and json.loads(inspected.stdout)["required"], inspected
+                assert not CountingHandler.requests and not (root / "cache-required").exists()
                 kicked = launch(launcher, port, root / "cache-required")
                 assert kicked.returncode == 1, (kicked.returncode, kicked.stdout)
                 assert "requires its content pack" in (kicked.stdout + kicked.stderr)

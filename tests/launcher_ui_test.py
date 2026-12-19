@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Headless checks for the native launcher's Settings screen.
+"""Headless checks for the native launcher's three views and popovers.
 
 The GUI is drawn into a software surface before it is blitted to a window, so
 the same pixels can be produced with SDL's dummy video driver. This covers the
@@ -59,10 +59,15 @@ def main() -> int:
         width, height, pixels = read_ppm(default)
         assert (width, height) == (1120, 760), (width, height)
         assert len(set(pixels[i:i + 3] for i in range(0, len(pixels), 3))) > 40
-        # The sidebar is the warm near-black app surface, not a flat black.
-        corner = pixel(pixels, width, 8, height // 2)
-        assert corner[0] > corner[2], corner
-        print("  OK Settings renders at 1120x760 with the warm Default palette")
+        # The top bar follows the active palette.
+        corner = pixel(pixels, width, 8, 12)
+        assert corner == (26, 21, 30), corner
+        # Original fox sprite, in the woodland and navigation bar, with the sun behind it.
+        assert pixel(pixels, width, 318, 407) == (255, 151, 58)
+        assert pixel(pixels, width, 686, 286) == (255, 246, 196)
+        assert pixel(pixels, width, 49, 34) == (255, 151, 58)
+        assert pixel(pixels, width, 73, 44) == (255, 242, 205)
+        print("  OK Home renders at 1120x760 with the warm Default palette")
 
         shallow_settings = root / "shallow.toml"
         shallow_settings.write_text(
@@ -78,9 +83,11 @@ def main() -> int:
         assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
         swidth, sheight, spixels = read_ppm(shallow)
         assert (swidth, sheight) == (width, height)
-        shallow_corner = pixel(spixels, swidth, 8, sheight // 2)
+        shallow_corner = pixel(spixels, swidth, 8, 12)
         assert shallow_corner != corner, (shallow_corner, corner)
         assert shallow_corner[2] >= shallow_corner[0], shallow_corner
+        assert pixel(spixels, swidth, 49, 34) == (255, 151, 58)
+        assert pixel(spixels, swidth, 73, 44) == (255, 242, 205)
         colours = set(spixels[i:i + 3] for i in range(0, len(spixels), 3))
         assert bytes((0xb4, 0x9a, 0xd9)) in colours, "custom accent did not reach the render"
         print("  OK Shallow Blue and the custom lilac accent reach the rendered pixels")
@@ -90,6 +97,52 @@ def main() -> int:
         assert rerun.returncode == 0, rerun.stderr
         assert shallow.read_bytes() == again.read_bytes(), "Settings is not deterministic"
         print("  OK two renders with the same settings are byte-identical")
+
+        def content(required: bool, key: str, signers: str = "", extra_key: str = "") -> bytes:
+            (root / "servers.toml").write_text(
+                '[[server]]\nname = "Test"\nhost = "127.0.0.1"\nport = 25565\n'
+                'pack_id = "com.example.frost"\npack_version = "1.0.0"\n'
+                f'pack_sha256 = "{"a" * 64}"\npack_required = {str(required).lower()}\n'
+                + (f'pack_signer = "{signers}"\n' if signers else "")
+                + f'author_key = "{key}"\n'
+                + (f'author_key = "{extra_key}"\n' if extra_key else ""),
+                encoding="utf-8")
+            frame = root / "content.ppm"
+            result = run(binary, ["--view", "content", "--render-smoke", str(frame),
+                                  "--settings", str(default_settings)])
+            assert result.returncode == 0, result.stderr
+            return read_ppm(frame)[2]
+
+        optional = content(False, "")
+        required = content(True, "")
+        trusted = content(True, "frost.pub.pem")
+        assert optional != required and required != trusted
+        assert trusted == content(True, "frost.pub.pem")
+        signer_a = "a" * 64
+        signer_b = "b" * 64
+        one_signer = content(True, "frost.pub.pem", signer_a)
+        two_signers = content(True, "frost.pub.pem", f"{signer_a}, {signer_b}")
+        swapped = content(True, "frost.pub.pem", f"{signer_b}, {signer_a}")
+        assert one_signer != two_signers, "second verified signer must affect rendered pixels"
+        assert two_signers != swapped, "each signer identity must be visible"
+        multi_key = content(True, "frost.pub.pem", signer_a, extra_key="second.pub.pem")
+        assert multi_key != one_signer, "multi-key trust selection must affect rendered pixels"
+        print("  OK Content reflects server policy, every verified signer and multi-key selection")
+
+        for size in ("900x700", "1120x760"):
+            screens = set()
+            for view in ("home", "activity", "mods", "settings", "profile"):
+                frame = root / f"{view}-{size}.ppm"
+                args = ["--view", view]
+                result = run(binary, ["--size", size, "--render-smoke", str(frame),
+                                      "--settings", str(default_settings), *args])
+                assert result.returncode == 0, result.stderr
+                screens.add(frame.read_bytes())
+                if view == "home" and size == "1120x760":
+                    assert frame.read_bytes() == default.read_bytes(), "server metadata leaked onto Home"
+            assert len(screens) == 5
+        for retired in (["--view", "servers"], ["--add-server"]):
+            assert run(binary, [*retired, "--frames", "1"]).returncode == 2
 
         # Verify the settings model's file really is the one the GUI read.
         assert "offline_name" in shallow_settings.read_text(encoding="utf-8")

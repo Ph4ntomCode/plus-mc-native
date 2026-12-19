@@ -1,0 +1,10 @@
+name = "frost"
+version = "1.0.0"
+api = 1
+library = "frost"
+entry = "pmc_plugin_entry"
+item.blade = ["minecraft:diamond_sword", "Glacier Edge"]
+item.boots = ["minecraft:diamond_boots", "Rimewalk Boots"]
+item.legs = ["minecraft:diamond_leggings", "Permafrost Greaves"]
+item.chest = ["minecraft:diamond_chestplate", "Icebound Cuirass"]
+item.helm = ["minecraft:diamond_helmet", "Crown of Winter"]

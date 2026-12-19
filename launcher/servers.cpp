@@ -15,12 +15,10 @@ namespace {
 
 std::string trim(std::string_view value) {
   std::size_t begin = 0;
-  while (begin < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[begin])) != 0)
+  while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0)
     ++begin;
   std::size_t end = value.size();
-  while (end > begin &&
-         std::isspace(static_cast<unsigned char>(value[end - 1])) != 0)
+  while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0)
     --end;
   return std::string(value.substr(begin, end - begin));
 }
@@ -38,24 +36,24 @@ std::string quote_value(std::string_view value) {
   std::string out = "\"";
   for (const char ch : value) {
     switch (ch) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        out.push_back(ch);
-        break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      out.push_back(ch);
+      break;
     }
   }
   out += '"';
@@ -76,23 +74,23 @@ bool unquote_value(std::string_view value, std::string* out) {
     if (i + 2 >= text.size())
       return false;
     switch (text[++i]) {
-      case '\\':
-        out->push_back('\\');
-        break;
-      case '"':
-        out->push_back('"');
-        break;
-      case 'n':
-        out->push_back('\n');
-        break;
-      case 'r':
-        out->push_back('\r');
-        break;
-      case 't':
-        out->push_back('\t');
-        break;
-      default:
-        return false;
+    case '\\':
+      out->push_back('\\');
+      break;
+    case '"':
+      out->push_back('"');
+      break;
+    case 'n':
+      out->push_back('\n');
+      break;
+    case 'r':
+      out->push_back('\r');
+      break;
+    case 't':
+      out->push_back('\t');
+      break;
+    default:
+      return false;
     }
   }
   return true;
@@ -129,17 +127,28 @@ bool parse_int64(std::string_view value, std::int64_t* out) {
 }
 
 std::int64_t file_time_seconds(const std::filesystem::file_time_type& time) {
-  const auto system_time = std::chrono::system_clock::now() +
-                           (time - std::filesystem::file_time_type::clock::now());
-  return std::chrono::duration_cast<std::chrono::seconds>(
-             system_time.time_since_epoch())
-      .count();
+  const auto system_time =
+      std::chrono::system_clock::now() + (time - std::filesystem::file_time_type::clock::now());
+  return std::chrono::duration_cast<std::chrono::seconds>(system_time.time_since_epoch()).count();
 }
 
 } // namespace
 
 std::filesystem::path default_servers_path() {
   return std::filesystem::path(home_directory()) / ".plusmc" / "servers.toml";
+}
+
+bool add_author_key(ServerProfile* server, std::string_view key) {
+  if (server == nullptr)
+    return false;
+  const std::string value = trim(key);
+  if (value.empty())
+    return false;
+  if (std::find(server->author_keys.begin(), server->author_keys.end(), value) !=
+      server->author_keys.end())
+    return false;
+  server->author_keys.push_back(value);
+  return true;
 }
 
 std::string server_key(std::string_view host, std::uint16_t port) {
@@ -204,11 +213,18 @@ const ServerProfile* selected_server(const ServerStore& store) {
 }
 
 std::string profile_directory_name(std::string_view host, std::uint16_t port) {
-  std::string name(host);
-  for (char& ch : name) {
-    if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '.' || ch == '-' ||
-          ch == '_'))
-      ch = '_';
+  // Escape '%' too, so IPv6, zone IDs and literal underscores cannot alias.
+  constexpr char hex[] = "0123456789ABCDEF";
+  std::string name;
+  for (const unsigned char ch : host) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+        ch == '.' || ch == '-' || ch == '_') {
+      name += static_cast<char>(ch);
+    } else {
+      name += '%';
+      name += hex[ch >> 4];
+      name += hex[ch & 15];
+    }
   }
   return name + "_" + std::to_string(port);
 }
@@ -218,10 +234,27 @@ std::filesystem::path server_profile_path(const std::filesystem::path& cache,
   return cache / profile_directory_name(server.host, server.port);
 }
 
+static std::string read_revision_marker(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) ||
+      std::filesystem::file_size(path, ec) != 65)
+    return {};
+  std::ifstream in(path, std::ios::binary);
+  std::string hash;
+  if (!std::getline(in, hash) || hash.size() != 64 ||
+      hash.find_first_not_of("0123456789abcdef") != std::string::npos)
+    return {};
+  return hash;
+}
+
 std::string active_revision(const std::filesystem::path& profile) {
-  std::ifstream in(profile / "active", std::ios::binary);
-  std::string sha;
-  if (!(in >> sha) || sha.size() != 64)
+  std::error_code ec;
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(profile, ec)))
+    return {};
+  const auto sha = read_revision_marker(profile / "active");
+  if (sha.empty() ||
+      !std::filesystem::is_directory(std::filesystem::symlink_status(profile / sha, ec)) ||
+      read_revision_marker(profile / sha / ".plusmc-installed") != sha)
     return {};
   return sha;
 }
@@ -229,18 +262,14 @@ std::string active_revision(const std::filesystem::path& profile) {
 std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profile) {
   std::vector<RevisionInfo> revisions;
   std::error_code ec;
-  if (!std::filesystem::is_directory(profile, ec))
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(profile, ec)))
     return revisions;
   for (const auto& entry : std::filesystem::directory_iterator(profile, ec)) {
     if (ec)
       break;
     const std::string name = entry.path().filename().string();
-    if (name.size() != 64 || !entry.is_directory(ec) ||
-        !std::filesystem::is_regular_file(entry.path() / ".plusmc-installed", ec))
-      continue;
-    if (!std::all_of(name.begin(), name.end(), [](unsigned char ch) {
-          return std::isxdigit(ch) != 0;
-        }))
+    if (name.size() != 64 || !std::filesystem::is_directory(entry.symlink_status(ec)) ||
+        read_revision_marker(entry.path() / ".plusmc-installed") != name)
       continue;
     const auto modified = std::filesystem::last_write_time(entry.path(), ec);
     revisions.push_back(RevisionInfo{name, false, ec ? 0 : file_time_seconds(modified)});
@@ -255,13 +284,10 @@ std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profi
   const std::string active = active_revision(profile);
   for (RevisionInfo& revision : revisions)
     revision.active = !active.empty() && revision.sha256 == active;
-  if (active.empty() && !revisions.empty())
-    revisions.back().active = true;
   return revisions;
 }
 
-bool load_servers(const std::filesystem::path& path, ServerStore* store,
-                  std::string* error) {
+bool load_servers(const std::filesystem::path& path, ServerStore* store, std::string* error) {
   if (store == nullptr) {
     if (error != nullptr)
       *error = "no server store destination";
@@ -359,6 +385,16 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store,
       }
     } else if (key == "description")
       current.description = value;
+    else if (key == "author_key") {
+      // Repeated author_key lines preserve the old single-key format while
+      // loading multi-key profiles; duplicates are collapsed.
+      add_author_key(&current, value);
+    } else if (key == "catalog")
+      current.catalog = value;
+    else if (key == "catalog_key")
+      current.catalog_key = value;
+    else if (key == "pack_signer")
+      current.pack_signer = value;
     else if (key == "last_status")
       current.last_status = value;
     else if (key == "last_error")
@@ -387,25 +423,21 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store,
   }
   if (!finish())
     return false;
-  if (loaded.servers.empty())
-    loaded = default_server_store();
   if (const ServerProfile* selected = find_server(loaded, selected_key))
     loaded.selected = server_key(*selected);
-  else
+  else if (!loaded.servers.empty())
     loaded.selected = server_key(loaded.servers.front());
   *store = std::move(loaded);
   return true;
 }
 
-bool save_servers(const std::filesystem::path& path, const ServerStore& store,
-                  std::string* error) {
+bool save_servers(const std::filesystem::path& path, const ServerStore& store, std::string* error) {
   std::error_code directory_error;
   if (!path.parent_path().empty()) {
     std::filesystem::create_directories(path.parent_path(), directory_error);
     if (directory_error) {
       if (error != nullptr)
-        *error = "cannot create " + path.parent_path().string() + ": " +
-                 directory_error.message();
+        *error = "cannot create " + path.parent_path().string() + ": " + directory_error.message();
       return false;
     }
   }
@@ -420,6 +452,13 @@ bool save_servers(const std::filesystem::path& path, const ServerStore& store,
     out << "host = " << quote_value(server.host) << "\n";
     out << "port = " << server.port << "\n";
     out << "description = " << quote_value(server.description) << "\n";
+    if (server.author_keys.empty())
+      out << "author_key = \"\"\n";
+    for (const std::string& key : server.author_keys)
+      out << "author_key = " << quote_value(key) << "\n";
+    out << "catalog = " << quote_value(server.catalog) << "\n";
+    out << "catalog_key = " << quote_value(server.catalog_key) << "\n";
+    out << "pack_signer = " << quote_value(server.pack_signer) << "\n";
     out << "last_status = " << quote_value(server.last_status) << "\n";
     out << "last_error = " << quote_value(server.last_error) << "\n";
     out << "pack_id = " << quote_value(server.pack_id) << "\n";

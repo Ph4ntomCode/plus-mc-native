@@ -1,23 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The block texture atlas built from the prepared asset cache (14B step 2).
-
-`docs/PHASE14.md` §4 step 2 asks for "a texture atlas built from that cache, and
-the first textured quad replaced by real block textures (a 16×16 grid with
-mipmaps)". This test drives the real binary against a synthetic install:
-
-  * `--prepare-assets` writes the cache, then the install (jar *and* store) is
-    deleted, so anything rendered afterwards can only have come from the cache;
-  * `--atlas-smoke` draws the atlas one texel per pixel: every pixel must equal
-    the cache's own block texture — the game's pixels, unscaled — with each
-    animated strip contributing its first frame and non-16x16 images skipped;
-  * `--atlas-mip 1` draws the first mip, which must be the alpha-weighted 2x2
-    average of the base level, computed tile by tile (no filtering across a tile
-    boundary — the atlas-bleeding bug);
-  * `--render-smoke` (the in-world scene) draws its ground from that atlas while
-    the jar is gone, reports the tile and mip counts, differs from the flat
-    checker a cache-less run still draws, and is byte-identical run to run.
-"""
+"""Verify atlas digests and mipmaps against synthetic installed textures in memory."""
 
 from __future__ import annotations
 
@@ -163,6 +146,8 @@ def make_install(root: Path) -> None:
     (root / "assets" / "indexes").mkdir(parents=True, exist_ok=True)
     (root / "assets" / "indexes" / f"{INDEX_ID}.json").write_text(
         json.dumps({"objects": objects}))
+    from asset_cache_test import write_profile
+    write_profile(jar, root / "assets/indexes" / f"{INDEX_ID}.json")
 
 
 # --- expected atlas ---------------------------------------------------------
@@ -264,54 +249,26 @@ def main() -> int:
         assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
         prepared = json.loads(made.stdout)
         assert prepared["ok"] is True, prepared
-        # From here on the jar and the store are gone: only the cache remains.
-        import shutil
-        shutil.rmtree(install)
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+        installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
-        # 1. The atlas, one texel per pixel, is the cache's own block textures.
-        atlas_ppm = root / "atlas.ppm"
-        made = run(binary, ["--atlas-smoke", str(atlas_ppm), "--cache", str(cache_root),
-                            "--json"], gone)
-        assert made.returncode == 0, (made.stdout, made.stderr)
-        report = json.loads(made.stdout)
-        assert report["assets"] == "vanilla", report
-        assert report["atlas_tiles"] == len(ATLAS_ORDER), report
-        assert report["atlas_mips"] == 4, report
-        width, height, pixels = read_ppm(atlas_ppm)
-        assert (width, height) == (256, 256), (width, height)
+        # Check every pixel without ever exporting an atlas.
         atlas = expected_atlas()
-        bad = [i for i in range(256 * 256)
-               if pixels[i * 3:i * 3 + 3] != atlas[i * 4:i * 4 + 3]]
-        assert not bad, (f"{len(bad)} atlas pixels differ from the cache's textures; "
-                         f"first at ({bad[0] % 256},{bad[0] // 256}): "
-                         f"{pixels[bad[0] * 3:bad[0] * 3 + 3]} vs {atlas[bad[0] * 4:bad[0] * 4 + 3]}")
-        # The 32x32 image is skipped, and the animated strip contributed frame 0.
-        assert not any(pixels[i * 3:i * 3 + 3] == b"\xff\x00\xff" for i in range(256 * 256)), \
-            "the 32x32 non-block texture was packed into the atlas"
-        assert atlas[(4 * 16 + 0) * 4:(4 * 16 + 0) * 4 + 3] == b"\x10\x40\xc0", \
-            "the animated strip's first frame is not in tile 4"
-        print(f"  OK {report['atlas_tiles']} tiles, {report['atlas_mips']} mips: "
-              f"the atlas is the cache's textures, texel for texel")
-
-        # 2. Mip 1 is the documented filtered level, tile by tile.
-        mip_ppm = root / "mip1.ppm"
-        made = run(binary, ["--atlas-smoke", str(mip_ppm), "--atlas-mip", "1",
-                            "--cache", str(cache_root), "--json"], gone)
-        assert made.returncode == 0, (made.stdout, made.stderr)
-        width, height, pixels = read_ppm(mip_ppm)
-        assert (width, height) == (128, 128), (width, height)
-        mip = expected_mip1(atlas)
-        bad = [i for i in range(128 * 128)
-               if pixels[i * 3:i * 3 + 3] != mip[i * 4:i * 4 + 3]]
-        assert not bad, (f"{len(bad)} mip pixels differ from the 2x2 average; "
-                         f"first at ({bad[0] % 128},{bad[0] // 128})")
+        for level, expected in enumerate((atlas, expected_mip1(atlas))):
+            made = run(binary, ["--atlas-smoke", "--atlas-mip", str(level),
+                                "--cache", str(cache_root), "--json"], installed_env)
+            assert made.returncode == 0, (made.stdout, made.stderr)
+            report = json.loads(made.stdout)
+            assert report["assets"] == "vanilla" and report["atlas_tiles"] == len(ATLAS_ORDER)
+            assert report["atlas_mips"] == 4 and report["screenshot"] == ""
+            rgb = bytes(channel for i, channel in enumerate(expected) if i % 4 != 3)
+            assert report["atlas_sha1"] == hashlib.sha1(rgb).hexdigest(), report
+        assert not list(root.rglob("*.ppm"))
         print("  OK mip 1 is the alpha-weighted 2x2 average, with no cross-tile bleed")
 
-        # 3. The in-world scene draws its ground from that atlas, jar absent.
+        # 3. The in-world scene draws its ground from that atlas, jar present.
         scene_ppm = root / "scene.ppm"
         made = run(binary, ["--render-smoke", str(scene_ppm), "--cache", str(cache_root),
-                            "--size", "480x270", "--json"], gone)
+                            "--size", "480x270", "--json"], installed_env)
         assert made.returncode == 0, (made.stdout, made.stderr)
         scene = json.loads(made.stdout)
         assert scene["atlas_tiles"] == len(ATLAS_ORDER), scene
@@ -333,14 +290,14 @@ def main() -> int:
         # 4. Deterministic, and genuinely different from the cache-less fallback.
         again = root / "scene2.ppm"
         made = run(binary, ["--render-smoke", str(again), "--cache", str(cache_root),
-                            "--size", "480x270", "--json"], gone)
+                            "--size", "480x270", "--json"], installed_env)
         assert made.returncode == 0, made.stderr
         assert again.read_bytes() == scene_ppm.read_bytes(), \
             "two scene runs from the same cache are not byte-identical"
         empty_cache = root / "empty"
         fallback = root / "fallback.ppm"
         made = run(binary, ["--render-smoke", str(fallback), "--cache", str(empty_cache),
-                            "--size", "480x270", "--json"], gone)
+                            "--size", "480x270", "--json"], {"PLUSMC_MINECRAFT_DIR": str(root / "missing")})
         assert made.returncode == 0, made.stderr
         fallback_report = json.loads(made.stdout)
         assert fallback_report["atlas_tiles"] == 0, fallback_report

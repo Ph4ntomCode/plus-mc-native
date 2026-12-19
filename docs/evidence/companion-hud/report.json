@@ -1,0 +1,12 @@
+{
+  "status": "passed",
+  "message": "Pack: hi",
+  "checked_pixels": 420,
+  "width": 640,
+  "height": 360,
+  "driver": "dummy",
+  "image_sha256": "68579e548baf1c851433f3afb653226dbe521c98a26c31241cc5d697877d0973",
+  "client_sha256": "9036a1d9527e797a1ff98774fcce91e0424b5d2349cf41abb5c2d6094f370a86",
+  "server_sha256": "537a9577b8e772bee18572ac0b8251cb1e8771f442cdc27bf17920c247d6ac70",
+  "runner_sha256": "19f0ef13649ca26aa3e5386b6dd7ad2f495a42782111cb9b80e44d849d7efbcc"
+}

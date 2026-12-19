@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The preview's texture reader must work from prepared assets, not only a jar.
-
-This uses a tiny synthetic asset tree: one blockstate, one model and one PNG.
-It checks both accepted directory shapes (the version root and its `assets`
-child) and that `find_texture_source` prefers the tree over a cached jar.
-"""
+"""Only a live installation can supply preview textures."""
 
 from __future__ import annotations
 
 import json
+import os
+import zipfile
 import sys
 import tempfile
 from pathlib import Path
@@ -54,15 +51,39 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="plusmc-assets-") as tmp:
         root = Path(tmp)
         write_tree(root)
-        check_source(root)
-        check_source(root / "assets")
-
+        jar = root / "versions/test/test.jar"
+        jar.parent.mkdir(parents=True)
+        with zipfile.ZipFile(jar, "w") as archive:
+            for path in (root / "assets").rglob("*.*"):
+                archive.write(path, path.relative_to(root))
+        from asset_cache_test import write_profile
+        index = root / "assets/indexes/7.json"
+        index.parent.mkdir()
+        index.write_text('{"objects":{}}')
+        write_profile(jar, index)
+        os.environ.pop("PLUSMC_CLIENT_JAR", None)
+        os.environ["PLUSMC_MINECRAFT_DIR"] = str(root)
+        check_source(jar)
+        for tree in (root, root / "assets"):
+            try:
+                check_source(tree)
+            except ValueError:
+                continue
+            raise AssertionError("accepted a detached asset tree")
         repo = root / "repo"
-        write_tree(repo / "data" / "vanilla" / "26.3")
-        source = find_texture_source(repo)
-        assert source == repo / "data" / "vanilla" / "26.3" / "assets", source
+        write_tree(repo / "data/vanilla/26.3")
+        assert find_texture_source(repo) == jar.resolve()
+        jar.write_bytes(jar.read_bytes() + b" ")
+        try:
+            find_texture_source(repo)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted a jar with a mismatched profile")
+        jar.unlink()
+        assert find_texture_source(repo) is None
 
-    print("texture source: version root, assets directory and selection -> ok")
+    print("Installed texture source and detached tree refusal passed")
     return 0
 
 

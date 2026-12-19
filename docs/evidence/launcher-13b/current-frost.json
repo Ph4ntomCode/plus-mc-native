@@ -1,0 +1,22 @@
+{
+  "status": "passed",
+  "required": true,
+  "chunks_per_join": [
+    9,
+    9
+  ],
+  "downloads": 1,
+  "removed": true,
+  "package_sha256": "c5780a0f024ca092fd0841534b5d17322a1c4643696edb2d0036b8a32755adf0",
+  "client_pack_sha256": "67ea42d36af8db9bb072ce22f0536052ab79b202de189e905e4a8f4402fafaad",
+  "client_pack_bytes": 790,
+  "client_files": [
+    "mod.json",
+    "mod.sig"
+  ],
+  "public_key_sha256": "6bdaccbc6696fcab0e3bc6d5d00b187dc43f5fb2f2bb7ed0e03d8686e7890b79",
+  "server_sha256": "e9ca5a46d8d1dc03cd0698f18465ad74a7eae2d4e4f52db35a12341ed0b27732",
+  "client_sha256": "5e2421dca1449f842dd1ef6d1262cf170c0b9f1f856b4218a6838716217ff20e",
+  "launcher_sha256": "cc38d5cb9186ae9a23fe817e430f27d889f2af25406a38360e9959738fc689d3",
+  "runner_sha256": "f17fdd2d2958014efee9ae4f22a2dbcb146eecda92ee45b46944942555eb1930"
+}

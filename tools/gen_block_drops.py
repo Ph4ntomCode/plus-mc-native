@@ -49,12 +49,14 @@ cannot model (shovel/shears/sword): it is emitted at tier 5 -> min_tier 6, a
 level no pickaxe reaches, i.e. it never drops under this model.
 
 Usage:
-    gen_block_drops.py LOOT_DIR TAGS_DIR REPORT_BLOCKS_JSON OUT_HEADER [TOOL_LIST]
+    gen_block_drops.py REPORT_BLOCKS_JSON OUT_HEADER [TOOL_LIST]
 """
 
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 # min_tier emitted for a block that needs a tool we cannot model; no pickaxe
 # reaches it (held_pickaxe_tier maxes out at 5).
@@ -263,10 +265,10 @@ def expand_tag(tags_dir, name, seen=None):
     """Recursively expands a block tag (which may reference other block tags)."""
     seen = set() if seen is None else seen
     path = tags_dir / f"{name}.json"
-    if not path.exists():
+    if not path.is_file():
         return set()
     out = set()
-    for value in json.load(open(path))["values"]:
+    for value in json.loads(path.read_text())["values"]:
         if value.startswith("#"):
             ref = value[1:].split(":")[-1]
             if ref in seen:
@@ -298,19 +300,20 @@ def collect_tag_blocks(tags_dir, requires_tool, pickaxe_blocks):
 
 
 def main():
-    if len(sys.argv) not in (5, 6):
+    if len(sys.argv) not in (3, 4):
         print(__doc__)
         return 2
-    loot_dir = pathlib.Path(sys.argv[1])
-    tags_dir = pathlib.Path(sys.argv[2])
-    blocks_json = pathlib.Path(sys.argv[3])
-    out_path = pathlib.Path(sys.argv[4])
+    pack = installed_pack()
+    loot_dir = pack / "loot_table/blocks"
+    tags_dir = pack / "tags/block"
+    blocks_json = pathlib.Path(sys.argv[1])
+    out_path = pathlib.Path(sys.argv[2])
 
     # The code-side requiresCorrectToolForDrops dump (optional but strongly
     # recommended: without it only the tagged blocks are gated).
     requires_tool = set()
-    if len(sys.argv) == 6:
-        tool_list = pathlib.Path(sys.argv[5])
+    if len(sys.argv) == 4:
+        tool_list = pathlib.Path(sys.argv[3])
         if not tool_list.exists():
             print(f"tool list not found: {tool_list} (run gen_tool_requirements.py)",
                   file=sys.stderr)
@@ -338,7 +341,7 @@ def main():
     skipped = []
     for path in sorted(loot_dir.glob("*.json")):
         block = f"minecraft:{path.stem}"
-        table = json.load(open(path))
+        table = json.loads(path.read_text())
         try:
             rules.extend(flatten(block, table))
         except Unsupported as exc:

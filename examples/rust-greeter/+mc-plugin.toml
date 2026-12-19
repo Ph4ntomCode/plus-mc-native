@@ -1,0 +1,7 @@
+name = "rust-greeter"
+version = "1.0.0"
+api = 1
+library = "rust-greeter"
+entry = "pmc_plugin_entry"
+author = "+MC"
+description = "Rust SDK example plugin: command, player join event and tick heartbeat"

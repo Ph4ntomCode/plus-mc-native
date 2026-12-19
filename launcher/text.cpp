@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -14,17 +16,35 @@
 namespace mc::launcher {
 namespace {
 
-constexpr int kStyleCount = 5;
-constexpr int kPixelSizes[kStyleCount] = {0, 11, 13, 17, 26};
+constexpr int kStyleCount = 6;
+constexpr int kPixelSizes[kStyleCount] = {0, 13, 16, 20, 30, 56};
 
 int clamped_style(int style) {
   return std::clamp(style, 1, kStyleCount - 1);
 }
 
+// Optional test trace of strings that reach the text renderer. It records the
+// post-truncation text and its draw origin so a test can verify that an
+// identity is rendered in full and inside its panel.
+void trace_drawn_text(std::string_view text, int x, int y, int style) {
+  const char* path = std::getenv("PLUSMC_LAUNCHER_TEXT_TRACE");
+  if (path == nullptr || *path == '\0')
+    return;
+  std::ofstream out(path, std::ios::binary | std::ios::app);
+  if (!out)
+    return;
+  out << x << '\t' << y << '\t' << style << '\t';
+  for (const char ch : text) {
+    if (ch == '\t' || ch == '\n' || ch == '\r')
+      out << ' ';
+    else
+      out << ch;
+  }
+  out << '\n';
+}
+
 std::uint32_t next_codepoint(std::string_view text, std::size_t* index) {
-  const auto byte = [&](std::size_t at) {
-    return static_cast<std::uint8_t>(text[at]);
-  };
+  const auto byte = [&](std::size_t at) { return static_cast<std::uint8_t>(text[at]); };
   const std::uint8_t first = byte(*index);
   if (first < 0x80) {
     ++*index;
@@ -75,8 +95,7 @@ std::vector<FontChoice> font_candidates() {
           {"/System/Library/Fonts/SFNS.ttf", 0, -1},
           {"/System/Library/Fonts/Supplemental/Arial.ttf", 0, -1}};
 #elif defined(_WIN32)
-  return {{"C:\\Windows\\Fonts\\segoeui.ttf", 0, -1},
-          {"C:\\Windows\\Fonts\\arial.ttf", 0, -1}};
+  return {{"C:\\Windows\\Fonts\\segoeui.ttf", 0, -1}, {"C:\\Windows\\Fonts\\arial.ttf", 0, -1}};
 #else
   return {{"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0, -1},
           {"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", 0, -1},
@@ -223,8 +242,7 @@ const TextRenderer::Glyph* TextRenderer::glyph(std::uint32_t codepoint, int styl
   glyph.bearing_x = slot->bitmap_left;
   glyph.bearing_y = slot->bitmap_top;
   glyph.advance = static_cast<int>(slot->advance.x >> 6);
-  if (glyph.width > 0 && glyph.height > 0 && bitmap.buffer != nullptr &&
-      renderer_ != nullptr) {
+  if (glyph.width > 0 && glyph.height > 0 && bitmap.buffer != nullptr && renderer_ != nullptr) {
     std::vector<std::uint32_t> pixels(static_cast<std::size_t>(glyph.width) * glyph.height);
     for (int y = 0; y < glyph.height; ++y) {
       const auto* source = bitmap.buffer + static_cast<std::ptrdiff_t>(y) * bitmap.pitch;
@@ -233,8 +251,8 @@ const TextRenderer::Glyph* TextRenderer::glyph(std::uint32_t codepoint, int styl
             (static_cast<std::uint32_t>(source[x]) << 24) | 0x00FFFFFFu;
       }
     }
-    glyph.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ARGB8888,
-                                      SDL_TEXTUREACCESS_STATIC, glyph.width, glyph.height);
+    glyph.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
+                                      glyph.width, glyph.height);
     if (glyph.texture != nullptr) {
       SDL_UpdateTexture(glyph.texture, nullptr, pixels.data(), glyph.width * 4);
       SDL_SetTextureBlendMode(glyph.texture, SDL_BLENDMODE_BLEND);
@@ -276,6 +294,7 @@ int TextRenderer::height(int style) {
 
 void TextRenderer::draw(SDL_Renderer* renderer, std::string_view text, int x, int y, int style,
                         mc::client::Rgb8 colour) {
+  trace_drawn_text(text, x, y, style);
 #if defined(PLUSMC_LAUNCHER_FREETYPE)
   if (!ready_ || face_ == nullptr || renderer == nullptr) {
     mc::client::draw_text(renderer, x, y, text, style, colour, false);

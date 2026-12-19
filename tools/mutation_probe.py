@@ -17,8 +17,11 @@ it.
 The scratch copy is the whole working tree (uncommitted changes included) without
 `build*`, `data`, `.git`, `dist`, `logs` and `world`; `data/` is symlinked back
 to the real one, so the 2.2 GB vanilla tree is not copied. The real tree is never
-built from and never written to: every mutation is applied to the copy, and the
-copy is thrown away unless `--keep`/`--scratch` says otherwise.
+built from and never written to: every mutation is applied to the copy. The copy
+lives in the user cache (`$XDG_CACHE_HOME/plusmc-probe`, `~/.cache` by default)
+rather than a temporary directory, because a scratch the OS reaps costs the next
+sweep a cold build; `--scratch` puts it elsewhere. A fixed location also means
+two sweeps started at once share one tree, so give the second its own `--scratch`.
 
 What "pristine" means for a run is fixed once, before the control build: the
 bytes of every file a probe touches are read at the start, and both the restore
@@ -60,12 +63,13 @@ Usage:
     tools/mutation_probe.py                       # every probe
     tools/mutation_probe.py --only armor,enchant
     tools/mutation_probe.py --list
-    tools/mutation_probe.py --scratch /tmp/plusmc-probe --keep   # reuse a copy
+    tools/mutation_probe.py --scratch ~/elsewhere/probe         # a copy elsewhere
     tools/mutation_probe.py --only enchant --dry-run             # check staleness
 
-The first run pays a full build of `plusmc` in the scratch tree; later runs with
-the same `--scratch` are incremental. Each gate run takes a few minutes, so a
-full sweep is a coffee break, not a unit test — it does not run under ctest.
+The first run pays a full build of `plusmc` in the scratch tree; later runs are
+incremental, which is what the durable default location is for. Each gate run
+takes a few minutes, so a full sweep is a coffee break, not a unit test — it does
+not run under ctest.
 """
 
 from __future__ import annotations
@@ -76,13 +80,17 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 GATE = Path("tests") / "tier_b_gate_test.py"
+
+# The scratch build outlives a run on purpose, because paying for it is the whole
+# cost of a sweep. `$TMPDIR` is not a home for it: macOS deletes a temporary folder
+# untouched for three days, and the next sweep then configures and builds again.
+DEFAULT_SCRATCH = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "plusmc-probe"
 
 # What a scratch copy does not need at its top level: build outputs, the vanilla
 # data (symlinked), VCS state, and the run artefacts the tools here leave behind.
@@ -392,8 +400,8 @@ def main() -> int:
                         help="comma-separated probes to run (default: all)")
     parser.add_argument("--list", action="store_true", help="print the probes and exit")
     parser.add_argument("--dry-run", action="store_true", help="only check each probe's text")
-    parser.add_argument("--scratch", metavar="DIR", help="scratch tree to build in (reused if it exists)")
-    parser.add_argument("--keep", action="store_true", help="keep the scratch tree")
+    parser.add_argument("--scratch", metavar="DIR",
+                        help=f"scratch tree to build in (default {DEFAULT_SCRATCH}, reused if it exists)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 2, help="build parallelism")
     parser.add_argument("--timeout", type=float, default=900.0, help="per gate run, seconds")
     args = parser.parse_args()
@@ -435,8 +443,7 @@ def main() -> int:
     # different `# --- N.` header than the one the probe's section names.
     gate_lines = (REPO / GATE).read_text().splitlines()
 
-    scratch = Path(args.scratch).resolve() if args.scratch else \
-        Path(tempfile.mkdtemp(prefix="plusmc-probe-"))
+    scratch = Path(args.scratch).resolve() if args.scratch else DEFAULT_SCRATCH
     prepare_scratch(scratch)
     log_dir = scratch / "probe-logs"
     log_dir.mkdir(exist_ok=True)
@@ -509,11 +516,7 @@ def main() -> int:
         print(f"note: this tree changed while the sweep ran ({', '.join(moved)}); "
               "the verdicts above are against the snapshot, not the current file")
 
-    if not args.keep and not args.scratch:
-        shutil.rmtree(scratch)
-        print(f"removed {scratch}")
-    else:
-        print(f"kept {scratch} (logs under {log_dir})")
+    print(f"kept {scratch} (logs under {log_dir})")
 
     return 0 if not dirty and all(verdict == probe.expect
                                    for probe, verdict, _d in results) else 1

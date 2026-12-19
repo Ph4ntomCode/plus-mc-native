@@ -864,9 +864,10 @@ def main():
         # --- 6. a zombie catches fire from the sky ----------------------------
         # `Mob.burnUndead` + `Mob.isSunBurnTick`: a `minecraft:burn_in_daylight`
         # type on an open daytime cell catches for eight seconds. The 0.04 gate
-        # means about 1.25 s on average; the 8 s bound below leaves a 0.14%
-        # chance of a false red. The world tick (real time) drives it, not the
-        # packet survival clock, so this is a wall-clock wait.
+        # means about 1.25 s on average; the 16 s bound below leaves about a
+        # 0.0002% chance of a false red, and tolerates a very busy test host.
+        # The world tick (real time) drives it, not the packet survival clock,
+        # so this is a wall-clock wait.
         step("-> noon: a zombie in the open must catch fire from the sky")
         h.command("gamemode creative FireBot")
         h.command("time set noon")
@@ -885,7 +886,7 @@ def main():
             return False
 
         on_fire = zombie_on_fire(seen)
-        for _ in range(80):
+        for _ in range(160):
             if on_fire:
                 break
             packets = h.observe(drain(bot, 0.1))

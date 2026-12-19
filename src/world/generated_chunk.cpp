@@ -30,6 +30,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -38,6 +40,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -695,6 +698,215 @@ void fill_generated_carved_chunk(const WgOverworldGenerator& generator, int cx, 
 void fill_generated_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
                                     Chunk& out) {
   fill_from_codes(generator, cx, cz, Stage::kDecorated, out);
+}
+
+void fill_generated_local_decorated_chunk(const WgOverworldGenerator& generator, int cx, int cz,
+                                          Chunk& out, WgDecorationStats* stats) {
+  if (generator.table().dimension != WgDimensionKind::kOverworld) {
+    fill_generated_dimension_decorated_chunk(generator, cx, cz, out, stats);
+    return;
+  }
+  std::array<Chunk, 9> region;
+  Chunk* region_chunks[9] = {};
+  for (int dz = -1; dz <= 1; ++dz) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      Chunk& column = region[static_cast<size_t>((dz + 1) * 3 + (dx + 1))];
+      fill_dimension_from_codes(generator, cx + dx, cz + dz, /*surface=*/true, /*carve=*/true,
+                                column);
+      apply_generated_structures(generator, column);
+      column.rebuild_after_bulk_write();
+      region_chunks[static_cast<size_t>((dz + 1) * 3 + (dx + 1))] = &column;
+    }
+  }
+  // Vanilla's region runs each source chunk's feature stage once: the centre's
+  // own features first, then its neighbours' cross-border writes into it.
+  decorate_generated_chunk(generator, region[4], stats, region_chunks);
+  for (int i = 0; i < 9; ++i) {
+    if (i != 4)
+      decorate_generated_chunk(generator, region[static_cast<size_t>(i)], nullptr,
+                               region_chunks);
+  }
+  update_fence_connections(region[4], region_chunks);
+  settle_generated_leaf_distances(region[4]);
+  region[4].rebuild_after_bulk_write();
+  fill_generated_sky_light(region[4]);
+  out = std::move(region[4]);
+}
+
+void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0,
+                                 int width, int height, std::vector<Chunk>& out,
+                                 const std::shared_ptr<std::atomic<bool>>& cancel) {
+  out.clear();
+  if (width <= 0 || height <= 0 || generator.table().dimension != WgDimensionKind::kOverworld)
+    return;
+  const int in_w = width + 2;
+  const int in_h = height + 2;
+  const int in_total = in_w * in_h;
+  const int ix0 = x0 - 1;
+  const int iz0 = z0 - 1;
+  std::vector<Chunk> input(static_cast<size_t>(in_total));
+  const auto cancelled = [&cancel]() {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+  };
+  const unsigned hardware = std::thread::hardware_concurrency();
+  const unsigned workers = std::max(1u, std::min(4u, hardware == 0 ? 4u : hardware));
+
+  // Terrain, carvers, surface rules and structure pieces are independent per
+  // source chunk; fill the whole halo in parallel.
+  {
+    std::atomic<int> next{0};
+    const auto carve_worker = [&]() {
+      for (;;) {
+        if (cancelled())
+          return;
+        const int index = next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= in_total)
+          return;
+        const int lx = index % in_w;
+        const int lz = index / in_w;
+        Chunk& column = input[static_cast<size_t>(index)];
+        fill_dimension_from_codes(generator, ix0 + lx, iz0 + lz, /*surface=*/true,
+                                  /*carve=*/true, column);
+        apply_generated_structures(generator, column);
+        column.rebuild_after_bulk_write();
+      }
+    };
+    if (workers == 1) {
+      carve_worker();
+    } else {
+      std::vector<std::thread> threads;
+      threads.reserve(workers);
+      for (unsigned i = 0; i < workers; ++i)
+        threads.emplace_back(carve_worker);
+      for (std::thread& thread : threads)
+        thread.join();
+    }
+  }
+  if (cancelled())
+    return;
+
+  const auto window_for = [&](int lx, int lz, Chunk* window[9]) {
+    for (int dz = -1; dz <= 1; ++dz) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int nx = lx + dx;
+        const int nz = lz + dz;
+        window[static_cast<size_t>((dz + 1) * 3 + (dx + 1))] =
+            (nx >= 0 && nx < in_w && nz >= 0 && nz < in_h)
+                ? &input[static_cast<size_t>(nz * in_w + nx)]
+                : nullptr;
+      }
+    }
+  };
+
+  // Decorate every halo column once. Two feature passes may write into each
+  // other's chunks only when their centres are within two chunks on both axes,
+  // so a worker may start column i only after every earlier column within that
+  // distance is done. That keeps the row-major sequential result deterministic
+  // while still letting up to nine non-overlapping columns run at once.
+  {
+    std::mutex scheduler_mutex;
+    std::condition_variable scheduler_cv;
+    std::vector<std::uint8_t> state(static_cast<size_t>(in_total), 0);
+    std::vector<std::uint8_t> colour(static_cast<size_t>(in_total), 0);
+    for (int i = 0; i < in_total; ++i)
+      colour[static_cast<size_t>(i)] =
+          static_cast<std::uint8_t>((i % in_w % 3) * 3 + ((i / in_w) % 3));
+    int finished = 0;
+    const auto decorate_worker = [&]() {
+      for (;;) {
+        int pick = -1;
+        {
+          std::unique_lock<std::mutex> lock(scheduler_mutex);
+          scheduler_cv.wait(lock, [&]() {
+            if (cancelled() || finished == in_total)
+              return true;
+            pick = -1;
+            // Nine residue classes modulo 3: two chunks of the same class are
+            // at least three apart and their 3x3 neighbourhoods never touch.
+            // Any overlapping pair has distinct classes, so ordering by class
+            // makes the result deterministic while allowing same-class chunks
+            // to run together. Pick the lowest ready class first to keep the
+            // waves dense.
+            for (int c = 0; c < 9 && pick < 0; ++c) {
+              for (int i = 0; i < in_total; ++i) {
+                if (state[static_cast<size_t>(i)] != 0 || colour[static_cast<size_t>(i)] != c)
+                  continue;
+                const int x = i % in_w;
+                const int z = i / in_w;
+                bool ready = true;
+                for (int j = 0; j < in_total; ++j) {
+                  if (colour[static_cast<size_t>(j)] >= c ||
+                      state[static_cast<size_t>(j)] == 2)
+                    continue;
+                  const int jx = j % in_w;
+                  const int jz = j / in_w;
+                  if (std::abs(jx - x) <= 2 && std::abs(jz - z) <= 2) {
+                    ready = false;
+                    break;
+                  }
+                }
+                if (ready) {
+                  pick = i;
+                  break;
+                }
+              }
+            }
+            return pick >= 0;
+          });
+          if (cancelled() || finished == in_total)
+            return;
+          state[static_cast<size_t>(pick)] = 1;
+        }
+        const int lx = pick % in_w;
+        const int lz = pick / in_w;
+        Chunk* window[9] = {};
+        window_for(lx, lz, window);
+        decorate_generated_chunk(generator, input[static_cast<size_t>(pick)], nullptr, window);
+        {
+          std::lock_guard<std::mutex> lock(scheduler_mutex);
+          state[static_cast<size_t>(pick)] = 2;
+          ++finished;
+        }
+        scheduler_cv.notify_all();
+      }
+    };
+    if (workers == 1) {
+      decorate_worker();
+    } else {
+      std::vector<std::thread> threads;
+      threads.reserve(workers);
+      for (unsigned i = 0; i < workers; ++i)
+        threads.emplace_back(decorate_worker);
+      for (std::thread& thread : threads)
+        thread.join();
+    }
+  }
+  if (cancelled())
+    return;
+
+  // Shape updates, leaf distances, derived stores and light run on the
+  // delivered columns after all decorations have settled.
+  for (int oz = 0; oz < height; ++oz) {
+    for (int ox = 0; ox < width; ++ox) {
+      const int lx = ox + 1;
+      const int lz = oz + 1;
+      Chunk& column = input[static_cast<size_t>(lz * in_w + lx)];
+      Chunk* window[9] = {};
+      window_for(lx, lz, window);
+      update_fence_connections(column, window);
+      settle_generated_leaf_distances(column);
+      column.rebuild_after_bulk_write();
+      fill_generated_sky_light(column);
+    }
+  }
+  out.reserve(static_cast<size_t>(width * height));
+  for (int oz = 0; oz < height; ++oz) {
+    for (int ox = 0; ox < width; ++ox) {
+      const int lx = ox + 1;
+      const int lz = oz + 1;
+      out.push_back(std::move(input[static_cast<size_t>(lz * in_w + lx)]));
+    }
+  }
 }
 
 } // namespace mc::world

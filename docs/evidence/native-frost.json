@@ -1,0 +1,23 @@
+{
+  "status": "passed",
+  "server_sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b",
+  "module_sha256": "e15782e88bfa762f8219dfc748a59d3a83b4ee366c95f3cc2c48fbf173098c7b",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "test_script_sha256": "f8328668b254cea451bee79affbc06dd4db72ff908bdce545fa431520803047e",
+  "checks": [
+    "Operator kit, occupied-slot refusal, plain and lookalike swords lack identity",
+    "Five aqua names, vanilla bases and enchantments on both clients, idempotent equip",
+    "Fall, freezing and fire blocked, passive preserves ward, ward absorbs one hit, cooldown enforced",
+    "Restart retains powers, actual landing and freeze hurt only after swapping to ordinary boots",
+    "Unspent ward expires before the next hit and can be activated after recharge"
+  ],
+  "package_sha256": "2a0a11605c1b9c74b0d5fa2e8423ba8381a322700f5cc92a29d506773e43e501",
+  "public_key_sha256": "e79be4f85e92b11fb761f6a9ec137f4fd41d4edac3ec7376a4992d32547c03ae",
+  "source_sha256": {
+    "frost.cpp": "1d74c273c434d955469f96793fc042b70a4c031e9bc35f45ca3cd6bfca6f03d6",
+    "+mc-plugin.toml": "e51a4978e13b612e70a0ef89820c85bf0a15b45a549cbe32909f6085e6dfefdd",
+    "package.py": "8093a6545154d2c056cca2e0d19945acfe89ced84ea7b8e3e45dd9cc483460a1"
+  },
+  "target": "macos-x86_64",
+  "origin": "PlusMC repository example"
+}

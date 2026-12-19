@@ -1,42 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// The prepared asset cache (Phase 14B, `docs/NATIVE-CLIENT.md` §3, §14B).
-//
-// The client never parses the vanilla jar at startup. A preparation step reads
-// the player's own Minecraft copy **once** and writes a versioned, hash-indexed
-// cache under the user's own directory; the renderer then reads only that cache.
-// Nothing from Mojang is copied into this repository or shipped with it: the
-// cache is derived, local, and git-ignored.
-//
-// Layout:
-//
-//   <root>/<version>/cache.json                     the manifest
-//   <root>/<version>/assets/minecraft/textures/...  the jar's own assets/**
-//   <root>/<version>/assets/minecraft/texts/...     language, splashes, credits
-//   <root>/<version>/assets/minecraft/models/...    block/item models
-//
-// `cache.json` names every file with its size and its SHA-1, the same digest
-// the game's asset index uses, so a half-written or edited cache is detected
-// rather than drawn (`docs/VANILLA_CLIENT_UI.md` §6: the menu draws the player's
-// own textures when the prepared cache exists and refuses to draw otherwise).
+// The on-disk index contains references and digests only. Every launch
+// opens the installed game read-only. Asset bytes live only in memory.
 
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace mc::client {
 
 struct AssetCacheFile {
-  // Cache-relative, always under `assets/`: "assets/minecraft/textures/...".
+  // Logical name, always under `assets/`: "assets/minecraft/textures/...".
   std::string path;
   std::uint64_t size = 0;
   // Lower-case hex, 40 characters.
   std::string sha1;
 };
 
+struct AssetSource;
 struct AssetCacheManifest {
+  std::shared_ptr<AssetSource> source;
   int format = 0;
   std::string version;
   std::string asset_index;
@@ -47,7 +32,7 @@ struct AssetCacheManifest {
 };
 
 struct PrepareAssetsOptions {
-  // A Minecraft game directory or client jar. Empty looks in the usual places
+  // A Minecraft game directory or installed client jar. Empty looks in the usual places
   // (PLUSMC_MINECRAFT_DIR, Dawn's cache, the official launcher).
   std::string minecraft_dir;
   // The cache root to write under; the version gets its own directory below it
@@ -84,22 +69,19 @@ std::string asset_cache_dir_for(const std::string& root, const std::string& vers
 // none.
 std::string find_asset_cache(const std::string& root, const std::string& version);
 
-// Builds the cache from the player's client jar and, for the title screen's
-// panorama faces (which 26.3 does not ship inside the jar), the game's asset
-// store. Writes into `<dir>.new` and renames it into place, so an interrupted
-// run never leaves a half-built cache that looks complete.
+// Writes only a versioned cache.json, using a temporary file and rename.
 bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSummary* summary);
 
-bool read_asset_cache(const std::string& cache_dir, AssetCacheManifest* manifest,
+bool read_asset_cache(const std::string& cache_dir, const std::string& where,
+                      AssetCacheManifest* manifest,
                       std::string* error);
 
 const AssetCacheFile* find_asset_cache_file(const AssetCacheManifest& manifest,
                                             const std::string& path);
 
-// True when `<cache_dir>/<entry.path>` is still that entry's bytes: same size,
-// same SHA-1. `error` names the file and both digests when it is not.
-bool verify_asset_cache_file(const std::string& cache_dir, const AssetCacheFile& entry,
-                             std::string* error);
+// Read and verify the same bytes that will be decoded.
+bool read_installed_asset(const AssetCacheManifest& manifest, const AssetCacheFile& entry,
+                          std::string* bytes, std::string* error);
 
 // The game directory `where` names, resolved the way preparation resolves it.
 std::string resolve_install_root(const std::string& where);

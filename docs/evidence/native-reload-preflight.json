@@ -1,0 +1,664 @@
+{
+  "acceptance": "native reload failures preserve a usable original plugin",
+  "active_reload_images_before_shutdown": [
+    ".pmc-reload-7.so"
+  ],
+  "artifacts": {
+    "bad-descriptor": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-descriptor.so",
+      "sha256": "0fb0c9ef89db0960cda82ff8e8d57206b97ebf48aac2c5a2a49980f6b09ba671"
+    },
+    "fixture_manifest": {
+      "path": "/Users/zaid/other projects/plus-mc/examples/greeter/+mc-plugin.toml",
+      "sha256": "0b00d7db26154f3ffa8feec60e82412667f95f74dd4a8c4459854a5feef7c62c"
+    },
+    "fixture_source": {
+      "path": "/Users/zaid/other projects/plus-mc/examples/greeter/greeter.cpp",
+      "sha256": "255d115e9cfaecad6f421b2ed7de84f7b971a89a77858826737bc25692288e75"
+    },
+    "module": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/greeter.so",
+      "sha256": "62d55a93e56fb1a45d1d3e60305f7a9369decaedad272052012bea092d0f564e"
+    },
+    "refusing-load": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-load.so",
+      "sha256": "af82db4a873c3ec21c19551cafa1eef99e83c5412cecf47e1ab140d1ba1c3560"
+    },
+    "server": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+      "sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b"
+    },
+    "test_script": {
+      "path": "/Users/zaid/other projects/plus-mc/tests/native_reload_preflight_test.py",
+      "sha256": "8ac4457b0114cb7fcbb172dc53676a359f3adfe702e4a43302b08f950076fe09"
+    },
+    "throwing-enable": {
+      "path": "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-enable.so",
+      "sha256": "c2da8897a242a60e35d11851dca7919ca8948c50c8feed4e18bbc5c0ed95f3cd"
+    }
+  },
+  "cases": [
+    {
+      "case": "malformed-manifest",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "expected key = value",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/+mc-plugin.toml:1: expected key = value\n[info ] plugins: [greeter] heartbeat at tick 60\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "d4f91102d66734c7bcd566909ec1ad2f4673395133cb2467694e7f89662ca04e",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "manifest-abi-mismatch",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "manifest wants ABI 999",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: the manifest wants ABI 999 but this engine is ABI 1\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "12c14cf6c7b174f61a9d5b8de8bb891411f10a7f6bd58890812937e001ac16b7",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "manifest-name-changed",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "manifest now names 'renamed'",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: the manifest now names 'renamed'\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "c16304635639070036acc8ccfd41f1e70867f1e7fa5668b4b4354f3501a17742",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "missing-dependency",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "which is not loaded",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: it depends on 'missing-preflight-dependency', which is not loaded\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "dd39dc5ddd215566931413664cffc1b5e13df01b5334b57b3aae22d1df0f637b",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "self-dependency",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "cannot depend on itself",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: a plugin cannot depend on itself\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "5c7e8e75cc15e7b433a0bc680d4fbd977587c91f426060db34694d9e85b0df28",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "malformed-config",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "2147a5d4657d3f7973e8ccd1cdbb2620f5cc2e0b6caeb5bfb4a4f50084b068b7",
+      "expected_failure_reason": "value must be a quoted string",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data/config.toml:1: value must be a quoted string, boolean, number, array or inline table at byte 18\n[info ] plugins: [greeter] heartbeat at tick 180\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "0b00d7db26154f3ffa8feec60e82412667f95f74dd4a8c4459854a5feef7c62c",
+      "module_present": true,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "case": "missing-module",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "config_sha256": "25c9073827a23ef72c6404cd7f9987960ce50c13da355b519af751bec5d5d0c3",
+      "expected_failure_reason": "module",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[info ] plugins: [greeter] heartbeat at tick 200\n[error] plugins: reload greeter failed: cannot find module greeter\n",
+      "lifecycle_counts_after_refusal": {
+        "[greeter] disabled": 0,
+        "[greeter] enabled": 1,
+        "plugins: disabled greeter": 0,
+        "plugins: enabled greeter": 1,
+        "plugins: loaded greeter ": 1,
+        "plugins: reloaded greeter ": 0,
+        "plugins: unloaded greeter": 0
+      },
+      "manifest_sha256": "0b00d7db26154f3ffa8feec60e82412667f95f74dd4a8c4459854a5feef7c62c",
+      "module_present": false,
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "candidate_module_sha256": "b1fdabc78c6b5e23185c2bce6ef52ec5384d860053a9b54b7154825845d4786f",
+      "case": "invalid-module-image",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "expected_failure_reason": "module did not load",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: load failed: dlopen(/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so, 6): no suitable image found.  Did find:\n\t/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so: file too short\n\t/private/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so: file too short\n[error] plugins: reload greeter failed: the module did not load\n",
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "candidate_callbacks_blocked": true,
+      "candidate_module_sha256": "0fb0c9ef89db0960cda82ff8e8d57206b97ebf48aac2c5a2a49980f6b09ba671",
+      "case": "descriptor-name-mismatch",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "expected_failure_reason": "descriptor name mismatch",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: descriptor name 'not-greeter' does not match the manifest\n[error] plugins: reload greeter failed: the module did not load\n",
+      "original_heartbeat_preserved": true,
+      "original_suggestions_after_refusal": [
+        7000,
+        11,
+        3,
+        [
+          "dyn_ReloadBot"
+        ]
+      ],
+      "persistent_data_sha256": "15e37b7b6a86e89139513a79e48998c670404dd3fc28cc1815fa77954fbbce2f",
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "candidate_callbacks_blocked": true,
+      "candidate_module_sha256": "af82db4a873c3ec21c19551cafa1eef99e83c5412cecf47e1ab140d1ba1c3560",
+      "candidate_read_fresh_config": true,
+      "case": "on-load-refusal",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "expected_failure_reason": "on_load refuses",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: on_load refused the plugin (1)\n[error] plugins: reload greeter failed: the module did not load\n",
+      "original_heartbeat_preserved": true,
+      "original_suggestions_after_refusal": [
+        7000,
+        11,
+        3,
+        [
+          "dyn_ReloadBot"
+        ]
+      ],
+      "persistent_data_sha256": "15e37b7b6a86e89139513a79e48998c670404dd3fc28cc1815fa77954fbbce2f",
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "candidate_callbacks_blocked": true,
+      "candidate_module_sha256": "c2da8897a242a60e35d11851dca7919ca8948c50c8feed4e18bbc5c0ed95f3cd",
+      "candidate_read_fresh_config": true,
+      "case": "on-enable-exception",
+      "commands_after_refusal": [
+        {
+          "command": "/greet Survived",
+          "expected": "Hello, Survived!",
+          "observed_chat": [
+            "Hello, Survived! (from the greeter example plugin)"
+          ]
+        },
+        {
+          "command": "/config greeting",
+          "expected": "(config) greeting = \"preflight-original\"",
+          "observed_chat": [
+            "(config) greeting = \"preflight-original\""
+          ]
+        }
+      ],
+      "expected_failure_reason": "on_enable throws",
+      "failure_log": "[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (3 commands, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-3.so\n[error] plugins: greeter: on_enable threw: intentional reload candidate enable failure\n[error] plugins: greeter: on_enable failed; rolling back registrations and unloading the plugin\n",
+      "original_heartbeat_preserved": true,
+      "original_suggestions_after_refusal": [
+        7000,
+        11,
+        3,
+        [
+          "dyn_ReloadBot"
+        ]
+      ],
+      "persistent_data_sha256": "15e37b7b6a86e89139513a79e48998c670404dd3fc28cc1815fa77954fbbce2f",
+      "request": {
+        "command": "/plugins reload greeter",
+        "expected": "Reloading plugin 'greeter'",
+        "observed_chat": [
+          "Reloading plugin 'greeter'"
+        ]
+      },
+      "status": "passed"
+    },
+    {
+      "candidate_command_during_enable": {
+        "command": "/reloadcandidate",
+        "expected": "Unknown command",
+        "observed_chat": [
+          "Unknown command '/reloadcandidate'"
+        ]
+      },
+      "candidate_config_during_enable": "gated-candidate",
+      "case": "candidate-enable-dispatch-gate",
+      "original_command_after_rollback": {
+        "command": "/greet RolledBack",
+        "expected": "Hello, RolledBack!",
+        "observed_chat": [
+          "Hello, RolledBack! (from the greeter example plugin)"
+        ]
+      },
+      "original_command_during_enable": {
+        "command": "/greet DuringEnable",
+        "expected": "Hello, DuringEnable!",
+        "observed_chat": [
+          "Hello, DuringEnable! (from the greeter example plugin)"
+        ]
+      },
+      "original_config_during_enable": {
+        "command": "/config greeting",
+        "expected": "(config) greeting = \"preflight-original\"",
+        "observed_chat": [
+          "(config) greeting = \"preflight-original\""
+        ]
+      },
+      "original_suggestions_during_enable": [
+        7002,
+        11,
+        3,
+        [
+          "dyn_ReloadBot"
+        ]
+      ],
+      "staged_command_suggestions": [
+        7001,
+        16,
+        0,
+        []
+      ],
+      "status": "passed",
+      "visible_plugin_snapshot": {
+        "command": "/plugins",
+        "expected": "greeter 1.13.0 (enabled)",
+        "observed_chat": [
+          "greeter 1.13.0 (enabled)"
+        ]
+      }
+    },
+    {
+      "callback_markers": [
+        "candidate-event-ran",
+        "candidate-task-ran",
+        "candidate-async-ran",
+        "candidate-command-ran",
+        "candidate-suggestion-ran"
+      ],
+      "candidate_command": {
+        "command": "/reloadcandidate",
+        "expected": "replacement code active",
+        "observed_chat": [
+          "replacement code active"
+        ]
+      },
+      "case": "same-path-executable-replacement",
+      "manifest_library_path_unchanged": true,
+      "manifest_sha256_after": "0b00d7db26154f3ffa8feec60e82412667f95f74dd4a8c4459854a5feef7c62c",
+      "manifest_sha256_before": "0b00d7db26154f3ffa8feec60e82412667f95f74dd4a8c4459854a5feef7c62c",
+      "old_command_removed": {
+        "command": "/config greeting",
+        "expected": "Unknown command",
+        "observed_chat": [
+          "Unknown command '/config'"
+        ]
+      },
+      "original_code_restored": {
+        "command": "/greet CodeRestored",
+        "expected": "Hello, CodeRestored!",
+        "observed_chat": [
+          "Hello, CodeRestored! (from the greeter example plugin)"
+        ]
+      },
+      "original_module_sha256": "62d55a93e56fb1a45d1d3e60305f7a9369decaedad272052012bea092d0f564e",
+      "original_suggestions_restored": [
+        7004,
+        11,
+        3,
+        [
+          "dyn_ReloadBot"
+        ]
+      ],
+      "persistent_data_sha256": "15e37b7b6a86e89139513a79e48998c670404dd3fc28cc1815fa77954fbbce2f",
+      "replacement_module_sha256": "c2da8897a242a60e35d11851dca7919ca8948c50c8feed4e18bbc5c0ed95f3cd",
+      "shared_command_replaced": {
+        "command": "/greet NewCode",
+        "expected": "replacement code active",
+        "observed_chat": [
+          "replacement code active"
+        ]
+      },
+      "shared_suggestions_replaced": [
+        7003,
+        11,
+        3,
+        [
+          "dyn_candidate"
+        ]
+      ],
+      "status": "passed"
+    }
+  ],
+  "commands_after_success": [
+    {
+      "command": "/config greeting",
+      "expected": "(config) greeting = \"preflight-restored\"",
+      "observed_chat": [
+        "(config) greeting = \"preflight-restored\""
+      ]
+    },
+    {
+      "command": "/greet Restored",
+      "expected": "Hello, Restored!",
+      "observed_chat": [
+        "Hello, Restored! (from the greeter example plugin)"
+      ]
+    }
+  ],
+  "initial_command": {
+    "command": "/greet Before",
+    "expected": "Hello, Before!",
+    "observed_chat": [
+      "preflight-original",
+      "Hello, Before! (from the greeter example plugin)"
+    ]
+  },
+  "invocation": [
+    "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14",
+    "/Users/zaid/other projects/plus-mc/tests/native_reload_preflight_test.py",
+    "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+    "/Users/zaid/other projects/plus-mc/data/vanilla",
+    "/Users/zaid/other projects/plus-mc/build-fresh/greeter.so",
+    "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-descriptor.so",
+    "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-load.so",
+    "/Users/zaid/other projects/plus-mc/build-fresh/native-reload-enable.so",
+    "/Users/zaid/other projects/plus-mc/docs/evidence/native-reload-preflight.json"
+  ],
+  "known_limits": [
+    "Repository-authored greeter artifact; this is not independent third-party compatibility evidence.",
+    "Replacement failure modules are test fixtures, not independently published plugins.",
+    "Covers manifest/config/dependency validation, module/descriptor/load/enable failures, an enable barrier, and executable replacement with command/event/task/async callbacks.",
+    "Plugin registration and lifecycle publication are staged; arbitrary filesystem or world changes made directly during candidate lifecycle hooks cannot be rolled back.",
+    "Executed on the recorded host platform with an offline-mode protocol client."
+  ],
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "reload_image_cleanup_after_shutdown": true,
+  "server_exit_code": 0,
+  "server_log": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[info ] plugins: loaded greeter 1.13.0 (25 commands, 11 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/greeter.so\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins\n[info ] plugins: [greeter] enabled\n[info ] plugins: [greeter] data dir: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data\n[info ] plugins: [greeter] config: greeting=preflight-original heartbeat_ticks=20 debug=0\n[info ] plugins: enabled greeter\n[info ] listening on 127.0.0.1:50101\n[info ] plugins: [greeter] server started on plusmc 0.1.0 (protocol 777)\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: ReloadBot (offline)\n[info ] plugins: [greeter] async task ran on the worker thread\n[info ] plugins: [greeter] heartbeat at tick 20\n[info ] plugins: [greeter] heartbeat at tick 40\n[info ] ReloadBot joined the game (entity 1)\n[info ] plugins: [greeter] saw join: ReloadBot (player_get: live)\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/+mc-plugin.toml:1: expected key = value\n[info ] plugins: [greeter] heartbeat at tick 60\n[info ] plugins: [greeter] heartbeat at tick 80\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: the manifest wants ABI 999 but this engine is ABI 1\n[info ] plugins: [greeter] heartbeat at tick 100\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: the manifest now names 'renamed'\n[info ] plugins: [greeter] heartbeat at tick 120\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: it depends on 'missing-preflight-dependency', which is not loaded\n[info ] plugins: [greeter] heartbeat at tick 140\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: a plugin cannot depend on itself\n[info ] plugins: [greeter] heartbeat at tick 160\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: reload greeter failed: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data/config.toml:1: value must be a quoted string, boolean, number, array or inline table at byte 18\n[info ] plugins: [greeter] heartbeat at tick 180\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: [greeter] heartbeat at tick 200\n[error] plugins: reload greeter failed: cannot find module greeter\n[info ] plugins: [greeter] heartbeat at tick 220\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: load failed: dlopen(/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so, 6): no suitable image found.  Did find:\n\t/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so: file too short\n\t/private/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-0.so: file too short\n[error] plugins: reload greeter failed: the module did not load\n[info ] plugins: [greeter] heartbeat at tick 240\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: descriptor name 'not-greeter' does not match the manifest\n[error] plugins: reload greeter failed: the module did not load\n[info ] plugins: [greeter] heartbeat at tick 260\n[info ] plugins: [greeter] heartbeat at tick 280\n[info ] plugins: [greeter] heartbeat at tick 300\n[info ] ReloadBot /plugins reload greeter\n[error] plugins: greeter: on_load refused the plugin (1)\n[error] plugins: reload greeter failed: the module did not load\n[info ] plugins: [greeter] heartbeat at tick 320\n[info ] plugins: [greeter] heartbeat at tick 340\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (3 commands, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-3.so\n[error] plugins: greeter: on_enable threw: intentional reload candidate enable failure\n[error] plugins: greeter: on_enable failed; rolling back registrations and unloading the plugin\n[info ] plugins: [greeter] heartbeat at tick 360\n[info ] plugins: [greeter] heartbeat at tick 380\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (3 commands, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-4.so\n[error] plugins: greeter: on_enable threw: intentional reload candidate enable failure\n[error] plugins: greeter: on_enable failed; rolling back registrations and unloading the plugin\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (25 commands, 11 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-5.so\n[info ] plugins: [greeter] enabled\n[info ] plugins: [greeter] data dir: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data\n[info ] plugins: [greeter] config: greeting=preflight-restored heartbeat_ticks=20 debug=0\n[info ] plugins: enabled greeter\n[info ] plugins: [greeter] disabled\n[info ] plugins: disabled greeter\n[info ] plugins: unloaded greeter\n[info ] plugins: reloaded greeter 1.13.0\n[info ] plugins: [greeter] async task ran on the worker thread\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: [greeter] heartbeat at tick 416\n[info ] plugins: loaded greeter 1.13.0 (3 commands, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-6.so\n[info ] plugins: enabled greeter\n[info ] plugins: [greeter] disabled\n[info ] plugins: disabled greeter\n[info ] plugins: unloaded greeter\n[info ] plugins: reloaded greeter 1.13.0\n[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (25 commands, 11 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-7.so\n[info ] plugins: [greeter] enabled\n[info ] plugins: [greeter] data dir: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data\n[info ] plugins: [greeter] config: greeting=preflight-original heartbeat_ticks=20 debug=0\n[info ] plugins: enabled greeter\n[info ] plugins: unloaded greeter\n[info ] plugins: reloaded greeter 1.13.0\n[info ] plugins: [greeter] async task ran on the worker thread\n[info ] plugins: [greeter] heartbeat at tick 472\n[info ] ReloadBot disconnected\n[info ] plugins: [greeter] saw leave: ReloadBot (player_get: gone)\n[info ] world store: released 225 idle columns; 64 resident (0 MB), 0 carrying writes; rss 26.0078 -> 24.1602 MB, footprint 21.793 -> 18.125 MB, allocator handed back 0 MB\n[info ] light pool: 0 MB in 0 pages (2 arrays per page; 0 before the release)\n[info ] plugins: [greeter] server stopping\n[info ] plugins: [greeter] disabled\n[info ] plugins: disabled greeter\n[info ] plugins: unloaded greeter\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+  "server_log_sha256": "10380bb395b23c2a59932e71706246bb76953525835952c4a295c9ae03c85b8a",
+  "status": "passed",
+  "successful_reload_lifecycle_counts": {
+    "[greeter] disabled": 1,
+    "[greeter] enabled": 2,
+    "plugins: disabled greeter": 1,
+    "plugins: enabled greeter": 2,
+    "plugins: loaded greeter ": 4,
+    "plugins: reloaded greeter ": 1,
+    "plugins: unloaded greeter": 1
+  },
+  "successful_reload_log": "[info ] ReloadBot /plugins reload greeter\n[info ] plugins: loaded greeter 1.13.0 (25 commands, 11 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/.pmc-reload-5.so\n[info ] plugins: [greeter] enabled\n[info ] plugins: [greeter] data dir: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-reload-preflight-ciq1uioo/plugins/greeter/data\n[info ] plugins: [greeter] config: greeting=preflight-restored heartbeat_ticks=20 debug=0\n[info ] plugins: enabled greeter\n[info ] plugins: [greeter] disabled\n[info ] plugins: disabled greeter\n[info ] plugins: unloaded greeter\n[info ] plugins: reloaded greeter 1.13.0\n[info ] plugins: [greeter] async task ran on the worker thread\n",
+  "successful_reload_request": {
+    "command": "/plugins reload greeter",
+    "expected": "Reloading plugin 'greeter'",
+    "observed_chat": [
+      "Reloading plugin 'greeter'"
+    ]
+  }
+}

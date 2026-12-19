@@ -1,0 +1,56 @@
+{
+  "schema": "plusmc.paper-anchor-essentials.v1",
+  "recorded_at": "2026-12-12T18:11:49Z",
+  "host": {
+    "platform": "darwin",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS"
+  },
+  "paper": {
+    "version": "26.3",
+    "build": 273,
+    "server_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_jar": "/tmp/plusmc-paper-runtime/versions/26.3/paper-26.3.jar"
+  },
+  "plugin": {
+    "name": "Essentials",
+    "version": "2.22.0",
+    "file": "EssentialsX-2.22.0.jar",
+    "sha256": "bda4685105977fca2e209820a9f0ad24275bd103390a03236f38e59bfdac58e6",
+    "size": 4861125,
+    "source": "https://github.com/EssentialsX/Essentials/releases/download/2.22.0/EssentialsX-2.22.0.jar",
+    "unmodified": true
+  },
+  "boot_elapsed_ms": 24136,
+  "classes": 30885,
+  "enabled": true,
+  "listeners_total": 54,
+  "commands_declared": 153,
+  "commands_registered": 153,
+  "command_probes": "essentials:yes,balance:yes,pay:yes",
+  "aliases": "eessentials,ess,eess,essversion",
+  "command_ok": true,
+  "command_sender": "custom",
+  "command_output": "Command Help: /essentials|Description: Reloads essentials.|Usage(s);|/essentials reload - Reloads Essentials' config|/essentials version - Gives information about the Essentials version|/essentials commands - Gives information about what commands Essentials is forwarding|/essentials debug - Toggles Essentials' \"debug mode\"|/essentials reset <player> - Resets the given player's userdata|/essentials cleanup - Cleans up old userdata|/essentials homes - Manages user homes|/essentials dump [all] [config] [discord] [kits] [log] - Generates a server dump with the requested information",
+  "hold_ms": 10000,
+  "hold_observed_ms": 12196,
+  "shutdown_exit_ms": 1941,
+  "levels_saved": [
+    "minecraft:overworld",
+    "minecraft:the_nether",
+    "minecraft:the_end"
+  ],
+  "listener_bound": false,
+  "unsupported_version_warning": true,
+  "result": "PASS",
+  "verdict": "PROVEN: the unmodified EssentialsX 2.22.0 JAR loads through Paper's own plugin loader inside the in-process headless boot, enables, registers 54 listeners, registers all 153 declared commands (including essentials, balance and pay, with the ess alias), and answers /essentials through the real command map. The process opened no TCP LISTEN socket and Paper saved all three levels. NOT PROVEN: a network client, economy, teleport, permissions, chat, Vault/LuckPerms integration, or gameplay behaviour. This is M2 started, not M2 complete.",
+  "known_limits": [
+    "The boot is a standalone driver, not +MC's JvmHost/Bootstrap (slice 2b).",
+    "No network client connected; no player, economy, teleport, permission or chat behaviour was exercised.",
+    "EssentialsX logs 'You are running an unsupported server version!' at enable time; it still enables and registers everything. The warning is recorded, not hidden.",
+    "Vault and LuckPerms are soft dependencies and were not installed; the probe does not claim their integration.",
+    "Boot time is from a shared host and includes world creation and EssentialsX's own enable work; it is a ceiling check, not a quiet-machine benchmark.",
+    "The two Paper class rewrites are version-specific; a Paper update must re-pin both hashes and rerun this gate."
+  ]
+}

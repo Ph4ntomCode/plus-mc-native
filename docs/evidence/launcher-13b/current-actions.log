@@ -1,0 +1,15 @@
+OK Home renders at 1120x760 with the warm Default palette
+  OK Shallow Blue and the custom lilac accent reach the rendered pixels
+  OK two renders with the same settings are byte-identical
+  OK Content reflects the server policy and local key selection
+  OK --window opens, presents two frames, saves and exits
+  OK a window below the supported minimum is rejected before rendering
+  OK an unusable video driver fails with a message, not a crash
+launcher UI: all checks passed
+Play reported missing assets and preserved the profile.
+Desktop review, key selection callback, install, check, Play and removal passed.
+Pack: hi
+window: 640x360 via dummy, 2 frame(s), 0 distinct colours
+assets: vanilla (<test>/install/versions/test-1/test-1.jar (version test-1, index 7))
+atlas:  256x256, 7 tiles, 4 mips from <test>/assets/test-1
+world:  9 chunks, 216 sections, 27576 quads, 39562 triangles from 127.0.0.1:63241, 367531 pixels, 27.1827 ms to mesh, 49.6915 ms to draw, frames identical

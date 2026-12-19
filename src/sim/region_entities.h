@@ -25,11 +25,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <map>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
 
+#include "core/arena.h"
 #include "sim/region_scheduler.h"
 
 namespace mc::sim {
@@ -103,6 +104,13 @@ template <typename Entity> struct EntitySlicePlan {
   }
 };
 
+// One scratch arena per thread shared by every entity population; each plan
+// resets it with ArenaScope, so six populations no longer retain six blocks.
+inline mc::core::Arena& entity_slice_scratch() {
+  static thread_local mc::core::Arena scratch(64 * 1024);
+  return scratch;
+}
+
 // Partitions `entities` (which is left empty) into one slice per tick region.
 // `clusters` must have been filled by the caller over the same indices, and
 // `chunk_of` answers the chunk an entity occupies *at tick start* — the slice a
@@ -118,32 +126,68 @@ EntitySlicePlan<Entity> make_entity_slice_plan(std::vector<Entity>& entities,
 
   // A cluster's region is decided by its first member in index order, which is
   // its root (the root is the lowest index).
-  std::vector<std::optional<RegionPos>> cluster_region(clusters.count());
-  std::map<RegionPos, std::vector<size_t>> groups;
+  //
+  // Grouping is a flat, region-then-slot sort over arena scratch instead of a
+  // `std::map<RegionPos, std::vector<size_t>>`: the map allocated a node and a
+  // growing vector per region on every tick. The arena is thread-local and
+  // reset by `ArenaScope` when the plan is built, so the steady state reuses one
+  // block with no heap traffic; only the returned plan's own vectors allocate.
+  struct Entry {
+    RegionPos region;
+    size_t slot;
+  };
+  mc::core::Arena& scratch = entity_slice_scratch();
+  mc::core::ArenaScope scope(scratch);
+  const size_t cluster_count = clusters.count();
+  RegionPos* cluster_region =
+      cluster_count != 0 ? scratch.allocate<RegionPos>(cluster_count) : nullptr;
+  std::uint8_t* has_region =
+      cluster_count != 0 ? scratch.allocate<std::uint8_t>(cluster_count) : nullptr;
+  if (has_region != nullptr)
+    std::memset(has_region, 0, cluster_count * sizeof(std::uint8_t));
+  Entry* entries = scratch.allocate<Entry>(entities.size());
   for (size_t i = 0; i < entities.size(); ++i) {
     const size_t root = clusters.root(i);
-    std::optional<RegionPos>& region = cluster_region[root];
-    if (!region) {
+    if (!has_region[root]) {
       const std::pair<int, int> chunk = chunk_of(entities[i]);
-      region = grid.region_of(chunk.first, chunk.second);
+      cluster_region[root] = grid.region_of(chunk.first, chunk.second);
+      has_region[root] = 1;
     }
-    groups[*region].push_back(i);
+    entries[i] = Entry{cluster_region[root], i};
   }
+  // Slots are unique, so sorting by (region, slot) is deterministic and gives
+  // the same canonical region order and ascending slot order the map produced.
+  std::sort(entries, entries + entities.size(), [](const Entry& a, const Entry& b) {
+    if (a.region != b.region)
+      return a.region < b.region;
+    return a.slot < b.slot;
+  });
 
-  plan.regions.reserve(groups.size());
-  plan.slices.reserve(groups.size());
-  for (auto& group : groups) {
+  size_t group_count = 0;
+  for (size_t i = 0; i < entities.size(); ++i)
+    if (i == 0 || entries[i].region != entries[i - 1].region)
+      ++group_count;
+  plan.regions.reserve(group_count);
+  plan.slices.reserve(group_count);
+  size_t begin = 0;
+  while (begin < entities.size()) {
+    size_t end = begin + 1;
+    while (end < entities.size() && entries[end].region == entries[begin].region)
+      ++end;
     EntitySlice<Entity> slice;
-    slice.region = group.first;
-    slice.slots = std::move(group.second);
-    slice.ids.reserve(slice.slots.size());
-    for (const size_t slot : slice.slots)
-      slice.ids.push_back(id_of(entities[slot]));
-    slice.entities.reserve(slice.slots.size());
-    for (const size_t slot : slice.slots)
+    slice.region = entries[begin].region;
+    slice.slots.resize(end - begin);
+    slice.ids.resize(end - begin);
+    slice.entities.reserve(end - begin);
+    for (size_t k = begin; k < end; ++k) {
+      const size_t slot = entries[k].slot;
+      slice.slots[k - begin] = slot;
+      slice.ids[k - begin] = id_of(entities[slot]);
       slice.entities.push_back(std::move(entities[slot]));
+    }
     plan.regions.push_back(slice.region);
     plan.slices.push_back(std::move(slice));
+    begin = end;
   }
   entities.clear();
   return plan;

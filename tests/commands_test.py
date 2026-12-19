@@ -818,8 +818,14 @@ def main():
         assert said(b_pkts, "within 3 seconds"), \
             f"target notification used the wrong timeout: {[chat_text(b) for p, b in b_pkts if p == 0x7C]}"
         send_chat_as(bot2, "/tpaccept CmdTester")
+        # The accepter acknowledgement is immediate, while the requester's
+        # teleport is applied on their next input/tick packet. Wait for both
+        # the acknowledgement and the actual position transition so a loaded
+        # machine cannot stop the pump between the two events.
         accept_a, accept_b = pump_until(
-            lambda a, b: said(b, "Accepted CmdTester's teleport request"))
+            lambda a, b: said(b, "Accepted CmdTester's teleport request") and
+            any(abs(x - 20) < 1e-6 and abs(y - 70) < 1e-6 and abs(z - 20) < 1e-6
+                for x, y, z in positions(a)))
         a_pkts += accept_a
         b_pkts += accept_b
         assert said(b_pkts, "Accepted CmdTester's teleport request"), \

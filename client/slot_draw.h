@@ -19,6 +19,8 @@
 
 #include "atlas.h"
 #include "inventory.h"
+#include "item_icons.h"
+#include "png.h"
 
 namespace mc::client {
 
@@ -43,12 +45,26 @@ void draw_text(std::uint32_t* pixels, int width, int height, int x, int y, std::
 void draw_slot_frame(std::uint32_t* pixels, int width, int height, int left, int top,
                      std::uint32_t edge, std::uint32_t fill, long long* pixels_written);
 
+// Blits a region of a decoded RGBA image into the ARGB8888 frame with the
+// game's GUI scale and source-over alpha blending. `x`,`y` are physical pixels;
+// the region is `source_width` x `source_height` texels from `(source_x,
+// source_y)` in `image`, enlarged by `scale` with nearest sampling. Pixels
+// outside the frame are clipped. `pixels_written` counts drawn pixels.
+void draw_image_region(std::uint32_t* pixels, int width, int height, int x, int y,
+                       const Image& image, int source_x, int source_y, int source_width,
+                       int source_height, int scale, long long* pixels_written);
+
 // A stack's icon and count, drawn inside the frame at `left`,`top`. Does nothing
-// for an empty stack; returns true when an atlas tile was drawn (an item the
-// cache has no block texture for keeps the frame and its count and draws no
-// invented icon).
+// for an empty stack; returns true when an icon was drawn (an item the cache
+// has no texture for keeps the frame and its count and draws no invented icon).
+// `scale` is the GUI scale (1 for the legacy debug HUD). When `icons` holds the
+// item's real `textures/item/<name>.png`, that sprite is drawn with its own
+// alpha; otherwise a block item falls back to the atlas tile's tint and cutout
+// alpha so the real greyscale grass/foliage/water textures are coloured like
+// the world.
 bool draw_slot_stack(std::uint32_t* pixels, int width, int height, int left, int top,
                      const ItemStack& stack, const BlockAtlas& atlas,
-                     long long* pixels_written);
+                     long long* pixels_written, int scale = 1,
+                     const ItemIconAtlas* icons = nullptr);
 
 } // namespace mc::client

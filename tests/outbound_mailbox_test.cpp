@@ -16,11 +16,19 @@
 //   * close() stops the pump and refuses late enqueues, which is what makes it
 //     safe for the registry to keep the box past a session's death;
 //   * wait() wakes on a queued frame rather than sitting out its timeout, so a
-//     chat line is not delayed to the pump's 200 ms cadence.
+//     chat line is not delayed to the pump's 200 ms cadence;
+//   * the build-and-enqueue step both registries use (`queue_to_recipients`)
+//     returns while one recipient's pump is blocked in `write_all`, and the
+//     other recipient still gets the one frame built for their shared key. That
+//     step is handed mailboxes, not streams, so this is a check a fan-out that
+//     went back to writing each peer's socket under its registry lock cannot
+//     pass: it would sit inside the blocked peer's send, and its recipient list
+//     would have to carry a stream that this test does not give it.
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -184,6 +192,57 @@ void test_one_wedged_peer_does_not_delay_another() {
   pump.join();
 }
 
+// The fan-out body itself: lock-free by contract (the caller copies the
+// recipients out under its registry lock), and it only ever enqueues.
+void test_a_fan_out_queues_while_a_peer_is_blocked() {
+  auto wedged_box = std::make_shared<mc::server::OutboundMailbox>();
+  auto healthy_box = std::make_shared<mc::server::OutboundMailbox>();
+  BlockingStream wedged;
+  RecordingStream healthy;
+
+  // Give the wedged peer's pump a frame so it is really inside the transport.
+  CHECK(wedged_box->enqueue(frame_of('p')));
+  std::thread pump([&wedged_box, &wedged] { (void)wedged_box->pump(wedged); });
+  CHECK(wedged.wait_entered(2000ms));
+
+  // Two translated peers on one protocol: one broadcast, one shared key.
+  const std::vector<mc::server::FanOutRecipient> recipients = {
+      {wedged_box, 776, -1},
+      {healthy_box, 776, -1},
+  };
+  std::atomic<int> builds{0};
+  std::atomic<std::size_t> addressed{0};
+  std::atomic<bool> returned{false};
+  std::thread publisher([&] {
+    addressed = mc::server::queue_to_recipients(recipients, [&builds](int key) {
+      ++builds;
+      return frame_of(key == 776 ? 't' : 'u');
+    });
+    returned = true;
+  });
+  // The wedged peer is still blocked here, so a fan-out that wrote to it would
+  // still be sitting in that send.
+  std::this_thread::sleep_for(300ms);
+  CHECK(returned.load());
+  CHECK(addressed.load() == 2);
+  CHECK(builds.load() == 1); // one build for the shared (key, threshold)
+
+  const std::vector<uint8_t> expected = mc::protocol::encode_frame(frame_of('t'), -1);
+
+  // The healthy peer's own pump delivers what the fan-out queued for it...
+  CHECK(healthy_box->pump(healthy));
+  CHECK(healthy.written == expected);
+
+  // ...and the blocked peer's frame was queued, not dropped: once its pump is
+  // released and the queue is drained again, it is still there.
+  wedged.release();
+  publisher.join();
+  pump.join();
+  RecordingStream after;
+  CHECK(wedged_box->pump(after));
+  CHECK(after.written == expected);
+}
+
 void test_a_peer_that_never_drains_is_dropped() {
   mc::server::OutboundMailbox box;
   RecordingStream io;
@@ -218,9 +277,11 @@ int main() {
   test_wait_wakes_on_a_queued_frame();
   test_enqueue_does_not_wait_for_a_blocked_write();
   test_one_wedged_peer_does_not_delay_another();
+  test_a_fan_out_queues_while_a_peer_is_blocked();
   test_a_peer_that_never_drains_is_dropped();
   test_close_stops_the_pump_and_refuses_late_enqueues();
   if (failures == 0)
-    std::printf("outbound mailbox: a blocked write never delays a publisher\n");
+    std::printf("outbound mailbox: a blocked write never delays a publisher "
+                "or a fan-out\n");
   return failures == 0 ? 0 : 1;
 }

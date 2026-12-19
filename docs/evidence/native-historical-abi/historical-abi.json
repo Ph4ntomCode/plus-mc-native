@@ -1,0 +1,214 @@
+{
+  "compile_command": [
+    "/usr/bin/cc",
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/private/tmp/plusmc-history-isolated/sdk",
+    "/Users/zaid/other projects/plus-mc/docs/evidence/native-historical-abi/prefix_plugin.c",
+    "-dynamiclib",
+    "-o",
+    "/private/tmp/plusmc-history-isolated/historical-abi.dylib"
+  ],
+  "compiler": "/usr/bin/cc",
+  "compiler_version": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "headers": {
+    "current": {
+      "copied_path": "/private/tmp/plusmc-history-isolated/current-plugin.h",
+      "path": "/Users/zaid/other projects/plus-mc/src/pluginapi/plugin.h",
+      "sha256": "dc4d143d71a51bcc2f8dcd986769a528da7a83e9c94b611d7b4d138d0b4dae82"
+    },
+    "prior": {
+      "copied_path": "/private/tmp/plusmc-history-isolated/prior-plugin.h",
+      "path": "/Users/zaid/other projects/plus-mc/build/public-plus-mc/src/pluginapi/plugin.h",
+      "sha256": "e2ed033903911e592d348a8879c0108b57538d722e408fe0d95d2edaafced158"
+    }
+  },
+  "hosts": {
+    "current": {
+      "appended_available": true,
+      "command": [
+        "/Users/zaid/other projects/plus-mc/build-frost-check/out/src/plusmc",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--offline-mode",
+        "--data",
+        "/Users/zaid/other projects/plus-mc/data/vanilla",
+        "--plugins",
+        "/private/tmp/plusmc-history-isolated/current/plugins",
+        "--config-dir",
+        "/private/tmp/plusmc-history-isolated/current/config",
+        "--accept-eula",
+        "--gamemode",
+        "0"
+      ],
+      "compiled_host_table_size": 416,
+      "consumer_sha256": "cd4df0848658ad8a8ad12cb63f0d7e0309a2a01d8faa3fc2745c863ca01e1ac6",
+      "exit_code": 0,
+      "host_table_size": 416,
+      "json_roundtrip": true,
+      "lifecycle_markers": [
+        "historical-abi on_load",
+        "historical-abi on_enable",
+        "historical-abi command invoked",
+        "historical-abi on_disable",
+        "historical-abi on_unload"
+      ],
+      "log_path": "/private/tmp/plusmc-history-isolated/current/server.log",
+      "log_sha256": "12beb3f2a7458c5e1901aeaae12105d8b72f753fbf9265c3b6edce313d80ef90",
+      "log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] plugins: [historical-abi] historical-abi config_set_json + config_json = 42\n[info ] plugins: [historical-abi] historical-abi prefix host_size=416 compiled_size=416 append_available=1\n[info ] plugins: [historical-abi] historical-abi on_load\n[info ] plugins: loaded historical-abi 1.0.0 (1 command, 0 listeners) from /private/tmp/plusmc-history-isolated/current/plugins/historical-abi/historical-abi.dylib\n[info ] plugins: 1 loaded, 0 failed from /private/tmp/plusmc-history-isolated/current/plugins\n[info ] plugins: [historical-abi] historical-abi on_enable\n[info ] plugins: enabled historical-abi\n[info ] listening on 127.0.0.1:53597\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: HistoricalAbiBot (offline)\n[info ] HistoricalAbiBot joined the game (entity 1)\n[info ] plugins: [historical-abi] historical-abi command invoked\n[info ] HistoricalAbiBot disconnected\n[info ] plugins: [historical-abi] historical-abi on_disable\n[info ] plugins: disabled historical-abi\n[info ] plugins: [historical-abi] historical-abi on_unload\n[info ] plugins: unloaded historical-abi\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "mtime_ns": 1797161846797813913,
+      "reply": "historical-abi prefix-ok host_size=416 compiled_size=416 append_available=1 tick=39 server=plusmc 0.1.0 (protocol 777)",
+      "server": "/Users/zaid/other projects/plus-mc/build-frost-check/out/src/plusmc",
+      "sha256": "537a9577b8e772bee18572ac0b8251cb1e8771f442cdc27bf17920c247d6ac70",
+      "size": 22470096,
+      "status": "passed"
+    },
+    "prior": {
+      "appended_available": false,
+      "command": [
+        "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/src/plusmc",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--offline-mode",
+        "--data",
+        "/Users/zaid/other projects/plus-mc/data/vanilla",
+        "--plugins",
+        "/private/tmp/plusmc-history-isolated/prior/plugins",
+        "--config-dir",
+        "/private/tmp/plusmc-history-isolated/prior/config",
+        "--accept-eula",
+        "--gamemode",
+        "0"
+      ],
+      "compiled_host_table_size": 416,
+      "consumer_sha256": "cd4df0848658ad8a8ad12cb63f0d7e0309a2a01d8faa3fc2745c863ca01e1ac6",
+      "exit_code": 0,
+      "host_table_size": 336,
+      "json_roundtrip": false,
+      "lifecycle_markers": [
+        "historical-abi on_load",
+        "historical-abi on_enable",
+        "historical-abi command invoked",
+        "historical-abi on_disable",
+        "historical-abi on_unload"
+      ],
+      "log_path": "/private/tmp/plusmc-history-isolated/prior/server.log",
+      "log_sha256": "4b9295365d21b8d32ae22ace150db7e9e76d4ac80750300b85e27bff8f3113c6",
+      "log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] plugins: [historical-abi] historical-abi prefix host_size=336 compiled_size=416 append_available=0\n[info ] plugins: [historical-abi] historical-abi on_load\n[info ] plugins: loaded historical-abi 1.0.0 (1 command, 0 listeners) from /private/tmp/plusmc-history-isolated/prior/plugins/historical-abi/historical-abi.dylib\n[info ] plugins: 1 loaded, 0 failed from /private/tmp/plusmc-history-isolated/prior/plugins\n[info ] plugins: [historical-abi] historical-abi on_enable\n[info ] plugins: enabled historical-abi\n[info ] listening on 127.0.0.1:53588\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: HistoricalAbiBot (offline)\n[info ] HistoricalAbiBot joined the game (entity 1)\n[info ] plugins: [historical-abi] historical-abi command invoked\n[info ] HistoricalAbiBot disconnected\n[info ] plugins: [historical-abi] historical-abi on_disable\n[info ] plugins: disabled historical-abi\n[info ] plugins: [historical-abi] historical-abi on_unload\n[info ] plugins: unloaded historical-abi\n[info ] shutting down\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] shutdown: world saved\n[info ] bye\n",
+      "mtime_ns": 1794415235808300765,
+      "reply": "historical-abi prefix-ok host_size=336 compiled_size=416 append_available=0 tick=38 server=plusmc 0.1.0 (protocol 777)",
+      "server": "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/src/plusmc",
+      "sha256": "1bbc18f3468a60546b3867cfe53a3d8b9dee29bb4273a53d822244cd8a83d00c",
+      "size": 21055224,
+      "status": "passed"
+    },
+    "prior-header-current-host": {
+      "appended_available": false,
+      "command": [
+        "/Users/zaid/other projects/plus-mc/build-frost-check/out/src/plusmc",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--offline-mode",
+        "--data",
+        "/Users/zaid/other projects/plus-mc/data/vanilla",
+        "--plugins",
+        "/private/tmp/plusmc-history-isolated/prior-header-current-host/plugins",
+        "--config-dir",
+        "/private/tmp/plusmc-history-isolated/prior-header-current-host/config",
+        "--accept-eula",
+        "--gamemode",
+        "0"
+      ],
+      "compiled_host_table_size": 336,
+      "consumer_sha256": "2c87f0e924270dc981424f8df2f0f8911017d7bd1961c07a08ff6a2c8b8b1ec4",
+      "exit_code": 0,
+      "host_table_size": 416,
+      "json_roundtrip": false,
+      "lifecycle_markers": [
+        "historical-abi on_load",
+        "historical-abi on_enable",
+        "historical-abi command invoked",
+        "historical-abi on_disable",
+        "historical-abi on_unload"
+      ],
+      "log_path": "/private/tmp/plusmc-history-isolated/prior-header-current-host/server.log",
+      "log_sha256": "fca9793b673045846122e12eec43ddbd57eeac672c3693c51ee1a8d20f4c0485",
+      "log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] plugins: [historical-abi] historical-abi prefix host_size=416 compiled_size=336 append_available=0\n[info ] plugins: [historical-abi] historical-abi on_load\n[info ] plugins: loaded historical-abi 1.0.0 (1 command, 0 listeners) from /private/tmp/plusmc-history-isolated/prior-header-current-host/plugins/historical-abi/historical-abi.dylib\n[info ] plugins: 1 loaded, 0 failed from /private/tmp/plusmc-history-isolated/prior-header-current-host/plugins\n[info ] plugins: [historical-abi] historical-abi on_enable\n[info ] plugins: enabled historical-abi\n[info ] listening on 127.0.0.1:53607\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: HistoricalAbiBot (offline)\n[info ] HistoricalAbiBot joined the game (entity 1)\n[info ] plugins: [historical-abi] historical-abi command invoked\n[info ] HistoricalAbiBot disconnected\n[info ] plugins: [historical-abi] historical-abi on_disable\n[info ] plugins: disabled historical-abi\n[info ] plugins: [historical-abi] historical-abi on_unload\n[info ] plugins: unloaded historical-abi\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+      "mtime_ns": 1797161846797813913,
+      "reply": "historical-abi prefix-ok host_size=416 compiled_size=336 append_available=0 tick=39 server=plusmc 0.1.0 (protocol 777)",
+      "server": "/Users/zaid/other projects/plus-mc/build-frost-check/out/src/plusmc",
+      "sha256": "537a9577b8e772bee18572ac0b8251cb1e8771f442cdc27bf17920c247d6ac70",
+      "size": 22470096,
+      "status": "passed"
+    }
+  },
+  "limitations": [
+    "Retained local Mach-O binary provenance inferred from clean checkout, build paths, object and binary timestamps; not a signed release or reproducible rebuild.",
+    "Repository-authored consumer invokes appended JSON calls only when the host table covers both slots.",
+    "One local platform and prior host only; no Windows or independent publisher acceptance."
+  ],
+  "module_sha256": "cd4df0848658ad8a8ad12cb63f0d7e0309a2a01d8faa3fc2745c863ca01e1ac6",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "prior_build_files": {
+    "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/CMakeCache.txt": {
+      "mtime_ns": 1794414767108037651,
+      "sha256": "a30cc2064cfe11822012c091b725803aae99d7447a3dcd6c502531579b87f38d",
+      "size": 22307
+    },
+    "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/build.ninja": {
+      "mtime_ns": 1794414767456398657,
+      "sha256": "f6957f4961d53d7f06216a543a5ce6ec724712442fa088cbf7e02da5a8287c4b",
+      "size": 363733
+    },
+    "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/src/CMakeFiles/plusmc-core.dir/pluginapi/plugin_host.cpp.o": {
+      "mtime_ns": 1794414885399022117,
+      "sha256": "dd4907c43e98136e236777f9da535d69cc62b710b966330b437c272e4c1fe873",
+      "size": 350344
+    },
+    "/Users/zaid/other projects/plus-mc/build/public-plus-mc/build-check/src/libplusmc-core.a": {
+      "mtime_ns": 1794415214924307000,
+      "sha256": "27781359e9ee9cebbac39ed636580a0d1e7dc9da0c48fb410e094d2dc83791f2",
+      "size": 31379912
+    }
+  },
+  "prior_checkout": {
+    "commit": "50834316029a66fe2908f16c445e193cfe6f5876",
+    "commit_description": "50834316029a66fe2908f16c445e193cfe6f5876 2026-11-11T17:14:16+00:00 Document deliberate baseline re-records",
+    "header_commit": "bebf92d1afd34c06f7d9c1ae2a93f7ba950303d1 2026-11-11T16:08:35+00:00 Add engine, tests, benchmarks, and tooling",
+    "path": "/Users/zaid/other projects/plus-mc/build/public-plus-mc",
+    "tracked_status": ""
+  },
+  "prior_compile_command": [
+    "/usr/bin/cc",
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/build/public-plus-mc/src",
+    "/private/tmp/plusmc-history-isolated/old-consumer.c",
+    "-dynamiclib",
+    "-o",
+    "/private/tmp/plusmc-history-isolated/old-consumer.dylib"
+  ],
+  "prior_module_sha256": "2c87f0e924270dc981424f8df2f0f8911017d7bd1961c07a08ff6a2c8b8b1ec4",
+  "runner_sha256": "dfd4669b7530d86304033a2cb43ae377e945f24ebc65fe5fdee7eb3f1e46fdb3",
+  "scope": "same current-header C11 module on one locally retained prior host and the current host",
+  "source_sha256": "1388897ff8112ccd7ffcfc1990ed203e641f99aed1372278245c49321864c4e4",
+  "status": "passed",
+  "support_sha256": {
+    "native_toolchain.py": "77f86024af5586e789deeab934409b2a59856c46c80711d4585a78ae6c88708a",
+    "plugin_test.py": "4d6872f8650af8f29db687ef0af2ce54dd7d42cdf922ef68ef34d32e44de1326",
+    "wire_client.py": "a9c28d70867c62123958b90d731733cf9d2988a88494c844f4a37eec58477ca5"
+  }
+}

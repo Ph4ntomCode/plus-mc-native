@@ -1,0 +1,71 @@
+{
+  "schema": "plusmc.paper-jvmhost-boot.v1",
+  "recorded_at": "2026-12-12T18:30:00Z",
+  "host": {
+    "os": "Mac OS X 11.7.11 (x86_64)",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS"
+  },
+  "artifact": {
+    "project": "paper",
+    "version": "26.3",
+    "build": 273,
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_jar_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "bundled": false,
+    "boot_classes": "java/bridge/src/org/plusmc/bridge/paper/EmbeddedPaper.java"
+  },
+  "run": {
+    "gate": "bridge-jvm-paper (driver not part of this commit)",
+    "command": "bridge-jvm-paper gate (driver not part of this commit): --host <plusmc-paper-host> --bridge-jar <plusmc-bridge.jar>",
+    "host_tool": "tools/plusmc_paper_host.cpp",
+    "status_line": "BRIDGE-PAPER-READY paper:READY pid=37655 plugins=0 levels=3 listener=false classes=29358 elapsed_ms=53194",
+    "stop_line": "BRIDGE-PAPER-STOPPED paper:STOPPED fully=true exit_ms=14881 threads=6",
+    "hold_ms": 4000,
+    "hold_observed_ms": 24987,
+    "hold_note": "measured from the READY line to the STOPPED line; it includes the Paper stop request (14.9 s on this run) and the join of Paper's interrupted pools, not only the 4 s sleep",
+    "boot_elapsed_ms": 53194,
+    "loaded_classes": 29358,
+    "plugins": 0,
+    "levels": 3,
+    "listener": false,
+    "listener_check": "lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN returned no rows during the ready hold; ps confirmed the process was alive",
+    "shutdown": {
+      "fully_shutdown": true,
+      "exit_ms": 14881,
+      "lingering_threads_interrupted": 6,
+      "levels_saved": ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
+      "exit_code": 0
+    },
+    "jvm_teardown": "not attempted after Paper; the host keeps its one JVM lifetime and detaches the worker thread",
+    "data_dir": "explicit --data-dir; the JVM starts with -Duser.dir pointing there, and the gate asserts no world/, plugins/, logs/ or server.properties appears in the host working directory",
+    "second_boot": "refused with 'Paper was already booted in this JVM; restart the process'",
+    "result": "PASS",
+    "gate_output": [
+      "PASS pinned Paper 26.3 build 273 server jar sha256=8f7a7e5bcf7c0554… (paperclip 2279e4e07120679c…)",
+      "PASS class patch: paper-class-patch: listener_patches=1 exit_patches=1",
+      "PASS paper boot jar: plusmc-paper-boot.jar (6446 bytes)",
+      "PASS JvmHost booted Paper: paper:READY plugins=0 levels=3 listener=false classes=29358 elapsed_ms=53194",
+      "PASS no TCP LISTEN socket in pid 37655 (lsof)",
+      "PASS Paper data stayed out of the host working directory",
+      "PASS Paper stopped: paper:STOPPED fully=true exit_ms=14881 threads=6",
+      "PASS host exit: exit=0, three levels saved, data dir isolated",
+      "PASS a second Paper boot was refused"
+    ]
+  },
+  "verdict": "PROVEN: +MC's own JvmHost starts the bridge JVM, boots the genuine Paper 26.3 build 273 classes inside it through EmbeddedPaper, prepares all three levels, opens no TCP listener, stops Paper through Bukkit.shutdown/hasFullyShutdown with all three levels saved, and lets the native host exit cleanly. The Paper server JAR was never on the application class path; only the small JDK-25 paper-boot JAR was added to the bridge loader. Paper's data directory is explicit and isolated from the host working directory, and a second boot is refused. NOT PROVEN: JVM destruction after Paper (deliberately skipped), a plugin on this path, a client connection, or any world/entity/player/packet bridge.",
+  "known_limits": [
+    "JvmHost does not call DestroyJavaVM after Paper. Paper's idle non-daemon pools (dimension I/O, async scheduler, a scheduled executor) ignore interrupts, and its own onServerExit System.exit is patched out, so destruction would hang forever. A production host keeps the one JVM lifetime; the tool exits the process, which ends those threads.",
+    "Boot time is from a shared host and includes world creation; runs measured 22.6 s, 24.9 s, 51.5 s and 53.2 s. It is a ceiling check, not a quiet-machine benchmark.",
+    "The gate checks TCP LISTEN sockets only, the same limit as bridge-headless-boot.",
+    "No plugins were staged on this path; the plugins_dir argument is wired and untested here.",
+    "Paper updates require re-pinning both hashes and re-running the class patch.",
+    "Only DedicatedServer.onServerExit has its System.exit removed. A failure inside CraftBukkit Main before that path can still end the host process; the gate does not exercise it.",
+    "The 10 lingering threads are Paper's own; the count is reported as telemetry, not a compatibility claim."
+  ],
+  "next": [
+    "Pass the native planner's plugin list to EmbeddedPaper and assert a real plugin loads on the JvmHost path.",
+    "Replace the standalone gates' harness with the embedded path once the host owns the boot.",
+    "Decide the native-tick takeover (slice 6b): the current boot runs Paper's tick loop."
+  ]
+}

@@ -4,21 +4,31 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <queue>
+#include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
 #include "json.hpp"
+#include "modapi/mod_policy.h"
+#include "modapi/package_install.h"
+#include "modapi/package_resources.h"
 #include "modapi/zip_archive.h"
+#include "modapi/zip_writer.h"
 #include "pluginapi/plugin.h"
 
 #ifndef PLUSMC_VERSION_STRING
@@ -143,7 +153,7 @@ bool get_size(const pj::J& object, const char* key, uint64_t* out, std::string* 
     return false;
   }
   const double number = value->as_number();
-  if (number < 0 || number > static_cast<double>(std::numeric_limits<uint64_t>::max()) ||
+  if (number < 0 || number >= static_cast<double>(std::numeric_limits<uint64_t>::max()) ||
       std::floor(number) != number) {
     *error = std::string(field) + " is out of range or not an integer";
     return false;
@@ -255,6 +265,35 @@ bool version_in_range(const std::string& expression, const std::string& version,
   }
   if (!any) {
     *error = "version range is empty";
+    return false;
+  }
+  return true;
+}
+
+bool valid_version_range(const std::string& expression, std::string* error) {
+  std::string normalized = expression;
+  std::replace(normalized.begin(), normalized.end(), ',', ' ');
+  std::istringstream stream(normalized);
+  std::string token;
+  bool any = false;
+  while (stream >> token) {
+    any = true;
+    std::string number = token;
+    if (starts_with(token, ">=") || starts_with(token, "<=") || starts_with(token, "==") ||
+        starts_with(token, "!=")) {
+      number = token.substr(2);
+    } else if (starts_with(token, ">") || starts_with(token, "<") || starts_with(token, "=")) {
+      number = token.substr(1);
+    }
+    Version ignored;
+    std::string why;
+    if (!parse_version(number, &ignored, &why)) {
+      *error = "bad dependency range '" + expression + "': " + why;
+      return false;
+    }
+  }
+  if (!any) {
+    *error = "dependency range is empty";
     return false;
   }
   return true;
@@ -462,6 +501,202 @@ bool verify_one(EVP_PKEY* key, const std::vector<uint8_t>& signature,
   return ok;
 }
 
+bool digest_string(const std::string& value) {
+  return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+struct ParsedCatalog {
+  struct Package {
+    std::string id;
+    std::string version;
+    std::string sha256;
+    std::string author;
+  };
+  std::vector<std::string> revoked_authors;
+  std::vector<std::string> revoked_archives;
+  std::vector<Package> packages;
+};
+
+// The local catalog is a second trust decision, independent of the author's signature.
+// Authenticate the exact bytes before parsing any fields, including the revocation lists.
+bool load_catalog(const VerifyOptions& options, ParsedCatalog* out, bool* configured,
+                  std::string* refusal) {
+  *configured = false;
+  *out = ParsedCatalog{};
+  if (options.catalog.empty() && options.catalog_key.empty())
+    return true;
+  *configured = true;
+  if (options.catalog.empty() || options.catalog_key.empty()) {
+    *refusal = "catalog requires a pinned root, a catalog and a signed package";
+    return false;
+  }
+  const fs::path signature_path = options.catalog.string() + ".sig";
+  std::error_code ec;
+  std::string error;
+  std::vector<uint8_t> bytes, signature;
+  PkeyPtr key(nullptr, &EVP_PKEY_free);
+  if (fs::file_size(options.catalog, ec) > 4 * 1024 * 1024 || ec ||
+      fs::file_size(signature_path, ec) != 64 || ec ||
+      !read_file(options.catalog, &bytes, &error) ||
+      !read_file(signature_path, &signature, &error) ||
+      !load_public_key(options.catalog_key, &key, &error) ||
+      !verify_one(key.get(), signature, bytes)) {
+    *refusal = "catalog signature or root key is missing or invalid";
+    return false;
+  }
+  try {
+    const pj::J catalog = pj::J::parse(std::string(bytes.begin(), bytes.end()));
+    uint64_t schema = 0, expires = 0;
+    if (!catalog.is_object() || catalog.object_items().size() != 5 ||
+        !get_size(catalog, "schema", &schema, &error, "schema") || schema != 1 ||
+        !get_size(catalog, "expires", &expires, &error, "expires")) {
+      *refusal = "invalid catalog schema";
+      return false;
+    }
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    if (now <= 0 || expires <= static_cast<uint64_t>(now)) {
+      *refusal = "catalog expired or clock unavailable";
+      return false;
+    }
+    for (const auto* field : {"revoked_authors", "revoked_archives"}) {
+      const auto* list = catalog.find(field);
+      if (!list || !list->is_array()) {
+        *refusal = "invalid catalog revocations";
+        return false;
+      }
+      for (const auto& entry : list->array_items()) {
+        if (!entry.is_string() || !digest_string(entry.as_string())) {
+          *refusal = "invalid catalog revocation digest";
+          return false;
+        }
+        const bool author = std::string_view(field) == "revoked_authors";
+        (author ? out->revoked_authors : out->revoked_archives).push_back(entry.as_string());
+      }
+    }
+    const auto* packages = catalog.find("packages");
+    if (!packages || !packages->is_array()) {
+      *refusal = "invalid catalog packages";
+      return false;
+    }
+    std::unordered_set<std::string> archives;
+    for (const auto& entry : packages->array_items()) {
+      ParsedCatalog::Package package;
+      if (!entry.is_object() || entry.object_items().size() != 4 ||
+          !get_string(entry, "id", &package.id, &error, "id") ||
+          !get_string(entry, "version", &package.version, &error, "version") ||
+          !get_string(entry, "sha256", &package.sha256, &error, "sha256") ||
+          !digest_string(package.sha256) ||
+          !get_string(entry, "author", &package.author, &error, "author") ||
+          !digest_string(package.author) || !archives.insert(package.sha256).second) {
+        *refusal = "invalid or duplicate catalog package";
+        return false;
+      }
+      out->packages.push_back(std::move(package));
+    }
+    return true;
+  } catch (const std::exception&) {
+    *refusal = "invalid catalog schema";
+    return false;
+  }
+}
+
+std::string catalog_package_refusal(const ParsedCatalog& catalog, const std::string& id,
+                                    const std::string& version, const std::string& archive,
+                                    const std::string& signer, bool require_signer) {
+  for (const std::string& revoked : catalog.revoked_archives) {
+    if (revoked == archive)
+      return "catalog revoked this archive";
+  }
+  const ParsedCatalog::Package* listed = nullptr;
+  for (const ParsedCatalog::Package& package : catalog.packages) {
+    if (package.id == id && package.version == version && package.sha256 == archive) {
+      listed = &package;
+      break;
+    }
+  }
+  if (require_signer) {
+    for (const std::string& author : catalog.revoked_authors) {
+      if (author == signer)
+        return "catalog revoked this author";
+    }
+    if (listed == nullptr || listed->author != signer)
+      return "package is not authorized by catalog";
+    return {};
+  }
+  if (listed == nullptr)
+    return "package is not authorized by catalog";
+  // Before download the signer is not verified; the catalog still binds this
+  // archive digest to its listed author, so a revoked author cannot be probed.
+  for (const std::string& author : catalog.revoked_authors) {
+    if (author == listed->author)
+      return "catalog revoked this author";
+  }
+  return {};
+}
+
+std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& report) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  if (!configured)
+    return {};
+  if (report.signer_sha256.empty())
+    return "catalog requires a pinned root, a catalog and a signed package";
+  return catalog_package_refusal(catalog, report.id, report.version, report.archive_sha256,
+                                 report.signer_sha256, true);
+}
+
+bool preserve_plugin_data(const fs::path& destination, const fs::path& temporary,
+                          std::string* error) {
+  std::error_code ec;
+  const fs::file_status destination_status = fs::symlink_status(destination, ec);
+  if (ec == std::errc::no_such_file_or_directory) {
+    ec.clear();
+    return true;
+  }
+  if (ec) {
+    *error = "cannot inspect existing package data: " + ec.message();
+    return false;
+  }
+  // A cache entry should be an ordinary directory. Do not follow a replacement
+  // target symlink while reading mutable state from it.
+  if (fs::is_symlink(destination_status) || !fs::is_directory(destination_status))
+    return true;
+
+  const fs::path source_data = destination / "data";
+  const fs::file_status source_status = fs::symlink_status(source_data, ec);
+  if (ec == std::errc::no_such_file_or_directory) {
+    ec.clear();
+    return true;
+  }
+  if (ec) {
+    *error = "cannot inspect existing plugin data: " + ec.message();
+    return false;
+  }
+  if (!fs::exists(source_status))
+    return true;
+  if (fs::is_symlink(source_status) || !fs::is_directory(source_status)) {
+    *error = "existing plugin data path is not a regular directory: " + source_data.string();
+    return false;
+  }
+
+  const fs::path staged_data = temporary / "data";
+  fs::remove_all(staged_data, ec);
+  if (ec) {
+    *error = "cannot replace staged plugin data: " + ec.message();
+    return false;
+  }
+  fs::copy(source_data, staged_data, fs::copy_options::recursive | fs::copy_options::copy_symlinks,
+           ec);
+  if (ec) {
+    *error = "cannot preserve plugin data: " + ec.message();
+    return false;
+  }
+  return true;
+}
+
 std::string join_targets(const std::vector<std::string>& targets) {
   std::string out;
   for (const std::string& target : targets) {
@@ -478,7 +713,29 @@ std::string current_host_target() {
   return current_host();
 }
 
-VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) {
+static bool native_asset(const std::string& path, const std::vector<uint8_t>& bytes) {
+  const auto name = lower(path);
+  for (const char* suffix : {".so", ".dylib", ".dll", ".exe", ".com", ".bundle"}) {
+    if (ends_with(name, suffix))
+      return true;
+  }
+  if (bytes.size() >= 2 && bytes[0] == 'M' && bytes[1] == 'Z')
+    return true;
+  if (bytes.size() < 4)
+    return false;
+  const uint32_t magic = (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) |
+                         (uint32_t(bytes[2]) << 8) | bytes[3];
+  // ELF, Mach-O and universal binaries, including byte-swapped headers.
+  return magic == 0x7f454c46 || magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcefaedfe ||
+         magic == 0xcffaedfe || magic == 0xcafebabe || magic == 0xbebafeca || magic == 0xcafebabf ||
+         magic == 0xbfbafeca;
+}
+
+static VerifyReport verify_package_snapshot(const fs::path& path, const VerifyOptions& options,
+                                            ZipArchive* snapshot,
+                                            std::vector<uint8_t>* client_archive = nullptr) {
+  if (client_archive)
+    client_archive->clear();
   VerifyReport report;
   report.package = path.string();
   report.status = "refused";
@@ -500,26 +757,23 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
     const uint64_t package_size = fs::file_size(path, ec);
     if (ec || package_size > kMaxPackageBytes)
       return refuse("package is too large");
-    std::vector<uint8_t> archive_bytes;
-    std::string io_error;
-    if (!read_file(path, &archive_bytes, &io_error))
-      return refuse(io_error);
-    report.archive_sha256 = sha256_hex(archive_bytes);
-    if (report.archive_sha256.empty())
-      return refuse("cannot hash package");
-
-    if (report.host == "unsupported")
+    if (!options.client_only && report.host == "unsupported")
       return refuse("this build does not have a supported host target");
 
-    ZipArchive zip;
+    ZipArchive local;
+    ZipArchive& zip = snapshot != nullptr ? *snapshot : local;
     std::string zip_error;
     if (!zip.open(path, &zip_error))
       return refuse(zip_error);
+    // Hash exactly the immutable bytes whose inventory is validated.
+    report.archive_size = zip.bytes().size();
+    report.archive_sha256 = sha256_hex(zip.bytes());
+    if (report.archive_sha256.empty())
+      return refuse("cannot hash package");
 
-    // This tool never extracts a client entry, but the package format still
-    // forbids native client code. Rejecting it here keeps a package that the
-    // launcher would later see from carrying an undeclared executable.
     for (const ZipEntry& entry : zip.entries()) {
+      if (!detail::allowed_package_resource(entry.name, &zip_error))
+        return refuse(zip_error);
       if (!starts_with(entry.name, "client/"))
         continue;
       const std::string name = lower(entry.name);
@@ -538,21 +792,19 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
     if (!read_bytes_entry(zip, *manifest_entry, &manifest_bytes, &zip_error))
       return refuse(zip_error);
 
+    std::vector<uint8_t> signature;
     const ZipEntry* signature_entry = zip.find("mod.sig");
     if (signature_entry != nullptr) {
       if (signature_entry->uncompressed_size != 64)
         return refuse("mod.sig must be exactly 64 bytes");
-      std::vector<uint8_t> signature;
       if (!read_bytes_entry(zip, *signature_entry, &signature, &zip_error))
         return refuse(zip_error);
       std::vector<PkeyPtr> keys;
       for (const fs::path& key_path : options.trusted_keys) {
         PkeyPtr key(nullptr, &EVP_PKEY_free);
         std::string key_error;
-        if (!load_public_key(key_path, &key, &key_error)) {
-          report.notes.push_back("ignored key: " + key_error);
-          continue;
-        }
+        if (!load_public_key(key_path, &key, &key_error))
+          return refuse("invalid trusted public key: " + key_error);
         keys.push_back(std::move(key));
       }
       if (keys.empty())
@@ -560,6 +812,11 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
       bool verified = false;
       for (const PkeyPtr& key : keys) {
         if (verify_one(key.get(), signature, manifest_bytes)) {
+          uint8_t raw[32];
+          size_t size = sizeof(raw);
+          if (EVP_PKEY_get_raw_public_key(key.get(), raw, &size) != 1 || size != sizeof(raw))
+            return refuse("cannot identify signing key");
+          report.signer_sha256 = sha256_hex(raw, size);
           verified = true;
           break;
         }
@@ -568,6 +825,8 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
         return refuse("Ed25519 signature does not match mod.json");
       report.signature = "signed";
     } else {
+      if (options.client_only || client_archive)
+        return refuse("client delivery requires a signed package");
       if (!options.allow_unsigned)
         return refuse("package is unsigned; use --allow-unsigned only for local development");
       report.signature = "unsigned";
@@ -583,13 +842,60 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
       return refuse("mod.json must be an object");
 
     const pj::J* schema = manifest.find("schema");
-    if (schema == nullptr || !schema->is_number() || schema->as_number() != 1.0)
-      return refuse("unsupported mod.json schema (expected 1)");
+    if (schema == nullptr || !schema->is_number() || schema->as_number() != 2.0)
+      return refuse("unsupported mod.json schema (expected 2)");
 
     std::string validation_error;
+    const pj::J* files = manifest.find("files");
+    if (files == nullptr || !files->is_object())
+      return refuse("files must be an object inventory");
+    std::unordered_set<std::string> inventoried;
+    for (const auto& [name, descriptor] : files->object_items()) {
+      if (!detail::safe_archive_path(name, &validation_error) ||
+          !detail::allowed_package_resource(name, &validation_error))
+        return refuse(validation_error);
+      if (name == ".plusmc-installed" || name == ".plusmc-archive")
+        return refuse("reserved launcher metadata path");
+      if (name == "mod.json" || name == "mod.sig")
+        return refuse("files inventory must not include " + name);
+      if (!inventoried.insert(name).second)
+        return refuse("duplicate files inventory path " + name);
+      if (!descriptor.is_object())
+        return refuse("files." + name + " must be an object");
+      std::string expected_hash;
+      uint64_t expected_size = 0;
+      if (!get_string(descriptor, "sha256", &expected_hash, &validation_error,
+                      ("files." + name + ".sha256").c_str()) ||
+          !get_size(descriptor, "size", &expected_size, &validation_error,
+                    ("files." + name + ".size").c_str()))
+        return refuse(validation_error);
+      const ZipEntry* entry = zip.find(name);
+      // Client exports keep the full signed inventory. Required client entries
+      // are checked below and the canonical encoding excludes everything else.
+      if (!entry && options.client_only)
+        continue;
+      if (entry == nullptr)
+        return refuse("missing inventoried file " + name);
+      if (entry->uncompressed_size != expected_size)
+        return refuse("size mismatch for " + name);
+      std::vector<uint8_t> bytes;
+      if (!read_bytes_entry(zip, *entry, &bytes, &zip_error))
+        return refuse(zip_error);
+      if (sha256_hex(bytes) != lower(expected_hash))
+        return refuse("SHA-256 mismatch for " + name);
+    }
+    for (const ZipEntry& entry : zip.entries()) {
+      if (entry.name != "mod.json" && entry.name != "mod.sig" &&
+          inventoried.find(entry.name) == inventoried.end())
+        return refuse("archive entry is not listed in files inventory: " + entry.name);
+    }
+
     if (!get_string(manifest, "id", &report.id, &validation_error, "id") ||
         !get_string(manifest, "version", &report.version, &validation_error, "version"))
       return refuse(validation_error);
+    SemanticVersion package_version;
+    if (!parse_semantic_version(report.version, &package_version, &validation_error))
+      return refuse("invalid package version: " + validation_error);
     if (!get_string(manifest, "name", &report.name, &validation_error, "name"))
       return refuse(validation_error);
 
@@ -622,10 +928,11 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
       if (target == report.host)
         selected = &value;
     }
-    if (selected == nullptr)
+    if (!options.client_only && selected == nullptr)
       return refuse("no module for host " + report.host + " (declared: " + join_targets(available) +
                     ")");
 
+    std::unordered_set<std::string> server_modules;
     // Verify every declared target, not only the one this host will load. A
     // package with a corrupt Windows module should be refused here, before it
     // is copied to a Windows machine.
@@ -642,6 +949,14 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
         return refuse(validation_error);
       if (!detail::safe_archive_path(module_path, &validation_error))
         return refuse(validation_error);
+      server_modules.insert(module_path);
+      if (!inventoried.count(module_path))
+        return refuse("missing module inventory " + module_path);
+      if (options.client_only) {
+        if (zip.find(module_path))
+          return refuse("server module in client pack: " + module_path);
+        continue;
+      }
       const ZipEntry* entry = zip.find(module_path);
       if (entry == nullptr)
         return refuse("missing module " + module_path);
@@ -664,11 +979,13 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
         report.module.size = module_size;
       }
     }
-    if (report.module.path.empty())
+    if (!options.client_only && report.module.path.empty())
       return refuse("selected module was not verified");
-    if (zip.find("+mc-plugin.toml") == nullptr)
+    if (!options.client_only && zip.find("+mc-plugin.toml") == nullptr)
       return refuse("package has no +mc-plugin.toml");
 
+    const bool delivery = options.client_only || client_archive;
+    std::vector<detail::ZipWriteEntry> payload;
     if (const pj::J* client = manifest.find("client"); client != nullptr) {
       if (!client->is_object())
         return refuse("client must be an object");
@@ -704,6 +1021,17 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
           return refuse(zip_error);
         if (sha256_hex(bytes) != lower(client_hash))
           return refuse("SHA-256 mismatch for " + client_path);
+        if (delivery) {
+          constexpr uint8_t wasm_header[] = {0, 'a', 's', 'm', 0x0d, 0, 1, 0};
+          if (server_modules.count(client_path) || bytes.size() < sizeof(wasm_header) ||
+              !std::equal(std::begin(wasm_header), std::end(wasm_header), bytes.begin()))
+            return refuse("invalid client WASM header: " + client_path);
+          payload.push_back({client_path, std::move(bytes)});
+        }
+        if (mode != "none") {
+          report.client_module = client_path;
+          report.client_sha256 = lower(client_hash);
+        }
       } else if (mode == "required" || mode == "optional") {
         return refuse("client.mode is " + mode + " but no client module is declared");
       }
@@ -735,6 +1063,11 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
             return refuse(zip_error);
           if (sha256_hex(bytes) != lower(asset_hash))
             return refuse("SHA-256 mismatch for " + asset_path);
+          if (delivery) {
+            if (server_modules.count(asset_path) || native_asset(asset_path, bytes))
+              return refuse("native client asset is not allowed: " + asset_path);
+            payload.push_back({asset_path, std::move(bytes)});
+          }
         }
       }
     }
@@ -742,6 +1075,7 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
     if (const pj::J* depends = manifest.find("depends"); depends != nullptr) {
       if (!depends->is_array())
         return refuse("depends must be an array");
+      std::unordered_set<std::string> dependency_ids;
       for (const pj::J& dependency : depends->array_items()) {
         std::string dependency_id;
         std::string dependency_range;
@@ -750,9 +1084,33 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
             !get_string(dependency, "range", &dependency_range, &validation_error, "depends.range"))
           return refuse(validation_error.empty() ? "each dependency must be an object"
                                                  : validation_error);
+        if (!valid_version_range(dependency_range, &validation_error))
+          return refuse(validation_error);
+        if (!dependency_ids.insert(dependency_id).second)
+          return refuse("duplicate dependency id " + dependency_id);
+        report.dependencies.push_back({std::move(dependency_id), std::move(dependency_range)});
       }
     }
 
+    if (auto reason = catalog_refusal(options, report); !reason.empty())
+      return refuse(reason);
+    if (delivery) {
+      payload.push_back({"mod.json", std::move(manifest_bytes)});
+      payload.push_back({"mod.sig", std::move(signature)});
+      std::vector<uint8_t> encoded;
+      if (!detail::encode_zip(std::move(payload), &encoded, &zip_error))
+        return refuse(zip_error);
+      if (encoded.size() > kMaxPackageBytes)
+        return refuse("client pack is too large");
+      if (options.client_only && zip.bytes() != encoded)
+        return refuse("expected canonical client pack with only declared client content");
+      report.client_archive_sha256 = sha256_hex(encoded);
+      report.client_archive_size = encoded.size();
+      if (report.client_archive_sha256.empty())
+        return refuse("cannot hash client pack");
+      if (client_archive)
+        *client_archive = std::move(encoded);
+    }
     report.status = "ready";
     report.ready = true;
     return report;
@@ -761,11 +1119,286 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options) 
   }
 }
 
+VerifyReport verify_package(const fs::path& path, const VerifyOptions& options,
+                            std::vector<uint8_t>* client_archive) {
+  return verify_package_snapshot(path, options, nullptr, client_archive);
+}
+
+std::string check_catalog_configuration(const VerifyOptions& options) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  return {};
+}
+
+std::string catalog_offer_refusal(const VerifyOptions& options,
+                                  const std::vector<CatalogOffer>& offers) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  if (!configured)
+    return {};
+  for (const CatalogOffer& offer : offers) {
+    const std::string refusal =
+        catalog_package_refusal(catalog, offer.id, offer.version, offer.sha256, {}, false);
+    if (!refusal.empty())
+      return refusal;
+  }
+  return {};
+}
+
+bool verify_profile(const fs::path& directory, const std::string& revision,
+                    const VerifyOptions& options, std::vector<VerifyReport>* reports,
+                    std::string* error) {
+  reports->clear();
+  const auto fail = [&](std::string message) {
+    *error = std::move(message);
+    return false;
+  };
+  try {
+    const auto regular = [](const fs::path& path) {
+      return fs::is_regular_file(fs::symlink_status(path));
+    };
+    const auto marked = [&](const fs::path& root, const std::string& hash) {
+      const auto marker = root / ".plusmc-installed";
+      std::vector<uint8_t> bytes;
+      return fs::is_directory(fs::symlink_status(root)) && regular(marker) &&
+             fs::file_size(marker) == 65 && read_file(marker, &bytes, error) &&
+             std::string(bytes.begin(), bytes.end()) == hash + "\n";
+    };
+    if (!digest_string(revision) || !marked(directory, revision))
+      return fail("invalid installed revision");
+    std::vector<std::string> hashes;
+    std::set<fs::path> expected{directory / ".plusmc-installed"};
+    if (regular(directory / ".plusmc-archive")) {
+      hashes.push_back(revision);
+    } else {
+      const auto index = directory / "manifest.json";
+      expected.insert(index);
+      std::vector<uint8_t> bytes, seed;
+      if (!regular(index) || fs::file_size(index) > kMaxManifestBytes ||
+          !read_file(index, &bytes, error))
+        return fail("missing package-set index");
+      const auto doc = pj::J::parse(std::string(bytes.begin(), bytes.end()));
+      std::string hash;
+      const auto* packs = doc.is_object() ? doc.find("packs") : nullptr;
+      if (!packs || !packs->is_array() || packs->array_items().size() < 2 ||
+          !get_string(doc, "sha256", &hash, error, "sha256") || hash != revision ||
+          !fs::is_directory(fs::symlink_status(directory / "packages")))
+        return fail("invalid package-set index");
+      for (const auto& pack : packs->array_items()) {
+        if (!pack.is_string() || !digest_string(pack.as_string()))
+          return fail("invalid member hash");
+        hashes.push_back(pack.as_string());
+        seed.insert(seed.end(), hashes.back().begin(), hashes.back().end());
+        seed.push_back('\n');
+      }
+      if (sha256_hex(seed) != revision)
+        return fail("package-set digest mismatch");
+    }
+    std::vector<VerifyReport> checked;
+    for (const auto& hash : hashes) {
+      const auto root = hashes.size() == 1 ? directory : directory / "packages" / hash;
+      const auto archive = root / ".plusmc-archive";
+      if (!marked(root, hash) || !regular(archive))
+        return fail("invalid installed package");
+      expected.insert(root / ".plusmc-installed");
+      expected.insert(root / kVerifiedMarkerName);
+      expected.insert(archive);
+      ZipArchive zip;
+      auto client_policy = options;
+      client_policy.client_only = true;
+      auto report = verify_package_snapshot(archive, client_policy, &zip);
+      if (!report.ready || report.signature != "signed" || report.archive_sha256 != hash)
+        return fail(report.reason.empty() ? "installed archive mismatch" : report.reason);
+      std::string marker_error;
+      if (!marker_file_matches(root, report, &marker_error))
+        return fail(marker_error);
+      for (const auto& entry : zip.entries()) {
+        if (ends_with(entry.name, "/"))
+          continue;
+        const auto path = root / entry.name;
+        std::vector<uint8_t> original, installed;
+        if (!expected.insert(path).second || !regular(path) ||
+            fs::file_size(path) != entry.uncompressed_size || !zip.read(entry, &original, error) ||
+            !read_file(path, &installed, error) || installed != original)
+          return fail("installed file mismatch: " + entry.name);
+      }
+      checked.push_back(std::move(report));
+    }
+    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
+      const auto status = entry.symlink_status();
+      if (!fs::is_directory(status) &&
+          (!fs::is_regular_file(status) || !expected.count(entry.path())))
+        return fail("unexpected entry in installed revision");
+    }
+    const auto graph = resolve_package_dependencies(checked);
+    for (std::size_t i = 0; i < checked.size(); ++i)
+      if (!graph.accepted[i])
+        return fail(graph.reasons[i]);
+    *reports = std::move(checked);
+    return true;
+  } catch (const std::exception& e) {
+    return fail(std::string("invalid installed profile: ") + e.what());
+  }
+}
+
+DependencyResolution resolve_package_dependencies(const std::vector<VerifyReport>& packages) {
+  DependencyResolution result;
+  const std::size_t count = packages.size();
+  result.accepted.resize(count, true);
+  result.reasons.resize(count);
+  std::unordered_map<std::string, std::vector<std::size_t>> by_id;
+
+  for (std::size_t i = 0; i < count; ++i) {
+    const VerifyReport& package = packages[i];
+    if (!package.ready) {
+      result.accepted[i] = false;
+      result.reasons[i] = package.reason.empty() ? "package was not verified" : package.reason;
+      continue;
+    }
+    by_id[package.id].push_back(i);
+  }
+
+  for (const auto& [id, indexes] : by_id) {
+    if (indexes.size() < 2)
+      continue;
+    for (const std::size_t index : indexes) {
+      result.accepted[index] = false;
+      result.reasons[index] = "duplicate package id '" + id + "'";
+    }
+  }
+
+  // Edges point from a dependency to its dependent, which is the order needed
+  // by Kahn's algorithm below.
+  std::vector<std::vector<std::size_t>> dependents(count);
+  std::vector<std::vector<std::size_t>> dependencies(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!result.accepted[i])
+      continue;
+    for (const PackageDependency& dependency : packages[i].dependencies) {
+      const auto found = by_id.find(dependency.id);
+      if (found == by_id.end()) {
+        result.accepted[i] = false;
+        result.reasons[i] = "missing dependency '" + dependency.id + "'";
+        break;
+      }
+      if (found->second.size() != 1) {
+        result.accepted[i] = false;
+        result.reasons[i] = "dependency '" + dependency.id + "' has duplicate package ids";
+        break;
+      }
+      const std::size_t dependency_index = found->second.front();
+      if (!packages[dependency_index].ready) {
+        result.accepted[i] = false;
+        result.reasons[i] = "dependency '" + dependency.id + "' is not verified";
+        break;
+      }
+      std::string range_error;
+      if (!version_in_range(dependency.range, packages[dependency_index].version, &range_error)) {
+        result.accepted[i] = false;
+        result.reasons[i] = "dependency '" + dependency.id + "' version " +
+                            packages[dependency_index].version + " does not satisfy '" +
+                            dependency.range + "'";
+        break;
+      }
+      dependencies[i].push_back(dependency_index);
+      dependents[dependency_index].push_back(i);
+    }
+  }
+
+  // Use an iterative topological pass so a large untrusted package set cannot
+  // exhaust the C++ call stack. Unemitted nodes are either cycle members or
+  // transitively blocked by a cycle.
+  std::vector<std::size_t> cycle_indegree(count, 0);
+  std::queue<std::size_t> cycle_ready;
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!result.accepted[i])
+      continue;
+    for (const std::size_t dependency_index : dependencies[i]) {
+      if (result.accepted[dependency_index])
+        ++cycle_indegree[i];
+    }
+    if (cycle_indegree[i] == 0)
+      cycle_ready.push(i);
+  }
+  std::vector<bool> emitted(count, false);
+  while (!cycle_ready.empty()) {
+    const std::size_t dependency_index = cycle_ready.front();
+    cycle_ready.pop();
+    emitted[dependency_index] = true;
+    for (const std::size_t dependent_index : dependents[dependency_index]) {
+      if (result.accepted[dependent_index] && --cycle_indegree[dependent_index] == 0)
+        cycle_ready.push(dependent_index);
+    }
+  }
+  std::queue<std::size_t> refused;
+  for (std::size_t i = 0; i < count; ++i) {
+    if (result.accepted[i] && !emitted[i]) {
+      result.accepted[i] = false;
+      result.reasons[i] = "dependency graph contains a cycle affecting '" + packages[i].id + "'";
+    }
+  }
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!result.accepted[i])
+      refused.push(i);
+  }
+  while (!refused.empty()) {
+    const std::size_t dependency_index = refused.front();
+    refused.pop();
+    for (const std::size_t dependent_index : dependents[dependency_index]) {
+      if (!result.accepted[dependent_index])
+        continue;
+      result.accepted[dependent_index] = false;
+      result.reasons[dependent_index] = "dependency '" + packages[dependency_index].id +
+                                        "' was refused: " + result.reasons[dependency_index];
+      refused.push(dependent_index);
+    }
+  }
+
+  std::vector<std::size_t> indegree(count, 0);
+  auto earlier = [&packages](std::size_t left, std::size_t right) {
+    if (packages[left].id != packages[right].id)
+      return packages[left].id < packages[right].id;
+    if (packages[left].package != packages[right].package)
+      return packages[left].package < packages[right].package;
+    return left < right;
+  };
+  std::set<std::size_t, decltype(earlier)> ready(earlier);
+  for (std::size_t i = 0; i < count; ++i) {
+    if (!result.accepted[i])
+      continue;
+    for (const std::size_t dependency_index : dependencies[i]) {
+      if (result.accepted[dependency_index])
+        ++indegree[i];
+    }
+    if (indegree[i] == 0)
+      ready.insert(i);
+  }
+  while (!ready.empty()) {
+    const std::size_t dependency_index = *ready.begin();
+    ready.erase(ready.begin());
+    result.load_order.push_back(dependency_index);
+    for (const std::size_t dependent_index : dependents[dependency_index]) {
+      if (!result.accepted[dependent_index])
+        continue;
+      if (--indegree[dependent_index] == 0)
+        ready.insert(dependent_index);
+    }
+  }
+  return result;
+}
+
 ExtractReport extract_package(const fs::path& path, const fs::path& destination,
                               const ExtractOptions& options) {
   ExtractReport report;
   report.destination = destination.string();
-  report.verification = verify_package(path, options.verify);
+  ZipArchive zip;
+  report.verification = verify_package_snapshot(path, options.verify, &zip);
   if (!report.verification.ready) {
     report.error = report.verification.reason;
     return report;
@@ -774,27 +1407,48 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
     report.error = "destination is empty";
     return report;
   }
+  // Normalize operator input before constructing a sibling staging path. In
+  // particular, a trailing separator must not turn staging into a child of
+  // the destination that will later be replaced.
+  fs::path normalized_destination = destination.lexically_normal();
+  while (normalized_destination != normalized_destination.root_path() &&
+         normalized_destination.filename().empty())
+    normalized_destination = normalized_destination.parent_path();
+  if (normalized_destination == normalized_destination.root_path() ||
+      normalized_destination == fs::path(".")) {
+    report.error = "destination must be a non-root directory";
+    return report;
+  }
 
+  fs::path temporary;
   try {
     std::error_code ec;
-    if (fs::exists(destination, ec) && !options.replace) {
-      report.error = "destination already exists: " + destination.string();
+    if (fs::exists(normalized_destination, ec) && !options.replace) {
+      report.error = "destination already exists: " + normalized_destination.string();
       return report;
     }
-    const fs::path temporary = destination.string() + ".extract-tmp";
-    fs::remove_all(temporary, ec);
-    if (!fs::create_directories(temporary, ec) && ec) {
-      report.error = "cannot create extraction directory: " + ec.message();
-      return report;
+    // Reserve a unique sibling directory atomically.  Reusing a fixed
+    // `<destination>.extract-tmp` path allowed a concurrent extraction (or a
+    // stale operator-created directory) to be deleted and mixed into this
+    // package before the final rename.
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (unsigned int attempt = 0; attempt != 100; ++attempt) {
+      temporary = normalized_destination;
+      temporary += ".extract-tmp-" + std::to_string(nonce) + "-" + std::to_string(attempt);
+      ec.clear();
+      if (fs::create_directories(temporary, ec))
+        break;
+      if (ec) {
+        report.error = "cannot create extraction directory: " + ec.message();
+        return report;
+      }
+      if (attempt == 99) {
+        report.error = "cannot reserve extraction directory";
+        return report;
+      }
     }
 
-    ZipArchive zip;
     std::string zip_error;
-    if (!zip.open(path, &zip_error)) {
-      report.error = zip_error;
-      fs::remove_all(temporary, ec);
-      return report;
-    }
     for (const ZipEntry& entry : zip.entries()) {
       const fs::path target = temporary / fs::path(entry.name);
       if (!entry.name.empty() && entry.name.back() == '/') {
@@ -825,6 +1479,7 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
       }
       out.write(reinterpret_cast<const char*>(bytes.data()),
                 static_cast<std::streamsize>(bytes.size()));
+      out.close();
       if (!out) {
         report.error = "write failed: " + target.string();
         fs::remove_all(temporary, ec);
@@ -832,23 +1487,27 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
       }
     }
 
-    if (fs::exists(destination, ec)) {
-      fs::remove_all(destination, ec);
-      if (ec) {
-        report.error = "cannot replace " + destination.string() + ": " + ec.message();
+    if (options.preserve_data) {
+      std::string preserve_error;
+      if (!preserve_plugin_data(normalized_destination, temporary, &preserve_error)) {
+        report.error = preserve_error;
         fs::remove_all(temporary, ec);
         return report;
       }
     }
-    fs::rename(temporary, destination, ec);
-    if (ec) {
-      report.error = "cannot install extracted package: " + ec.message();
+
+    if (!detail::install_package_path(temporary, normalized_destination, options.replace,
+                                      &report.error)) {
       fs::remove_all(temporary, ec);
       return report;
     }
     report.extracted = true;
     return report;
   } catch (const std::exception& e) {
+    if (!temporary.empty()) {
+      std::error_code ec;
+      fs::remove_all(temporary, ec);
+    }
     report.error = std::string("extraction failed: ") + e.what();
     return report;
   }

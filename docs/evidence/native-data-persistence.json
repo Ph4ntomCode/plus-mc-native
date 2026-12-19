@@ -1,0 +1,57 @@
+{
+  "acceptance": "native plugin private data persists across a real server restart",
+  "status": "passed",
+  "server": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+  "server_sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b",
+  "fixture_source": "/Users/zaid/other projects/plus-mc/tests/fixtures/data_persistence_plugin.cpp",
+  "fixture_source_sha256": "8428a1e13115d3a9b48d1e37a9e571449402f96da5494e6f67a4f4f06b2db624",
+  "manifest": "/Users/zaid/other projects/plus-mc/tests/fixtures/data_persistence_plugin.toml",
+  "manifest_sha256": "87218a8a541cf82e7943bf6df28ba2df640fd3164069d46b21653e21b56d11e6",
+  "compiler": "/usr/bin/c++",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "runs": [
+    {
+      "label": "write",
+      "assertions": [
+        "live command wrote exact bytes below api->data_dir"
+      ],
+      "status": "passed",
+      "server_exit_code": 0,
+      "server_log_sha256": "b058701ac32324c279a174875e59ad17785b58eee2c2dc24617baf02348f5795",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] plugins: loaded data-persistence 1.0.0 (1 command, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-data-persist-c1nw82dd/plugins/data-persistence/data-persistence.dylib\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-data-persist-c1nw82dd/plugins\n[info ] plugins: enabled data-persistence\n[info ] listening on 127.0.0.1:50501\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: DataPersistBot (offline)\n[info ] DataPersistBot joined the game (entity 1)\n[info ] DataPersistBot disconnected\n[info ] plugins: unloaded data-persistence\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n"
+    },
+    {
+      "label": "restart",
+      "assertions": [
+        "fresh plugin instance read prior process data"
+      ],
+      "status": "passed",
+      "server_exit_code": 0,
+      "server_log_sha256": "7d71a4aa7f63c29e761537523443d810f5ebe91dd0a78b1e024f6aa3ed8bc4fe",
+      "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] plugins: loaded data-persistence 1.0.0 (1 command, 0 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-data-persist-c1nw82dd/plugins/data-persistence/data-persistence.dylib\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-data-persist-c1nw82dd/plugins\n[info ] plugins: enabled data-persistence\n[info ] listening on 127.0.0.1:50504\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: DataPersistBot (offline)\n[info ] DataPersistBot joined the game (entity 1)\n[info ] DataPersistBot disconnected\n[info ] plugins: unloaded data-persistence\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n"
+    }
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/data_persistence_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-data-persist-c1nw82dd/data-persistence.dylib"
+  ],
+  "compiler_version": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "module_sha256": "f2f8ab88159a7e8d2770a36ebfebba76afaf43ce389f9e72a9ba3326463dac42",
+  "plugin_data_file": "data-persistence/data/state.bin",
+  "persisted_sha256": "94d64baf18dfbe09910583111166e58083c2ea7690d8f76c3b0a3ce181197c1b",
+  "known_limits": [
+    "One plugin-owned file is tested on the local filesystem.",
+    "Concurrent writers, crash consistency, backup/restore, and independent publishers are not tested."
+  ]
+}

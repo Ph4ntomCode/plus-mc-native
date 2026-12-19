@@ -8122,6 +8122,19 @@ std::unique_ptr<Instance> Instance::create_component(const std::filesystem::path
   PreparedComponent component;
   if (!prepare_component(path, &component, error))
     return nullptr;
+  if (!limits.presentation_sha256.empty()) {
+    if (component.sha256 != limits.presentation_sha256) {
+      *error = "client component digest mismatch";
+      return nullptr;
+    }
+    for (const auto& binding : component.bindings) {
+      if (binding.host_function != "log" && binding.host_function != "log_level" &&
+          binding.host_function != "reply") {
+        *error = "unsupported client capability: " + binding.host_function;
+        return nullptr;
+      }
+    }
+  }
   impl->report.file = component.file;
   impl->report.sha256 = component.sha256;
   impl->report.size = component.size;

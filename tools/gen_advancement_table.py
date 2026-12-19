@@ -5,7 +5,7 @@
 Phase 4 milestone N wants advancements "real": the full registry the data pack
 ships, a progress model, and the `update_advancements` packet. This tool is the
 reading half. It walks the *actual* `data/minecraft/advancement` tree of an
-extracted version (1,688 JSON files in 26.2 -- 126 with a display, the rest the
+installed version (1,688 JSON files in 26.2 -- 126 with a display, the rest the
 generated recipe advancements), and emits one flat table:
 
   * each advancement's id, parent, display (title/description translation keys,
@@ -36,10 +36,10 @@ generated recipe advancements), and emits one flat table:
     even where it differs from a given vanilla load.
 
 Usage:
-    gen_advancement_table.py <data/minecraft dir> <out header>
+    gen_advancement_table.py <out header>
 
 e.g.
-    gen_advancement_table.py data/vanilla/26.2/data/minecraft \\
+    gen_advancement_table.py \\
         src/world/advancement_table.h
 """
 
@@ -47,6 +47,8 @@ import argparse
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 # ---- the trigger registry ---------------------------------------------------
 #
@@ -617,11 +619,10 @@ def load_advancements(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pack", help="the extracted data/minecraft directory")
     parser.add_argument("out", help="header to write")
     args = parser.parse_args()
 
-    root = pathlib.Path(args.pack)
+    root = installed_pack()
     advancements = load_advancements(root)
     displayed = [adv for adv in advancements if adv["display"] is not None]
     criteria_count = sum(len(adv["criteria"]) for adv in advancements)

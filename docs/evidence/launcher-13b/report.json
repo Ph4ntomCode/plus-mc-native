@@ -1,0 +1,162 @@
+{
+  "status": "passed",
+  "timestamp_local": "2026-12-13T15:15:22",
+  "base_commit": "4c20bd8ab1738098ed07dd9e3852fa9396730120",
+  "uncommitted_changes": true,
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "configuration": "Release",
+  "sdl_video_driver": "dummy",
+  "tests": [
+    {
+      "name": "mod-package-install",
+      "seconds": 0.0323564,
+      "result": "passed"
+    },
+    {
+      "name": "world-mesh",
+      "seconds": 10.7976,
+      "result": "passed"
+    },
+    {
+      "name": "mods-advert",
+      "seconds": 3.87068,
+      "result": "passed"
+    },
+    {
+      "name": "launcher-settings",
+      "seconds": 0.0122792,
+      "result": "passed"
+    },
+    {
+      "name": "launcher-servers",
+      "seconds": 0.011524,
+      "result": "passed"
+    },
+    {
+      "name": "launcher",
+      "seconds": 3.53908,
+      "result": "passed"
+    },
+    {
+      "name": "launcher-flows",
+      "seconds": 7.22898,
+      "result": "passed"
+    },
+    {
+      "name": "client-window",
+      "seconds": 4.78992,
+      "result": "passed"
+    },
+    {
+      "name": "launcher-ui",
+      "seconds": 1.35494,
+      "result": "passed"
+    },
+    {
+      "name": "launcher-actions",
+      "seconds": 5.41086,
+      "result": "passed"
+    }
+  ],
+  "evidence_sha256": {
+    "ctest.log": "c1a37724c2af885ce97e98cd5616daad096fd4670c97f4f8aad7015d896ccf45",
+    "junit.xml": "b7e01e5b6e5bccc755eccde3eba5e4f5fdcd944697ae0551d3334e837f32e714",
+    "frost.json": "90c5b81f462e9be596fc49bc9eb0e525e1f22d059b02c0cdc88cf89e808d4e39",
+    "hud.json": "9a04c4c68ad1bac88bdd5432e1ab148dd176ffd52dbe4e9ad2995b9d9244b59d",
+    "frost-install.json": "e95f2dd13ecc4f7a3403f010b0cc6da678ae1c33e4211a27cc4c0111fa605be3",
+    "delivery.json": "d8f35ef4ab7f90d8fb67d37042df72f9e8004afe3b5eafef5f49688851d32e11",
+    "content.png": "6cfb99ad259f8cefc02eeafa3a95e0835051a37d8f2806a9ccecfc11ad6d2071",
+    "app-ui.log": "68ad2b73b2a21c3a7f90864aab3488b233ab7b872bb8851fa38ec640fd16643e",
+    "app-actions.log": "8ccf827b107528b2f42825f54435c0420a3f7a93c15f5fc8c80d4ca8d7391add",
+    "app-frost.json": "8daa7fc0ede6e234c32c96a70e15d8f5bbb874e7b8920895bbf8cb2627a30b1c"
+  },
+  "source_sha256": {
+    "CMakeLists.txt": "0b5176963b390fb5b30ac112974ed99a2ce8f1d0b53ec3a7529b3735a28191b4",
+    "client/companion.cpp": "8c77c9e462a51669d637c8d2d9c168e1707415faa0cc84b75cbfd55aac9ab9ac",
+    "client/companion.h": "589c58575c777511f8fa044d8bcfd8c29c64b4b399c91bce69ef3ab3771ce0b2",
+    "client/headless_client.cpp": "9dfabf4f5e0565ef58a90567aa06b5491bbbd2a4aeece7246ef65985b8b41e18",
+    "client/headless_client.h": "9f75e4a15aac24231c36bc25a2bb9ec9ea8aeb944d9975b01e78c65ba30a1e52",
+    "client/main.cpp": "c6bba4baaa51238178d7dd798511dfbbc270114c98b4e2fce262e0436b063d12",
+    "client/window.cpp": "39957331ac4ade34961bfdb49a2b9f4fbe200ae3eac3d58350e9a375e0568df9",
+    "docs/evidence/launcher-13b/frost_install.py": "f17fdd2d2958014efee9ae4f22a2dbcb146eecda92ee45b46944942555eb1930",
+    "docs/evidence/launcher-13b/hud.py": "abc119ebeb70c0189b96aacb4aa2e5e5936da7a5d0d1ca643b21225cf1934d6e",
+    "examples/frost/+mc-plugin.toml": "e51a4978e13b612e70a0ef89820c85bf0a15b45a549cbe32909f6085e6dfefdd",
+    "examples/frost/frost.cpp": "1d74c273c434d955469f96793fc042b70a4c031e9bc35f45ca3cd6bfca6f03d6",
+    "examples/frost/package.py": "8093a6545154d2c056cca2e0d19945acfe89ced84ea7b8e3e45dd9cc483460a1",
+    "launcher/app.cpp": "d32962bccdf2fa5da1246ef8a4a77d20b82f1c9ae94db614f452ba6e2b62b0bc",
+    "launcher/app.h": "cbc78a19d16df52d01f352be84021fd38f9061a567877d9a7bb23453d0b2ab23",
+    "launcher/main.cpp": "24805153e3f5260320cc75bf5ab1eab2bb1a9d705f3b1f1c582d3b11c05681a5",
+    "launcher/servers.cpp": "27edab7381f055b23b4050fcd6a12549a0e8c61e6873ddbc88a5136536e7ffce",
+    "launcher/servers.h": "2c959377991b21465ed2e33657cab3c5c0b78e0768c960c6de6ac2350634c682",
+    "launcher/servers_test.cpp": "918ea0cfce34f32ae767ad3503e31ed295804643170751e846c33072de19f61f",
+    "launcher/settings.cpp": "44428178aca18fa5ebab0271916a7ca457c082f81937f37b9e520a379f252b25",
+    "launcher/settings.h": "84430efe7547eaaec79c6d4d1ca47e16bd322ea07d97fce17850dbb6a05ec293",
+    "launcher/settings_test.cpp": "8661d4d1898378c96758040f44e1ce0373375aeebd0b50a5c7d5bd730e2e16eb",
+    "launcher/text.cpp": "0dba5c0d2a43bc2e86fe2678117e9e840cb56a5739cb285f467420cc023ba318",
+    "launcher/text.h": "5d64df987a6d97ebe0fc735260e2d30cc055f5d2f26331c37ed5a89a211f95b4",
+    "src/main.cpp": "7e89d3483a0d94a111d62cc4bda169a9f1a04859670e7e230daa88367ca8c419",
+    "src/modapi/mod_pack.cpp": "81d9ba73e93acab528dae9571a13794f78b63af42f3cf798201b740380a8cc9a",
+    "src/modapi/mod_pack.h": "4edde2039ba264884cfd56187c5b67dbe947547609afeb76b7f606efd73b46c0",
+    "src/modapi/mod_package.cpp": "d63fabb7edf5a04119c19cad4d320573c6f38506797980e571fab98c7daa8ba9",
+    "src/modapi/mod_package.h": "d6e4661d4d1f433192e3cd1db3d1caabc8060d9cf4e7f65445fc24462752132f",
+    "src/modapi/package_install.h": "ba0a916e7be773e00f9c7d0808827e59155b0b0fa7994054276b5a7832f60f3b",
+    "src/modapi/zip_archive.cpp": "21fb6d99254266bc099d0cbe2b1155db7e91e698bd725800a1483d3849efe4b3",
+    "src/modapi/zip_archive.h": "7489959dab60c27a4a159ae2451ec910367a5868b8d322930521e9e5697e9f41",
+    "src/modapi/zip_writer.cpp": "294d54bd6938b37e9a9667b18edc640b69ade90d6db5d9982e210385fc425e1c",
+    "src/modapi/zip_writer.h": "df104e5fd55fd95d7354ce6e66304c23202c0ef53fed1a3ea5fd29b3668eac16",
+    "src/server/mods_advert.cpp": "769a94bf7d86fdca28ca05d1ac370b175ba6a6b6624d22b74a4f208fda24341c",
+    "src/server/mods_advert.h": "9f01281977f9f5b0f234de735bb44f2f22cc62534ea6cd724472df1609d87aef",
+    "src/server/session.cpp": "91c05734eedaca476c808f1795440f6dbb87a1f86a26bb3d97c0058cfcd9d5fb",
+    "src/server/session.h": "3f3fc8289062eef29385917c2e268f6dbfdc14577522b297bbb9a5069229f392",
+    "tests/client_window_test.py": "0c014ed88a4d05de8f1ac5b5136b09274942e2ad48d47a72d93c9bb59cbef9c5",
+    "tests/launcher_actions_test.cpp": "055f6859bee892fc90d2fced85610da311d1dd81672850f0048fd7d8a9cddf37",
+    "tests/launcher_actions_test.py": "51d16afb2f04f23c131de3cdb3b6177d798f2114fb115b08cb6ba134f467dd7d",
+    "tests/launcher_flows_test.py": "c07675939cffbb6e049681b20a9e57f5f27bed1053b19a4b634a8d5e23a66d8d",
+    "tests/launcher_test.py": "82d999bca87f8ca6e1732d155debf26e0b0f4c12f478870afa731d3a2ce087e2",
+    "tests/launcher_ui_test.py": "9d26c4c34801a823f4a1e9f7e4131c2b7189f920c4112aad5c1f9424378d3ab0",
+    "tests/mod_package_install_test.cpp": "86ba4a0817e29cb6da102c04ecea8e00e12a2f531c0a3046abcc2a4595439b67",
+    "tests/mod_package_test.py": "4f17159bca1d137ac7edb8af9d25e305c0b26706131fa140ac61c134af49f48f",
+    "tests/mods_advert_test.py": "8fe9ac818b48b42f4e1a0df4e0a07a74aca1dbfb04b2293cc765010c18d060d6",
+    "tests/native_frost_test.py": "f8328668b254cea451bee79affbc06dd4db72ff908bdce545fa431520803047e",
+    "tests/wasm_component_run_test.py": "26994752de0ec5764408b582a664935e7ea29b5936aa49b4242332382445ecaa",
+    "tests/world_mesh_test.py": "d3bb8845d0832b3e79bffac8b2427e0e7ae2547a2ba8e645317047dac036f0c6",
+    "tools/plusmc_launch.cpp": "0765cb10445e5dfb5d6c03b91f2703206f3267a557b1cf15bfb4286f168e31c9",
+    "tools/plusmc_mod.cpp": "d43fcce3be026b6ddd9d3237d703fc2d53e13082435da108ec8f1ac55a104e6f",
+    "docs/evidence/launcher-13b/delivery.py": "2eebc48c2700cab0b9f6bd1f99036b9357f9fcf56a7a2a15c51460f3487ee4c2",
+    "tests/wire_client.py": "a9c28d70867c62123958b90d731733cf9d2988a88494c844f4a37eec58477ca5",
+    "launcher/package_macos.py": "8c4d67d3988e7eaf876dd61d02d180b19936af724d42a1c008be5f789ae883e5",
+    "launcher/AppIcon.icns": "5269f9107667d460692bb6e8527069e440c4f33090ed7cba24064b64e9eb4725"
+  },
+  "binary_sha256": {
+    "build-13b/frost.so": "e15782e88bfa762f8219dfc748a59d3a83b4ee366c95f3cc2c48fbf173098c7b",
+    "build-13b/greeter.so": "62d55a93e56fb1a45d1d3e60305f7a9369decaedad272052012bea092d0f564e",
+    "build-13b/plusmc-client": "52a81b0987d28c3c77d7caf695c7c01eea3a86e8683715fcf42bb8c0c14cb737",
+    "build-13b/plusmc-launch": "318f0f900e876d65261cae98bfd4f4c1bd583bda795253c9c782f969a81b0f2b",
+    "build-13b/plusmc-launcher": "905fd1c932be9a15ad48a9feae9007a30b9917be76590492f53957588fde229c",
+    "build-13b/plusmc-launcher-actions-test": "3f9353796289ee3816bb09bd1eac51476365635500433bcb748164ddf9290b11",
+    "build-13b/plusmc-launcher-servers-test": "9f57790d353d647a979a37199d804e121a52308654de7e9ab7e2f5554a09b4f8",
+    "build-13b/plusmc-launcher-settings-test": "255f83ae4afe334d0e83f965c8edaae8c6e4d6a02d26e7c9c90a5016e83c543a",
+    "build-13b/plusmc-mod": "f7673cf322993234bed1695898d0697d5a6969c278b085ec6ce248ffdf50ae9b",
+    "build-13b/plusmc-mod-package-install-test": "b61d53f40adf517e0b8b933df5a4ad5c09b9d5de5a4e4f828f100e1b6495ed0d",
+    "build-13b/src/plusmc": "ae5e317154152bfea44da2dc33b55f374e58e589130e06e46b9441ad3f973a8d"
+  },
+  "distribution_sha256": {
+    "dist/frost/frost.pmcmod": "c5780a0f024ca092fd0841534b5d17322a1c4643696edb2d0036b8a32755adf0",
+    "dist/frost/frost.pmcpack": "67ea42d36af8db9bb072ce22f0536052ab79b202de189e905e4a8f4402fafaad",
+    "dist/frost/frost.pub.pem": "6bdaccbc6696fcab0e3bc6d5d00b187dc43f5fb2f2bb7ed0e03d8686e7890b79",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libbrotlicommon.1.dylib": "f4335d60a1fa34885182b56a8f2ae34983080e34438dbcd167e5db6a064221e7",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libbrotlidec.1.dylib": "ad4c69449626b80a65cd7129515fd1bedead5b64970753903b34c39fb8ad2022",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libbz2.1.0.dylib": "b2c38ffb79dcd2f6826333ee282bf523a0419c72ff37ae1e2dab1264e2625b15",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libcrypto.3.dylib": "8c80253596343cda6889f6321cc05de729600785d7987918312abf88d94e3f43",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libfreetype.6.dylib": "d8098977d89b81174f0ece365f714a074d2ad3f3ed0d8752a7b8db7d24468b2e",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libpng16.16.dylib": "207d9133d16abf087eabdc281b035e5113a87b56bb31049f1310aea93284ff5f",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libssl.3.dylib": "5e59df267448b70d1a75820641a7e68eb1e5f62f2ea4e6692fd188c5391dc599",
+    "dist/+MC Launcher 13B.app/Contents/Frameworks/libz.1.dylib": "3db390d4c539c381c8ef2cf6456eb66d577b82f8c8be7178e9a1f337afaa06b2",
+    "dist/+MC Launcher 13B.app/Contents/Info.plist": "ef9cd6ce3891dfdfa4c79311edd66949ddf5962b59664afdaf0b08b3887ff6da",
+    "dist/+MC Launcher 13B.app/Contents/MacOS/plusmc-client": "613f3535d91526258f32d8d07ff67d3f407f8f5d9d9ad8e245a9b0f4fb13746f",
+    "dist/+MC Launcher 13B.app/Contents/MacOS/plusmc-launch": "b9cdc0e40975b483cce1eaac51d75f6dacc7c4dfc729b897c75f4a03e9dd2ad7",
+    "dist/+MC Launcher 13B.app/Contents/MacOS/plusmc-launcher": "1cc220ccdf6aefeb5605ba2da4038f8e32098055ef0281afcb2c2bb5e8b8962e",
+    "dist/+MC Launcher 13B.app/Contents/Resources/AppIcon.icns": "5269f9107667d460692bb6e8527069e440c4f33090ed7cba24064b64e9eb4725",
+    "dist/+MC Launcher 13B.app/Contents/_CodeSignature/CodeResources": "eeb6c9d4ac620e09c715160187f7e271a9936e4214ac61dcd9d7748b92700a22"
+  }
+}

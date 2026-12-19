@@ -1,0 +1,7 @@
+name = "c-toolchain"
+version = "1.0.0"
+api = 1
+library = "c-toolchain"
+entry = "pmc_plugin_entry"
+author = "+MC"
+description = "Separate compiler C11 gameplay acceptance fixture."

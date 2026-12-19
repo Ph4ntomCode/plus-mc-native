@@ -1,0 +1,112 @@
+{
+  "schema": "plusmc.paper-minimotd-bridge-join.v1",
+  "recorded_at": "2026-12-17T14:32:44Z",
+  "gate": "paper-bridge-join",
+  "command": "paper-bridge-join gate (driver not part of this commit): --host build-verify/src/plusmc --data data/vanilla --bridge-jar build-verify/plusmc-bridge.jar --plugin /tmp/minimotd-paper-2.2.5.jar",
+  "request": "M1 bridge join and quit halves: the production plusmc server boots Paper headless with no listener, and a real +MC client's login places the session in Paper as a real ServerPlayer/CraftPlayer whose PlayerJoinEvent reaches the repository JoinObserver fixture while the unmodified MiniMOTD JAR stays loaded. When the client closes its socket, the session's native leave removes the Paper player through PlayerList.remove, which fires Paper's own PlayerQuitEvent and JoinObserver records it in quits.txt.",
+  "paper": {
+    "version": "26.3",
+    "build": 273,
+    "server_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "class_patch": "listener_patches=1 exit_patches=1 (production patches, no --keep-listener, no plusmc-listener-kept marker)",
+    "boot_elapsed_ms": 35627,
+    "classes_loaded": 30179,
+    "levels": 3,
+    "listener": false,
+    "listener_scope": "no Paper TCP listener; lsof showed only +MC's listener on 127.0.0.1:61531",
+    "stop": "paper:STOPPED fully=true exit_ms=1825 threads=10"
+  },
+  "plugins": [
+    {
+      "name": "MiniMOTD",
+      "version": "2.2.5",
+      "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+      "unmodified": true,
+      "role": "anchor; no join listener"
+    },
+    {
+      "name": "JoinObserver",
+      "version": "1.0.0",
+      "source": "repository JoinObserver fixture (not part of this commit)",
+      "jar_bytes": 3345,
+      "role": "repository fixture that writes PlayerJoinEvent to joins.txt and PlayerQuitEvent to quits.txt"
+    }
+  ],
+  "client": {
+    "name": "BridgeBot",
+    "protocol": 777,
+    "uuid_seen": "ed183e8b-c248-33f1-9c36-0a6b333df633",
+    "login": "Login Success + Login Acknowledged on +MC's listener",
+    "configuration": "Registry Data, Tags, Known Packs and Finish Configuration consumed",
+    "play": "+MC play Join Game (0x32), 109-byte body",
+    "observer_record": "BridgeBot ed183e8b-c248-33f1-9c36-0a6b333df633 world online=1 class=org.bukkit.craftbukkit.entity.CraftPlayer",
+    "quit_record": "BridgeBot ed183e8b-c248-33f1-9c36-0a6b333df633 world online=1 class=org.bukkit.craftbukkit.entity.CraftPlayer",
+    "quit_after_record": "BridgeBot ed183e8b-c248-33f1-9c36-0a6b333df633 online=0 player=false class=org.bukkit.craftbukkit.entity.CraftPlayer"
+  },
+  "bridge": {
+    "entry": "fire_player_join -> mc::plugins::set_player_join_observer -> JvmHost::paper_join -> Bootstrap.joinPaper -> EmbeddedPaper.join",
+    "dispatch": "MinecraftServer.execute(Runnable) on Paper's server thread",
+    "player_view": "a real org.bukkit.craftbukkit.entity.CraftPlayer backed by a Paper ServerPlayer with the session's name and offline UUID; PlayerList.placeNewPlayer adds it to Paper's player list and fires Paper's own PlayerJoinEvent",
+    "connection": "an embedded, loopback-only Netty channel; it never binds a TCP socket",
+    "online_count": 1,
+    "why_online_is_one": "The player is a real Paper ServerPlayer in the player list; the event is Paper's own event and the fixture is a genuine registered listener. Paper fires PlayerQuitEvent before it removes the player from the online list, so quits.txt records online=1 inside the event; quits-after.txt one tick later records online=0 player=false, proving the player was removed.",
+    "leave_entry": "fire_player_leave -> mc::plugins::set_player_leave_observer -> JvmHost::paper_leave -> Bootstrap.leavePaper -> EmbeddedPaper.leave -> PlayerList.remove",
+    "leave_status": "paper:LEAVE removed=true",
+    "quit_event": "PlayerList.remove fires Paper's own PlayerQuitEvent on its server thread; JoinObserver writes quits.txt and the bridge logs 'bridge: Paper PlayerQuitEvent for BridgeBot (paper:LEAVE removed=true)'"
+  },
+  "shutdown": {
+    "plusmc_exit": 0,
+    "paper": "paper:STOPPED fully=true exit_ms=1825 threads=10",
+    "bridge": "bridge: JVM stopped"
+  },
+  "sibling_gates": {
+    "note": "The 17 Dec 2026 focused run passed paper-bridge-join 66.23 s, paper-bridge-command 81.94 s, paper-motd-live 210.90 s, paper-listener-join 95.36 s and bridge-commands 66.60 s. bridge-jvm-paper (an untracked test draft) failed before boot in 4.28 s because tests/bridge_jvm_paper_test.py passes --second-boot-must-fail, which the tracked tools/plusmc_paper_host.cpp does not accept; that pre-existing mismatch is outside this join/command change.",
+    "paper-bridge-join": {
+      "result": "PASS",
+      "seconds": 66.23
+    },
+    "paper-bridge-command": {
+      "result": "PASS",
+      "seconds": 81.94
+    },
+    "paper-motd-live": {
+      "result": "PASS",
+      "seconds": 210.9
+    },
+    "paper-listener-join": {
+      "result": "PASS",
+      "seconds": 95.36
+    },
+    "bridge-commands": {
+      "result": "PASS",
+      "seconds": 66.6
+    },
+    "bridge-jvm-paper": {
+      "result": "FAIL",
+      "seconds": 4.28,
+      "reason": "plusmc-paper-host: unknown argument: --second-boot-must-fail (pre-existing untracked test vs tracked host flag mismatch)"
+    }
+  },
+  "verdict": "PROVEN: the production plusmc server booted Paper 26.3 headless with both production class patches and no TCP listener, loaded the unmodified MiniMOTD 2.2.5 JAR and JoinObserver, and accepted a real +MC protocol client through login, configuration and Join Game. The session's native join event placed the session in Paper as a real ServerPlayer/CraftPlayer; PlayerList.placeNewPlayer fired Paper's own PlayerJoinEvent on its server thread, and JoinObserver recorded the joining player's name, offline UUID, world, online count 1 and the real CraftPlayer class. When the client disconnected, the session's native leave called the bridge observer; PlayerList.remove fired Paper's own PlayerQuitEvent, JoinObserver recorded it in quits.txt and the bridge reported paper:LEAVE removed=true; one tick later quits-after.txt showed online=0 player=false, so no ghost player remained. Paper and the bridge JVM stopped cleanly and plusmc exited 0. NOT PROVEN: the embedded player connection never binds a TCP socket, so client-side effects are not sent to the +MC client; the player is op because +MC has already accepted the session's commands, and per-session op levels are not projected; no native player/entity/packet bridge; one client only; the client is a protocol bot, not the graphical vanilla client; production +MC status is covered by the separate paper-motd-live gate.",
+  "known_limits": [
+    "The player's connection is an embedded loopback-only Netty channel; chat is captured, but client-side effects such as a teleport are not sent to the +MC client.",
+    "The player is op because +MC has already accepted the session's commands and the console sender this path replaced had op reach; the op is persisted in Paper's ops.json. Per-session op levels and Bukkit permission attachments are not projected.",
+    "The UUID is Java's offline UUID derived from the session name, because fire_player_join carries only the name. A profile UUID needs a later join-hook extension.",
+    "MiniMOTD has no join listener, so JoinObserver is a repository fixture. MiniMOTD is loaded and enabled, but it does not observe the join itself.",
+    "One client, one player name, offline mode, flat Paper world, view distance 1.",
+    "The client is a protocol bot (real TCP frames), not the graphical vanilla client.",
+    "Paper fires PlayerQuitEvent before it removes the player from the online list, so the event record shows online=1; quits-after.txt one tick later proves online=0 player=false."
+  ],
+  "quit": {
+    "trigger": "the real +MC client closed its TCP socket after Join Game",
+    "entry": "fire_player_leave -> mc::plugins::set_player_leave_observer -> JvmHost::paper_leave -> Bootstrap.leavePaper -> EmbeddedPaper.leave -> PlayerList.remove",
+    "observer_file": "plugins/JoinObserver/quits.txt",
+    "observer_record": "BridgeBot ed183e8b-c248-33f1-9c36-0a6b333df633 world online=1 class=org.bukkit.craftbukkit.entity.CraftPlayer",
+    "after_file": "plugins/JoinObserver/quits-after.txt",
+    "after_record": "BridgeBot ed183e8b-c248-33f1-9c36-0a6b333df633 online=0 player=false class=org.bukkit.craftbukkit.entity.CraftPlayer",
+    "removed": true,
+    "status": "paper:LEAVE removed=true",
+    "note": "PlayerList.remove fired Paper PlayerQuitEvent and then removed the player; one Paper tick later JoinObserver saw zero online players and no lookup for the UUID."
+  }
+}

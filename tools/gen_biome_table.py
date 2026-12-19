@@ -22,7 +22,7 @@ noise terms in `getHeightAdjustedTemperature` are documented omissions in
 world/weather.h (a warm world never reaches them).
 
 Usage:
-    tools/gen_biome_table.py --biomes-dir data/vanilla/26.2/data/minecraft/worldgen/biome
+    tools/gen_biome_table.py
     tools/gen_biome_table.py --tsv data/vanilla/26.2/biome_climate.tsv
 """
 
@@ -30,6 +30,8 @@ import argparse
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 _NS = "minecraft:"
 
@@ -125,10 +127,6 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--biomes-dir", type=pathlib.Path,
-                        default=pathlib.Path(
-                            "data/vanilla/26.2/data/minecraft/worldgen/biome"),
-                        help="the extracted biome JSONs")
     parser.add_argument("--registry", type=pathlib.Path,
                         default=pathlib.Path(
                             "data/vanilla/26.2/clientconfig/registries/"
@@ -141,9 +139,7 @@ def main():
                         default=pathlib.Path("src/world/biome_table.h"))
     args = parser.parse_args()
 
-    if not args.biomes_dir.is_dir():
-        raise SystemExit(f"no biome JSONs at {args.biomes_dir} (run tools/vanilla-data)")
-    rows = biome_rows(args.biomes_dir)
+    rows = biome_rows(installed_pack() / "worldgen/biome")
     known = {name for name, _, _, _ in rows}
     advertised = registry_names(args.registry)
     missing = [n for n in advertised if n not in known]

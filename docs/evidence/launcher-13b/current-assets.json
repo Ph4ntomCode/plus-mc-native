@@ -1,0 +1,28 @@
+{
+  "audit": {
+    "version": "26.3",
+    "assetIndex": "34",
+    "files": 16743,
+    "bytes": 489925258,
+    "fromJar": 11604,
+    "fromIndex": 5147,
+    "missingCount": 0,
+    "skippedCount": 0,
+    "generatedAtUtc": "2026-12-13T18:23:34Z"
+  },
+  "title": [
+    "window: 960x540 via dummy, 2 frame(s), 0 distinct colours",
+    "assets: vanilla (~/.dawn/cache/minecraft/versions/26.3/26.3.jar (version 26.3, index 34))",
+    "atlas:  not built: this run draws no blocks"
+  ],
+  "atlas": {
+    "ok": true,
+    "driver": "dummy",
+    "atlas_sha1": "0c3c76a6c34f10aa726a89787951c852ef4f5d39",
+    "atlas_tiles": 1251,
+    "atlas_mips": 4
+  },
+  "client_files": [
+    "26.3/cache.json"
+  ]
+}

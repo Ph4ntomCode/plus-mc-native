@@ -1,0 +1,25 @@
+[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3
+[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)
+[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)
+[info ] plugins: [historical-abi] historical-abi prefix host_size=336 compiled_size=416 append_available=0
+[info ] plugins: [historical-abi] historical-abi on_load
+[info ] plugins: loaded historical-abi 1.0.0 (1 command, 0 listeners) from /private/tmp/plusmc-history-isolated/prior/plugins/historical-abi/historical-abi.dylib
+[info ] plugins: 1 loaded, 0 failed from /private/tmp/plusmc-history-isolated/prior/plugins
+[info ] plugins: [historical-abi] historical-abi on_enable
+[info ] plugins: enabled historical-abi
+[info ] listening on 127.0.0.1:53588
+[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)
+[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)
+[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)
+[info ] login: HistoricalAbiBot (offline)
+[info ] HistoricalAbiBot joined the game (entity 1)
+[info ] plugins: [historical-abi] historical-abi command invoked
+[info ] HistoricalAbiBot disconnected
+[info ] plugins: [historical-abi] historical-abi on_disable
+[info ] plugins: disabled historical-abi
+[info ] plugins: [historical-abi] historical-abi on_unload
+[info ] plugins: unloaded historical-abi
+[info ] shutting down
+[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)
+[info ] shutdown: world saved
+[info ] bye

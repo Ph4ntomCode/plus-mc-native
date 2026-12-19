@@ -85,17 +85,11 @@ matters, a source is named so it can be re-checked when the plan is revisited.
 | **Cuberite** | C++ | ~15 yr | Officially ~1.8–1.12.2 era | The classic failure mode: hand-wiring each new protocol version → you permanently lag behind. Design versioning as *data*, not code |
 | **Minestom** | Java | ~5 yr | No survival parity; powerful extension API | Even a well-funded OSS API-first server doesn't reach full vanilla mechanics |
 
-### 2.3 Legal ground rules (non-negotiable)
+### 2.3 Resource rule
 
-- **We may not copy Mojang's server code.** We *re*-implement behavior using: the public
-  Minecraft Wiki, observed black-box behavior, community documentation, and Mojang's
-  **official mappings** (they publish obfuscation maps used with permission, and decompiled
-  output is for reference/observation only).
-- Extracted **vanilla data** (registries, recipes, loot tables, tags, …) is used under
-  Mojang's terms; if we ship it, we follow the same convention as Pumpkin's `assets/NOTICE.md`
-  (attribution file). Open question in §14.
-- Reimplementing the **Bukkit/Paper API** is fine (it is open source); reimplementing *NMS
-  behavior* is done against mappings, never by copying Mojang internals.
+Follow [NOTICE](../NOTICE.md#mojang-data). Implement behavior independently.
+Borrow all Minecraft resources read-only from a local installation. Use
+original art and synthetic fixtures. Never copy or ship game code or resources.
 
 ### 2.4 Why these facts reshape the plan
 
@@ -335,9 +329,9 @@ src/
   pluginapi/    native plugin ABI (headers), loader, event bus (§9.2)
   bridge/       JVM bridge host (Phase 10)
 tools/
-  vanilla-data/   datagen: Mojang manifest → data (§7)   [STARTED]
+  vanilla-data/   local server compatibility metadata (§7)
   converter/      plugin analyzer/porter (+MC Converter)
-tests/  bench/  data/vanilla/<version>/   (extracted data, gitignored)
+tests/  bench/  data/vanilla/<version>/   (local compatibility metadata, gitignored)
 ```
 
 ### 6.2 Concurrency model (built for 1000+ players and large worlds)
@@ -388,44 +382,13 @@ Multi-year C++ projects live or die by conventions, so fix these in Phase 0:
 
 ## 7. Data pipeline
 
-Vanilla content is overwhelmingly **data**, and Mojang ships it to us for free inside every
-server jar: `data/minecraft/**` (registries, recipes, loot tables, tags, advancements,
-worldgen JSON, enchantments, damage types, …) plus `version.json` (protocol + dataVersion).
-(Recent downloads are bundler jars that nest the real server jar — the tool handles that
-automatically; see below.)
+### 7.1 Installed resources
 
-**Principle: content parity by construction.** If we load and execute Mojang's own data
-instead of hand-coding it, "100% of recipes/loot/tags/registries" is a solved problem on day
-one, and each new Minecraft release is mostly *regenerate data + fix mechanics diffs*.
-
-### 7.1 The `vanilla-data` tool (started — see `tools/vanilla-data/`)
-
-First real tool, in C++, as decided:
-
-1. Fetch the Mojang **version manifest** and select a version (`latest` default; 26.3 now),
-   then follow the per-version metadata link to the server download URL.
-2. Download the **server jar** over TLS (Mojang's sha1 is logged; byte-level verification is a
-   next-iteration item), or accept a local `--jar` path.
-3. Extract to `data/vanilla/<version>/`: `version.json` (protocol, dataVersion), the full
-   `data/minecraft/**` datapack tree, `pack.mcmeta` (when present), plus an `index.json` summary.
-4. (Next iterations) generate C++ lookup tables / headers from that data; diff two versions
-   to produce the "what changed" report that drives mechanics work after each Mojang release.
-
-**Verified on the first run (26.2, Sep 2026):** 8,527 data files (~9 MB) — advancements,
-recipes, tags, worldgen JSON, enchantments, damage types, loot tables, registries, plus a
-bundled `datapacks/` and server-side `assets/`. Two things this run taught us:
-
-- **Recent server downloads are bundler jars** (verified on both 26.2 and 1.21.11): the real
-  server (with `data/`) is nested at `META-INF/versions/<version>/server-<version>.jar`. The
-  tool detects and recurses into it automatically — never assume a flat jar.
-- **Never hardcode data folder names/paths**: the built-in datapack layout changed within
-  1.21.x (1.21.11 already has `loot_table`, `advancement`, `datapacks/`, `dialog`, `timeline`
-  instead of the older `loot_tables`/`advancements` trees). The engine must load whatever the
-  extracted data says is there.
-
-That same data, for each old version we support, becomes the source for the translation
-content maps in §5 (old registry dumps vs modern registry dumps). The tool is deliberately
-agnostic: extract any version, compare any two.
+The [server metadata reader](../tools/vanilla-data/README.md) reads a local
+server jar in memory and records compatibility numbers. The [native client](NATIVE-CLIENT.md#6-installed-resources)
+checks a live game installation and stores only an index of references and
+hashes. Neither workflow downloads the game or extracts a resource tree.
+Historical generator instructions that assume extracted game files are obsolete.
 
 ### 7.2 What is *not* data (the real work)
 
@@ -478,19 +441,26 @@ Three products, one roadmap. Decided order: **own native API first → converter
 
 ### 9.2 Phase: own native plugin API (+MC SDK)
 
-- **ABI:** stable, versioned **C ABI** (exported functions + structs) with a C++ header
-  wrapper for ergonomics. Plugin binaries compile once and run across engine versions —
-  the API is decoupled from the MC *content* version (a plugin for the 26.x engine keeps
-  working after 26.5 data refresh).
+The implemented SDK scope and its checks are defined in
+[`NATIVE_SDK.md`](NATIVE_SDK.md); broader ecosystem/platform acceptance is tracked
+in [`PLUGIN_ACCEPTANCE.md`](PLUGIN_ACCEPTANCE.md).
+
+- **ABI:** stable, versioned **C ABI** with an optional C++ header wrapper.
+  Complete original fields retain their layout under ABI 1, and new fields are
+  appended. A module guards appended features with the host's `struct_size`.
+  Content-data refreshes do not themselves change this ABI; retained prior-host
+  execution checks one guarded consumer, rather than promising every binary on
+  every engine version.
 - **Surface:** lifecycle (`on_load`/`on_enable`/`on_disable`), typed **events** (player,
   block, entity, world, server) with cancel/skip semantics, **commands** + command tree
   registration, **scheduler** (sync/async/after-ticks), **permissions** (provider interface
   with defaults), **config** (TOML/JSON), world/entity/player accessors over the core API,
   metadata, and a plugin manifest (`+mc-plugin.toml`).
-- **Threading contract (critical):** events fire on defined threads (mostly the owning
-  region's tick thread or a designated main); the SDK never lets a plugin corrupt the sim.
-  We document and enforce: sync plugins = safe; plugins that want to do blocking work use the
-  async API.
+- **Threading contract:** callbacks run on documented host/session/worker
+  threads. The host copies snapshots, queues session-owned mutations, checks
+  inputs and drains callbacks before unload. Plugin state still requires
+  synchronization, and native memory errors or nonreturning callbacks can crash
+  or stall the process. Blocking work belongs on the async API.
 - **Security:** native code is trusted (server-owner's choice, like every native game
   extension). For untrusted third parties, the WASM host (§9.5) is the sandboxed path.
 - **Ecosystem:** template repo, examples, docs site, and a small stdlib (economy/chat/homes
@@ -528,8 +498,9 @@ Architecture blueprint = **PatchBukkit's proven design** (Pumpkin-MC/PatchBukkit
 
 - A **Java side** that reimplements the server-side Bukkit/Spigot/Paper API surface
   (`org.bukkit.*`, `io.papermc.paper.*`) over a narrow native bridge, and a **C++ side**
-  that hosts an embedded JVM **on its own dedicated thread** (the JVM is not thread-safe;
-  all JVM access serializes through one worker — PatchBukkit's key insight).
+  that hosts an embedded JVM **on its own dedicated thread**. Bridge calls serialize
+  through one worker so each JNI environment stays on its owning thread and the bridge
+  has one explicit execution order.
 - **FFI:** JNI for C++→Java; Java **FFM + Protocol Buffers** for Java→C++ (PatchBukkit's
   faster, type-safe choice). Protobuf `.proto` definitions generate both sides.
 - **Plugin loading:** discover jars, resolve inter-plugin dependencies (topological load
@@ -547,7 +518,16 @@ Architecture blueprint = **PatchBukkit's proven design** (Pumpkin-MC/PatchBukkit
   lookups cross the FFI in batches, not per-object calls.
 - **Success metric:** a curated **anchor-plugin catalog** (EssentialsX-class utilities,
   LuckPerms, WorldEdit-core flows, Vault/PlaceholderAPI-style APIs, CoreProtect, Multiverse-
-  class multiverse) green in CI on a real world. Anchor plugins *are* the spec for the bridge.
+  class multiverse) green in CI on a real world. Each catalog entry names the exact unmodified
+  JAR and pinned Paper API profile, records its declared dependencies/libraries, and proves
+  startup, enable/disable, representative API calls, event delivery plus cancellation,
+  command execution and suggestions, permissions, scheduler/thread behavior, persistence/config
+  access, and interaction with another anchor where applicable. A green catalog is a runtime
+  result from the real bridge; descriptor parsing, bytecode analysis, a private bridge-owned
+  entrypoint, or a converter report cannot substitute for it. Anchor plugins *are* the spec for
+  the bridge. NMS/reflection-heavy plugins are separate entries with explicit mapped coverage or
+  a precise unsupported reason; the catalog never treats a clean `api-version` field as proof of
+  compatibility.
 
 ### 9.5 Bonus phase: PumpkinMC plugin (WASM) compatibility
 
@@ -641,15 +621,13 @@ security budget (fuzzing, parser hardening, cache isolation) is most of the work
 
 ### 9.7 Later phase: launcher, mod delivery and isolated client packs
 
-+MC currently ships a server and a native plugin loader. It does **not** ship a launcher or
-companion client, and nothing in this repository downloads a mod. This section plans that
-product; the full design, proposed package schema, threat model and milestone gates are in
-[`MOD_DISTRIBUTION.md`](MOD_DISTRIBUTION.md).
-
-The long-term companion client is not a Java client: it is the native C++ binary planned in
-[`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). It has no JVM at runtime; a one-time preparation step
-may use the player's own Java installation to extract vanilla assets, exactly as Horizon's
-prepare step does. The launcher in 13B starts that native binary once it exists.
+The desktop launcher and command-line core install signed packages into
+per-server profiles. The native companion checks the profile on join and runs
+bounded presentation WASM. Operators publish signed `.pmcpack` exports at an HTTP(S)
+URL. Each export carries signed metadata and declared client content. Native
+libraries stay in the server's private `.pmcmod` archive.
+See [the launcher guide](PHASE13.md#2d-desktop-launcher), [client plan](NATIVE-CLIENT.md)
+and [distribution gates](MOD_DISTRIBUTION.md).
 
 The requirement is a server that can advertise a mod, a player who is prompted on join,
 automatic platform checking and download, and a client that stays simple. The design keeps
@@ -673,35 +651,51 @@ the ABI/engine range and resolves dependencies. A missing target or failed signa
 the plugin with a logged reason; the server and unrelated plugins still start. A foreign
 binary is never executed "to test" compatibility.
 
-**Join flow.** The launcher probes the server over the existing login-plugin channel
-(`plusmc:mods/v1`) and receives a small signed session manifest. It verifies the manifest,
-shows the pack's author, size, signature status, capabilities and required/optional mode,
-then downloads the bundle over HTTPS by hash, verifies every entry, installs atomically into
-a per-`host:port` profile, and launches the client. Declining an optional pack joins in
-vanilla-fallback mode; a required pack produces a clear disconnect message. A stock client
-cannot see the probe and is never sent an unsupported content id.
+**Join flow.** The launcher inspects an unsigned offer over `plusmc:mods/v1`.
+Desktop installation pins the reviewed revision and checks the archive bytes
+and signature against the chosen author key. Only the live companion acknowledges
+the verified profile. Optional content permits vanilla play. Required content
+produces a disconnect with the package label and launcher instructions.
 
-**Isolation.** Packs activate only after the handshake, only for that server profile, and
-are torn down on disconnect. Single-player and other servers start with the default/vanilla
-profile. There is no global mods directory, no cross-server config and no global renderer
-hook. Updates and rollback are per profile; a new signing key or expanded permissions
-always re-prompts.
+**Isolation.** Each address and port has a separate selection and revision history.
+The client discards presentation messages on disconnect. Single-player isolation
+and permission expansion prompts remain open.
 
-**Paper/Bukkit.** The JVM bridge remains a server-side plugin host. A Paper plugin that needs
-no custom client content still works with vanilla clients; one that wants a custom HUD or
-block must expose a client pack through the same manifest, not push a jar to the client.
-Native mods and Paper plugins can coexist; the launcher does not install Java.
+**Paper/Bukkit.** The planned JVM bridge is server-side. The current Java lifecycle prototype
+does not implement Bukkit/Paper APIs, so ordinary Paper/Bukkit jars do not execute. If a
+future Paper plugin needs custom client content, it must expose a client pack through the
+same manifest, not push a jar to the client. Native mods and Paper plugins may coexist once
+the Paper bridge is implemented; the launcher does not install Java.
 
-**Phasing.** 13A is the server-owned slice and can start after the native API: package
-format, packer/verifier, platform and signature gate, `--mods` loading and tests. 13A is
-landed: `plusmc-mod` packs, verifies and extracts signed packages, and the server's
-`--mods` path verifies, caches and loads them through the native plugin host
-(docs/MOD_DISTRIBUTION.md §0). 13B is a launcher alpha: profiles, prompt,
-download/cache/rollback, no custom rendering. 13C is the native companion client preview:
-headless protocol, prepared asset cache, native window/terrain renderer and the WASM host,
-after the WASM host (§9.5) and content manifest (§9.6); its full plan is
-[`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). 13D adds catalog trust, revocation, review and
-signed installers. None of 13B-13D should be promised as part of the server's 1.0.
+**Phasing.** 13A is the server-owned package slice; its packer, verifier, platform and
+signature gate, dependency checks and `--mods` loading path are implemented and tested
+(`docs/MOD_DISTRIBUTION.md` §0). The 13B desktop and CLI launchers cover review,
+download/cache/rollback and per-server profiles. A single-package advertisement may use a
+direct archive URL; multi-package advertisements require one `{sha256}` URL template, and
+the launcher verifies every archive before activating the complete set as one profile
+revision. The 13C preview includes a native window, terrain rendering and a
+limited WASM HUD. 13D supports signed local catalogs and revocation. Catalog
+operations, independent review and signed installers remain open.
+
+### 9.8 Current plugin and mod implementation status
+
+The roadmap's phase names do not mean every planned capability in a phase is complete.
+This checklist records the implemented slices and the remaining work that blocks a full
+compatibility claim:
+
+| Area | Implemented in this tree | Still incomplete |
+|---|---|---|
+| **Phase 6 — native C/C++ plugins** | Prefix-stable C ABI, installed C/C++ SDK/template, loader/lifecycle, documented event triggers and player pre-damage cancellation, formal typed command trees and suggestions, scheduler, bounded nested TOML/JSON config, revision-checked durability/enchantment inventory writes and persistence, examples, staged transactional reload/unload, signed package loading, numeric dependency constraints, and permission nodes/defaults with startup UUID/name overrides. Host, live gameplay and retained prior-host prefix checks provide executable evidence. | The global `ops.json` gate remains authoritative; permission overrides have no live edit commands or group/wildcard inheritance. Selectors, redirects, arbitrary component editing and mob pre-damage events are future extensions. Independent publisher, inspected Windows runtime, signed cross-release provenance and independent acceptance review remain unverified. See [`NATIVE_SDK.md`](NATIVE_SDK.md), [`PLUGIN_API.md`](PLUGIN_API.md) and [`NATIVE_API_COVERAGE.md`](NATIVE_API_COVERAGE.md). |
+| **Phase 7 — converter** | Analyzer, mapper, port scaffolds, local catalog and signed static report publishing are implemented. | A score/report is not runtime compatibility; generated ports still require human implementation and the catalog is not proof that a plugin runs. See [`PHASE7.md`](PHASE7.md). |
+| **Phase 8 — Pumpkin WASM** | Sandboxed core runtime, a live server host and a substantial subset of Pumpkin v0.2 interfaces/commands. | This is a partial WIT implementation, not general Pumpkin compatibility. Unbacked imports/shapes still trap; command requirement callbacks fail closed. See [`PHASE8.md`](PHASE8.md). |
+| **Phase 10 — Paper/Bukkit JARs** | Descriptor discovery/order, optional embedded JVM, and lifecycle callbacks for the private `PluginEntrypoint` contract. | Ordinary Paper/Bukkit JARs remain `NOT_ENABLED`: the API/FFI, event and command bridge, Maven resolution and anchor-plugin catalog are not complete. See [`PHASE10.md`](PHASE10.md). |
+| **Phase 13 — mod distribution** | Signed packages, server advertisements, desktop and CLI installation, rollback, companion WASM, local catalog and revocation. | Independent and cross-platform checks, catalog distribution and installer signing remain open. See [13B evidence](evidence/launcher-13b/README.md). |
+
+The native acceptance runner records the required test selection, executable/source hashes,
+CTest results and rejected skips in `docs/evidence/native-acceptance-current/report.json`.
+Repository fixture checks do not establish independent publisher compatibility or change
+the partial and blocked statuses in [`PLUGIN_ACCEPTANCE.md`](PLUGIN_ACCEPTANCE.md).
+An independent verifier must rerun the exact command before a release claim.
 
 ---
 
@@ -761,23 +755,28 @@ The Parity Suite is the definition of "vanilla." Strategy:
    path in a scratch copy, rebuilds, and runs the Tier-B gate, and a probe counts
    only when the gate fails *and* the traceback's step and the assertion both
    match what it claims to break — a revert whose blast radius is wider reads
-   OFF-TARGET rather than passing. Four of its eleven probes are near misses that
-   keep the feature and move its number past the step's tolerance (`armor_near`
-   costs 1.495 where the pin allows ±0.01 around 1.424, the smallest error that
-   pin can see), and `noop` is a compiled but equal rewrite that has to leave the
+   OFF-TARGET rather than passing. Five of its thirteen probes are near misses
+   that keep the feature and move its number past the step's tolerance
+   (`armor_near` costs 1.495 where the pin allows ±0.01 around 1.424, the
+   smallest error that pin can see; `instant_amount` deals 5 points of instant
+   damage where the pin needs 6, and one point is all an integer pin can
+   resolve), and `noop` is a compiled but equal rewrite that has to leave the
    gate green, so a stale object cannot let a probe bite on the previous probe's
    code. The whole tree is snapshotted once per run and every restore works from
    those bytes, so a file another session edits mid-sweep is named at the end
-   instead of turning an honest restore into DIFFERS. A sweep is a coffee break,
-   not a unit test, so it is not under ctest; `tests/mutation_probe_test.py`
-   stubs the build and the gate and covers the sweep's own contract — the
-   mid-run note, the silence without it, and the byte-identical restore — in CI.
-   Run on this tree: all eleven probes as expected (the near miss at 1.495 bit,
-   the no-op stayed green to step 24).
+   instead of turning an honest restore into DIFFERS. The scratch tree lives in
+   the user cache (`$XDG_CACHE_HOME/plusmc-probe`) rather than under `$TMPDIR`,
+   where a cleaner would reap it, so the build one sweep pays for is still there
+   for the next. A sweep is a coffee break, not a unit test, so it is not under
+   ctest; `tests/mutation_probe_test.py` stubs the build and the gate and covers
+   the sweep's own contract — the mid-run note, the silence without it, and the
+   byte-identical restore — in CI. Run on this tree: all thirteen probes as
+   expected (the near miss at 1.495 bit; the `instant` pair failed step 3b with
+   "instant damage must take health off the bar" reporting a bar refilled to
+   20 of 20, and with "Instant Damage I is 6 points: 14.8333 -> 9.8333"; the
+   no-op stayed green to step 24).
 
-The oracle/parity harness reuses `tools/vanilla-data` to fetch the exact vanilla server jar
-for the canonical version — vanilla is the control in every diff, and the fetch tool is
-already built.
+The parity harness must use a locally installed server as its control.
 
 Coverage numbers are reported per Tier on every PR merge — the "nearly 100% vanilla" claim
 in marketing must quote these numbers.
@@ -797,20 +796,20 @@ not just logic.
 
 | # | Phase | Outcome / gate (definition of done) | Size |
 |---|---|---|---|
-| 0 | **Data pipeline** ✅ | `vanilla-data` tool extracts a full dataset for the current release; CI runs it. Repo conventions, license, CI. | S |
+| 0 | **Data pipeline** ✅ | `vanilla-data` reads a local jar and emits compatibility metadata. CI uses synthetic jars. Repo conventions, license, CI. | S |
 | 1 | **Network core** | Latest client (26.x) completes handshake/auth (online+offline), joins an empty world, moves, chats, sees other players; clean disconnect; fuzz-safe packet layer; T0 codec architecture in place with data-driven packet tables. | L |
 | 2 | **World & blocks** | Modern Anvil read/write round-trips (incl. sections/palettes/heightmaps); world loads/saves; chunk streaming; block place/break with states; day/night; drops; basic commands (gamemode, tp, give, time); hosting-panel compatibility (vanilla `server.properties` / `eula.txt` / `whitelist.json` / `ops.json` handling). Survival loop A starts. | XL |
 | 3 | **Content depth** | All block/item registries from data; inventories, containers, crafting (recipe engine), furnaces, XP/levels, death/respawn; combat/damage/armor basics; hunger; status effects; enchantment table basics. **Gate: Tier A green.** | XL |
 | 4 | **Mechanics depth** | Redstone system, fluids, pistons, TNT, projectiles; full combat (crits, shields, knockback, elytra); mobs: hostile + passive + breeding + villagers/trading; spawning rules; advancements/statistics/scoreboards; structures & worldgen engine reading vanilla JSON (density functions etc.). **Gate: Tier B green, Tier C ≥ 90% measured.** | XXL (the marathon) |
 | 5 | **Scale & ops** | Region-based sim parallelized; 1000-player soak tests; proxy forwarding; autosave/backups; ops tooling; perf targets (§8) met in CI. | XL |
-| 6 | **Native plugin API v1** | +MC SDK, loader, events/commands/scheduler/permissions, examples, docs; 5+ seed plugins; ABI stability policy adopted. | L |
-| 7 | **+MC Converter v1** | Analyzer + mapper + port scaffolds + Verified catalog shell; reports for top-100 popular plugins published. | L |
-| 8 | **Pumpkin-WASM compat** | Host the same `.wasm` plugins as Pumpkin (pinned WIT). *Can slip; ecosystem adapter.* | M–L |
+| 6 | **Native plugin API v1** | +MC SDK, loader, events/commands/scheduler/permissions, examples, docs; 5+ seed plugins; ABI stability policy adopted. Gate: the frozen C ABI, lifecycle, dependency/version checks, event cancellation, command registration/execution, permission nodes/providers and command enforcement, scheduler, config/data access, unload/reload, and documented thread rules each have an executable fixture or integration test; any unsupported surface is listed in `PLUGIN_API.md`. | L |
+| 7 | **+MC Converter v1** | Analyzer + mapper + port scaffolds + Verified catalog shell; reports for top-100 popular plugins published. Gate: every report identifies API/NMS/reflection use and tested target versions; generated scaffolds build; catalog entries include evidence and are never described as runtime compatibility unless a runnable test proves it. | L |
+| 8 | **Pumpkin-WASM compat** | Host the same `.wasm` plugins as Pumpkin (pinned WIT). Gate: the pinned component package, all claimed backed imports, lifecycle, commands, events, async callbacks, and failure paths pass live-server tests; unsupported imports and known gaps remain explicit. *Can slip; ecosystem adapter.* | M–L |
 | 9 | **Legacy clients** | Translation tiers rolled out newest→oldest: T1→T2→…→T9 (1.8). Each tier ships with its client-era content maps, feature policy, and a protocol test suite. Priority order respects use-cases (PvP → reach T9 early, but only after engine maturity allows). | XL per tier group |
-| 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. | XXL |
+| 10 | **JVM bridge (Paper .jar plugins)** | PatchBukkit-style bridge + anchor-plugin catalog green (see §9.4). Converter v2 targets the bridge. Gate: on the pinned supported Paper API profile, unmodified third-party Bukkit/Spigot/Paper JARs load and enable in a real server process with dependency ordering and runtime Maven libraries; lifecycle, representative Bukkit/Paper API calls, event delivery and cancellation, commands, permissions, scheduler/threading, config/data access, inter-plugin calls, reload/disable, and failure isolation are exercised by anchor-plugin tests. Java↔C++ FFI and protocol schemas are versioned and tested. NMS/reflection/bytecode-agent behavior is either mapped and tested for that profile or rejected with a precise analyzer reason; it is never implied by API metadata alone. Ordinary JARs remain `NOT_ENABLED` until every gate is green. | XXL |
 | 11 | **Hardening → 1.0** | Full fuzz/security pass, crash/leak soak, docs, packaging, upgrade story across data refreshes; 1.0 = §3.1 criteria. | L |
 | 12 | **Server-driven content** (post-1.0) | A session content manifest, a SHA-256-verified asset cache, data-driven block/entity registries, typed server-set presentation parameters, and sandboxed server-side Lua — custom content without a per-pack client mod, and never an executable payload on the wire (§9.6). | XXL |
-| 13 | **Companion launcher & mod delivery** (post-1.0) | Signed `.pmcmod` packages with per-host native server modules and optional WASM client packs; a server gate for OS/architecture, ABI, engine, signature and dependencies; a launcher that prompts, verifies, caches, rolls back and activates a pack only for one server; a sandboxed companion client. Native server code is never downloaded to clients; Paper/Bukkit jars stay server-side (§9.7). | XXL |
+| 13 | **Companion launcher & mod delivery** (post-1.0) | Signed `.pmcmod` packages with per-host native server modules and optional WASM client packs; a server gate for OS/architecture, ABI, engine, signature and dependencies; a launcher that prompts, verifies, caches, rolls back and activates a pack only for one server; a sandboxed companion client. Gate: package signatures, hashes, dependency resolution, platform/ABI rejection, atomic install/rollback, per-server isolation and required/optional join behavior are tested end to end. Native server code is never downloaded to clients; Paper/Bukkit jars stay server-side (§9.7). | XXL |
 | 14 | **Native C++ client** (post-1.0) | Standalone C++20 client with no JVM at runtime: one-time vanilla asset/data preparation, generated protocol tables, native window/terrain/entity rendering, inventory and interaction, chat/UI, local native mods, and a launcher that starts native code. Canonical 777 first, then T1 774; Java mods are explicitly unsupported. Architecture and gates: [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md). | XXL |
 
 Status: **Phase 0 ✅ complete.** **Phase 1 in progress (last stretch)** — status/ping and the
@@ -1075,17 +1074,15 @@ loot and experience entities, the queued player half, a real placement and dig
 with one allowed and one denied of each, a real bucket pickup and filled-bucket
 placement and a denied and allowed TNT priming through `/itemguard`, the join
 welcome and leave log, the original host-table prefix, the wrong-ABI refusal
-and a bad `--plugins` path refusing the start. The honest
-limits (inventory writes are queued and components are not exposed, entity
-writes are by id with no components or rotation, damage and teleport for a
-player are queued, despawn is a discard and cannot remove a player, join/leave
-are non-cancelable notifications, block events cover player block-item
-placements and completed digs rather than explosions, item use covers buckets
-and flint and steel rather than the unmodelled use-on items,tracking re-pairs on the next tick, dependency names carry no version ranges,
-config is flat with runtime writes, async work has one worker and no timeout,permissions are operator levels only, reloads are command-driven and per plugin
-(dependents first), ABI 1 is machine-checked
-promise until a second engine version loads a first-version plugin) are written
-in `docs/PLUGIN_API.md`. Slice 15 appended the **entity-death event**:
+and a bad `--plugins` path refusing the start. The current limitations are
+recorded in `docs/PLUGIN_API.md`: inventory and player writes are queued;
+entity writes expose a bounded field set; block events cover player actions;
+async work uses one worker; permission overrides are startup-loaded; and
+reload is command-driven with dependents retired first. Later SDK additions
+provide formal command trees, nested config, bounded stack components and
+player pre-damage cancellation. Retained old/new host evidence and the
+remaining platform/ecosystem qualifications are in
+`docs/NATIVE_API_COVERAGE.md`. Slice 15 appended the **entity-death event**:
 `PMC_EVENT_ENTITY_DEATH` fires once per mob death, after kill credit, loot and
 orbs are resolved, carrying the dead id, registry type, death position and the
 credited killer; it is a notification (not cancelable) and runs on the thread
@@ -1127,8 +1124,14 @@ with the same key/value rules as the reader. The example's
 `ctest -R plugin-load` round-trips them, changes a key's type, refuses an
 invalid key, checks the rewritten file and restarts the server to prove the
 values are re-read. Slice 21 appended the **runtime lifecycle**: `/plugins`
-lists the loaded plugins, `/plugins reload <name>` disables, unloads, re-reads
-the manifest and config and opens the module again, and `/plugins unload
+lists the loaded plugins, `/plugins reload <name>` validates the manifest and
+config, then loads and enables a staged candidate while the installed plugin
+continues serving callbacks. Candidate registrations stay private until
+commit. Validation, module-load or enable failure preserves the installed
+instance, its registrations and its in-memory config. On success, commit
+retires the original, drains its callbacks and removes its registrations and
+work before publishing the replacement. Arbitrary lifecycle writes to shared
+data, world state or external systems cannot be rolled back. `/plugins unload
 <name>` closes one plugin. The work is queued by the command and applied at
 the end of a tick, where the tick thread is outside every plugin callback; a
 retiring plugin refuses new dispatches, the unload waits for the handlers
@@ -1301,7 +1304,7 @@ gamemode, time and boolean values, item/block/registry ids, coordinates and
 online-player/entity selectors. Plugin suggestion tooltips are serialized into the
 suggestion packet's component field.
 
-**Phase 8 command surface completed.** Both v0.2 command exports are hosted: the
+**Phase 8 command surface is mostly landed.** Both v0.2 command exports are hosted: the
 callback form and the async stackful form that reports through `task.return`. Every
 argument type the runtime can produce is advertised with a real parser id and property
 payload (`difficulty` as a single-word string, the only type this revision has no
@@ -1311,6 +1314,13 @@ end — a `/asyncprobe` command whose guest returns through `task.return` execut
 reaches the player — and asserts the advertised parser id and payload length for
 integer, string (both kinds), entity, score holder, resource and time arguments, the
 built-in name collision, and the node cap.
+Command nodes may register `require-with-handler-id`, but the live dispatcher still
+fails closed with `Command requirement handlers are not supported` instead of invoking
+that callback. The bounded-integer dispatch case passes in the focused
+`wasm-server` fixture; one earlier broad run observed an intermittent assertion
+before that check, so the full selection should be rerun when the surrounding
+plugin gates change. This requirement limitation remains explicitly covered by
+the live test.
 
 **Phase 9 started — T1 status, 1.21.11 login/configuration and play entry.** The tier
 table maps release protocols to T0/T1 and classifies the rest as unsupported. Status
@@ -1363,32 +1373,37 @@ consumed, a break is instant with no drop, and `/gamemode survival` makes the
 same write a no-op. The creative arm runs after the weather window, so a
 longer session cannot turn the rain check flaky.
 
-**Phase 10 started — the JVM bridge's plugin front end.** Nothing can be enabled
-in an embedded JVM before the host knows which jars exist, what each declares and
-in which order they may be enabled, so that half landed first
-(`src/bridge/plugin_loader.*`, `docs/PHASE10.md`). It discovers every `*.jar` in
-a plugins directory, reads `plugin.yml` / `paper-plugin.yml` through the bounded
-ZIP reader (identity, `api-version`, `load`, `depend`, `softdepend`, `loadbefore`,
-`libraries`, and Paper's nested `dependencies:` block), and produces a
-reproducible enable order: a duplicate name refuses the later jar, a missing or
-refused hard dependency refuses its dependents by name, a hard cycle is refused
-with the cycle spelled out, and `softdepend`/`loadbefore` only order with a
-soft-cycle broken by name and a warning. Library coordinates travel with their
-plugin for the host to resolve and a malformed one is warned about by name.
-`ctest -R bridge-loader` drives `plusmc-bridge-plan plan <dir>` over real jars
-built in Python — no JDK, no plugin binaries, no fixtures. Slice 2 puts that
-same plan on the server's startup path: `--bridge-plugins <dir>` (default
-`<config-dir>/plugins`, the folder Bukkit itself uses) makes boot log the enable
-order, every refusal by name and the declared Maven libraries, while a refused
-plugin is logged and the server keeps serving — Bukkit's own behaviour, and the
-plan the JVM host will consume. An explicit flag that is not a directory refuses
-to boot under the same typo rule as `--plugins`/`--wasm-plugins`;
-`ctest -R bridge-startup` drives the real binary for the good set, a missing hard
-dependency, a duplicate name, a corrupt jar and the typo rule. Still blocked, with
-the missing artifact named in `docs/PHASE10.md`: the embedded JVM and JNI host
-need a JDK, the FFM/protobuf contract needs `protoc`, runtime library resolution
-needs network egress and a repository, and the anchor catalog needs the
-third-party anchor jars supplied to CI. That is Phase 10's artifact boundary.
+**Phase 10 started — plugin planning and the optional JVM host.** Slices 1–2
+(`src/bridge/plugin_loader.*`, `docs/PHASE10.md`) discover plugin JARs, read
+`plugin.yml` / `paper-plugin.yml` through the bounded ZIP reader and produce a
+reproducible enable order with named refusals for duplicate names, missing hard
+dependencies and hard cycles. Soft dependencies and `loadbefore` order with
+warnings for cycles. `--bridge-plugins <dir>` (default `<config-dir>/plugins`)
+puts this plan on the server's startup path; refused plugins are logged while
+the server continues. Library coordinates are checked and carried in the plan,
+but no libraries are fetched.
+
+Slice 3 now embeds a real JVM when explicitly requested with
+`--bridge-jvm <jdk-home>`. The dedicated worker creates the VM, loads the Java
+bridge through its own class loader, performs JNI ping round trips, drains
+accepted calls and destroys the VM on the same thread. The optional JDK 21+
+build produces `plusmc-bridge.jar` beside the executable;
+`--bridge-classpath <jar>` overrides its location. JVM startup failure refuses
+to open the listener, and Java teardown failures report a nonzero exit status.
+`bridge-loader`, `bridge-startup`, `bridge-java`, `bridge-jvm` and
+`bridge-jvm-startup` pass on macOS with JDK 25; the 11 native host cases and Java
+lifecycle harness also pass on JDK 21. A build with `PLUSMC_BRIDGE_JVM=OFF`
+passes the stub and loader gates. The native server sends the dependency-resolved
+plan and manifest metadata through JNI. Java now runs `onLoad` then `onEnable`
+in plan order, and `onDisable` in reverse order, only for code that implements
+the explicitly bridge-only `org.plusmc.bridge.api.PluginEntrypoint` contract.
+Per-plugin callback failures are reported without stopping later entries. The
+lifecycle test verifies ordering, failure isolation and cleanup. This interface
+is not Bukkit/Paper API support: ordinary Paper/Bukkit plugin code still does
+not execute. Next are pinning a Paper API profile, implementing its
+server-facing types and event/native contracts, Maven library resolution, then
+the real anchor-plugin catalog. The remaining work is recorded in
+`docs/PHASE10.md`; the embedded host is no longer blocked on a missing JDK.
 
 **Phase 11 started — hardening, first slice.** The security pass found a real
 amplification hole on the canonical play path: the 256-character bound on a
@@ -1485,9 +1500,9 @@ and `--mods` loading through the native plugin host) was already in the tree.
 The launcher itself needs a client binary to start, so this slice built the half
 that needs none: a server with verified packages and `--mods-url <absolute
 http(s)>` answers the login-plugin channel `plusmc:mods/v1` with a session
-manifest — id, version, archive SHA-256 and size, and the host/engine/API the
+manifest — id, version, client export SHA-256 and size, and the host/engine/API the
 package was actually verified for on this machine, plus the download URL and a
-required flag. The launcher answers `{"accept":true,"sha256":[…]}`; an optional
+required flag. The companion answers `{"accept":true,"sha256":[…]}`; an optional
 pack falls back to vanilla when the client declines or is a stock client
 (vanilla answers an unknown channel unsuccessfully), a required pack turns that
 into a `Login Disconnect` the player can read, and an accept that names another
@@ -1499,27 +1514,27 @@ boots the real server and drives every row: accepted, declined, silent, wrong
 hash, no `--mods-url` (no probe at all), and `ftp://`/credential-bearing/spaced
 URLs refusing to boot. Tracker: `docs/PHASE13.md`. The launcher core also
 landed: `plusmc-launch --host … --accept` probes the channel, lists what the
-server offers, downloads the archive over TLS (libcurl, redirects capped, the
-declared size as a hard ceiling), checks size and SHA-256 against the manifest,
+server offers, downloads over HTTP(S) with libcurl (three redirects and
+a 64 MiB limit per archive), checks size and SHA-256 against the manifest,
 runs the 13A preflight with an operator key, and extracts atomically into
 `<cache>/<host>_<port>/<sha256>` with a marker, so a second run is a cache hit
 with no HTTP request; a download that does not match its hash, a package whose id
 differs from the manifest's, or an unsigned package without a key is refused and
 leaves no profile, partial directory or archive behind. `ctest -R launcher` drives
-all of it against a real server and a real loopback HTTP server. That slice also
-closed a server-side gap: one `--mods-url` names one archive, so advertising more
-than one verified package now refuses to boot instead of advertising a set the
-URL cannot fulfil. The launcher then gained the player-visible flows: an
+all of it against a real server and a real loopback HTTP server. Multi-package
+delivery uses exactly one `{sha256}` token in `--mods-url`; the launcher substitutes
+each verified package digest, downloads and verifies every archive, and activates a
+single deterministic profile revision for the set. The launcher then gained the player-visible flows: an
 interactive prompt (install and play / play without mods / cancel, with required
 packs restricted to install or cancel), client launch with the selected profile
 and `PLUSMC_*` environment, activation only after the client exits 0, automatic
 retention of the previous revision when a launch fails, explicit `--rollback`,
-`--remove` with fallback to the newest remaining revision, and `--clear-cache`.
+`--remove` with fallback to an eligible verified revision, and `--clear-cache`.
 Two signed revisions sharing one `host:port` profile are exercised by
 `ctest -R launcher-flows`, including a real `plusmc-client` launch and a scripted
 failing launch; the original launcher test and `native-client` remain green.
-Remaining in Phase 13 is the companion client (13C) and catalog trust (13D),
-which need the Phase 14 renderer and a review process.
+The [desktop run](evidence/launcher-13b/README.md) also checks the signed
+companion HUD and a real server join. Catalog updates are still manual.
 
 **The translated item-component contract is now checked on both arms, and the
 idle tick is proven under sanitizers.** `t1-config` used to assert that every
@@ -1820,8 +1835,8 @@ plusmc/
 │  └─ plusmc-mod/               # §9.7 (future launcher-side helpers)
 ├─ src/                         # engine (grows from Phase 1; layout §6.1)
 ├─ src/modapi/                  # §9.7 (13A packer, verifier, extractor)
-├─ launcher/                    # §9.7 (Phase 13B, future; not in this repo yet)
-├─ client/                      # Phase 14 native C++ client (14A headless probe)
+├─ launcher/                    # §9.7 (Phase 13B desktop launcher and profiles)
+├─ client/                      # Phase 14 native C++ client and SDL renderer
 ├─ data/vanilla/<version>/      # extracted vanilla data (gitignored)
 ├─ tests/  bench/
 └─ .gitignore
@@ -1847,7 +1862,7 @@ configuration → play slices are tracked task-by-task in `docs/PHASE1.md`.
 3. **Plugin bridge complexity** (Phase 10). → Model on PatchBukkit's shipped architecture;
    anchor-plugin catalog as the spec; converter analysis reused.
 4. **Legality.** Copying Mojang internals would kill the project. → Clean-room rules in §2.3;
-   official mappings only; NOTICE-style attribution for shipped vanilla data.
+   keep game resources in the original installation.
 5. **Threading bugs & non-determinism** at 1000 players. → Region ownership + ordered
    cross-region messages from day one (§6.2); soak tests; determinism harness.
 6. **Single-owner burnout** (the real killer of ambitious OSS). → Small demoable milestones,
@@ -1891,9 +1906,7 @@ emotional.
    MIT OR Apache-2.0 (`LICENSE.PLUGIN-API`, texts vendored when the API lands in Phase 6).
 2. **1.8-mechanics era profiles** — ever? (See §13.2.) Default: no, document as future fork
    product.
-3. **Shipping extracted vanilla data** inside the binary/package vs fetching on first run vs
-   requiring a local jar (license + size). Pumpkin ships a NOTICE; we mirror that approach —
-   confirm terms per data type when we get there.
+3. **Resolved.** Require a local installation for all game resources. See section 2.3.
 4. **WASM as the *general* plugin runtime** (native .so for trusted, WASM for untrusted) vs
    native-only until Pumpkin-compat phase. Default: native-only for v1, WASM host at Phase 8.
 5. **Anchor-plugin list** for Phase 10 — pick with server-owner input when we're close.

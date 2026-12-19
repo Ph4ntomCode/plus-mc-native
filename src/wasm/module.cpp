@@ -1100,6 +1100,10 @@ bool safe_module_path(const std::string& text, std::filesystem::path* out) {
 
 } // namespace
 
+std::string module_digest(const std::vector<std::uint8_t>& bytes) {
+  return sha256_hex(bytes.data(), bytes.size());
+}
+
 ModuleReport inspect_module(const std::filesystem::path& path) {
   ModuleReport report;
   std::vector<std::uint8_t> bytes;

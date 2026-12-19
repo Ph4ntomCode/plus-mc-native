@@ -32,7 +32,7 @@ std::string already_locked(const std::filesystem::path& lock_path) {
 } // namespace
 
 std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path& dir,
-                                                    std::string* why) {
+                                                    std::string* why, Mode mode) {
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
   if (ec && !std::filesystem::is_directory(dir, ec)) {
@@ -52,15 +52,20 @@ std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path&
     return std::nullopt;
   }
   // Vanilla writes its dummy contents and forces them before it locks.
-  DWORD written = 0;
-  OVERLAPPED write_at{};
-  WriteFile(handle, kDummy, static_cast<DWORD>(kDummyBytes), &written, &write_at);
-  FlushFileBuffers(handle);
+  if (mode == Mode::Exclusive) {
+    DWORD written = 0;
+    OVERLAPPED write_at{};
+    WriteFile(handle, kDummy, static_cast<DWORD>(kDummyBytes), &written, &write_at);
+    FlushFileBuffers(handle);
+  }
   // `FileLock` is an exclusive lock over the whole file; Windows' equivalent
   // needs an OVERLAPPED, and FAIL_IMMEDIATELY is tryLock's non-blocking form.
+  // Shared readers omit LOCKFILE_EXCLUSIVE_LOCK, which still conflicts with an
+  // exclusive cache-wide lock.
   OVERLAPPED at{};
-  if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD,
-                  MAXDWORD, &at)) {
+  const DWORD flags =
+      LOCKFILE_FAIL_IMMEDIATELY | (mode == Mode::Exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+  if (!LockFileEx(handle, flags, 0, MAXDWORD, MAXDWORD, &at)) {
     CloseHandle(handle);
     if (why != nullptr)
       *why = already_locked(lock_path);
@@ -76,12 +81,15 @@ std::optional<DirectoryLock> DirectoryLock::acquire(const std::filesystem::path&
   }
   // Vanilla's order is write, force, lock — so the file exists and is durable
   // even when the lock below is refused (a second server overwrites the same
-  // three bytes, exactly as vanilla's create does).
-  const ssize_t wrote = ::write(fd, kDummy, kDummyBytes);
-  (void)wrote;
-  ::fsync(fd);
+  // three bytes, exactly as vanilla's create does). Shared lock files only
+  // need to exist; no data is written to the cache-wide reader lock.
+  if (mode == Mode::Exclusive) {
+    const ssize_t wrote = ::write(fd, kDummy, kDummyBytes);
+    (void)wrote;
+    ::fsync(fd);
+  }
   struct flock lock{};
-  lock.l_type = F_WRLCK;
+  lock.l_type = mode == Mode::Exclusive ? F_WRLCK : F_RDLCK;
   lock.l_whence = SEEK_SET;
   lock.l_start = 0;
   lock.l_len = 0; // to end of file: the whole-file lock FileChannel takes

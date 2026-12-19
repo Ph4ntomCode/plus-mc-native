@@ -1,0 +1,10 @@
+{"iterations":100000,"repeats":10,"warmup":5000,"cases":[
+{"listeners":1,"events":"10","target_callbacks":1,"callbacks":1000000,"cancelled":false,"median_ns_per_event":185.606,"p95_ns_per_event":191.386},
+{"listeners":8,"events":"10","target_callbacks":8,"callbacks":8000000,"cancelled":false,"median_ns_per_event":617.694,"p95_ns_per_event":622.327},
+{"listeners":64,"events":"10","target_callbacks":64,"callbacks":64000000,"cancelled":false,"median_ns_per_event":3732.98,"p95_ns_per_event":4158.16},
+{"listeners":256,"events":"10","target_callbacks":256,"callbacks":256000000,"cancelled":false,"median_ns_per_event":14790,"p95_ns_per_event":14946.8},
+{"listeners":1,"events":"1,2,3,10,11,12,20,21,30,40","target_callbacks":0,"callbacks":0,"cancelled":false,"median_ns_per_event":27.7781,"p95_ns_per_event":29.2425},
+{"listeners":8,"events":"1,2,3,10,11,12,20,21,30,40","target_callbacks":1,"callbacks":1000000,"cancelled":false,"median_ns_per_event":166.92,"p95_ns_per_event":172.359},
+{"listeners":64,"events":"1,2,3,10,11,12,20,21,30,40","target_callbacks":7,"callbacks":7000000,"cancelled":false,"median_ns_per_event":507.884,"p95_ns_per_event":519.134},
+{"listeners":256,"events":"1,2,3,10,11,12,20,21,30,40","target_callbacks":26,"callbacks":26000000,"cancelled":false,"median_ns_per_event":1655.09,"p95_ns_per_event":1676.14}
+]}

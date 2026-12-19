@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
-"""Mojang's data is borrowed, never taken: nothing may write into data/vanilla.
+"""Keep local game installations and server data read-only during wire tests.
 
-The extracted jars are gitignored (`.gitignore`: `data/vanilla/`), so a test that
-"caches" something by extracting into that tree quietly turns a local download
-into an undeclared fixture: the next machine's tree lacks it, and `git status`
-cannot tell you, because the whole tree is ignored.
-
-`install()` makes that class of bug loud where it happens instead of at review
-time. It hangs a PEP 578 audit hook off the interpreter, so it sees every
-Python-level write — `open`, `os.mkdir`, `shutil.copy`, a library's own cache —
-and raises `PermissionError` on a path under a watched root. The cost is a
-string prefix test per open, which does not measure next to the seconds a wire
-test spends booting a server; `wire_client` installs it on the repo's data root
-at import, so every wire test gets it without a line of its own.
-
-Preparing the tree is `tools/vanilla-data`'s job and it runs outside the tests.
-A test that wants a file from the tree copies it to a temporary directory first.
+Use synthetic fixtures for mutations. The Python audit hook catches filesystem
+writes and explicit copies from watched roots, including through shutil.
 """
 
 import os
@@ -29,7 +16,8 @@ _installed = False
 # something a mutating filesystem call acts on.
 _ONE_PATH = ("os.mkdir", "os.rmdir", "os.remove", "os.truncate", "os.chmod",
              "os.utime", "os.chown")
-_TWO_PATHS = ("os.rename", "os.replace", "os.link", "os.symlink")
+_TWO_PATHS = ("os.rename", "os.replace", "os.link", "os.symlink",
+              "shutil.copyfile", "shutil.copytree")
 
 
 def _root_containing(path):
@@ -55,8 +43,7 @@ def _opens_for_write(mode, flags):
 def _refuse(event, path, root):
     raise PermissionError(
         f"{path} is inside {root}, which holds Mojang's data and is borrowed "
-        f"read-only ({event}). Copy what you need into a temporary directory "
-        "instead of writing into the tree; see tests/vanilla_data_guard.py")
+        f"read-only ({event}). Use a synthetic fixture for mutation tests.")
 
 
 def _on_audit(event, args):
@@ -92,12 +79,16 @@ def install(root):
 
 
 def watch_repo():
-    """Guard this checkout's data root, when the machine has one.
-
-    Called from `wire_client`'s import, so a wire test never opts in and never
-    has to remember: the tree is either absent (nothing to protect, nothing
-    installed) or guarded for the life of the process.
-    """
-    root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
-    if root.is_dir():
-        install(root)
+    """Protect the checkout data and installed games when present."""
+    home = pathlib.Path.home()
+    roots = [pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla",
+             home / ".dawn/cache/minecraft", home / ".minecraft",
+             home / "Library/Application Support/minecraft"]
+    if os.environ.get("APPDATA"):
+        roots.append(pathlib.Path(os.environ["APPDATA"]) / ".minecraft")
+    if os.environ.get("PLUSMC_MINECRAFT_DIR"):
+        roots.append(pathlib.Path(os.environ["PLUSMC_MINECRAFT_DIR"]).expanduser())
+    for root in roots:
+        if root.is_dir():
+            install(root)
+            install(root.resolve())

@@ -26,19 +26,15 @@ table. The mappings and the jar are pinned by the release's version manifest
 what identify the classes inside the jar).
 
 Usage:
-    gen_t1_mob_metadata.py SERVER_JAR SERVER_MAPPINGS OUT_HEADER [--scratch DIR]
+    gen_t1_mob_metadata.py SERVER_JAR SERVER_MAPPINGS OUT_HEADER
 
-SERVER_JAR must be the inner `versions/<id>/server-<id>.jar` of the bundler (a
-plain `unzip data/vanilla/_cache/<id>.jar 'META-INF/versions/<id>/server-<id>.jar'`).
+Use the runnable server jar from an existing installation. javap reads it directly.
 """
 
 import argparse
-import os
 import re
 import subprocess
 import sys
-import tempfile
-import zipfile
 
 
 # The classes whose definitions matter, by their official (Mojang) names.
@@ -214,13 +210,7 @@ def main():
     parser.add_argument("jar")
     parser.add_argument("mappings")
     parser.add_argument("out")
-    parser.add_argument("--scratch", default=None)
     args = parser.parse_args()
-
-    # Scratch (the extracted obfuscated classes) belongs outside the tree: the
-    # header is the artifact, not a class dump.
-    scratch = args.scratch or os.path.join(tempfile.gettempdir(), "gen_t1_mob_metadata")
-    os.makedirs(scratch, exist_ok=True)
     mappings = parse_mappings(args.mappings)
 
     by_official = {entry["official"]: obf for obf, entry in mappings.items()}
@@ -232,18 +222,8 @@ def main():
             raise SystemExit(f"{name} is not in these mappings")
         obf_names[name] = by_official[name]
 
-    with zipfile.ZipFile(args.jar) as jar:
-        for obf in obf_names.values():
-            for entry in jar.namelist():
-                base = entry[:-len(".class")] if entry.endswith(".class") else None
-                if base is None:
-                    continue
-                leaf = base.split("/")[-1]
-                if leaf == obf or leaf.startswith(obf + "$"):
-                    jar.extract(entry, scratch)
-
     serializer_class = obf_names[SERIALIZER_CLASS]
-    serializers, raw_order = serializer_ids(javap(scratch, serializer_class), mappings,
+    serializers, raw_order = serializer_ids(javap(args.jar, serializer_class), mappings,
                                             serializer_class, obf_names[SERIALIZER_TYPE])
     print(f"serializer registration order: {len(raw_order)} serializers")
     print("serializer ids: " + ", ".join(f"{n}={serializers[n]}"
@@ -254,7 +234,7 @@ def main():
     printed = {}
     for name in ENTITY_CLASSES:
         obf = obf_names[name]
-        order, kind = defined_parameters(javap(scratch, obf), mappings, obf,
+        order, kind = defined_parameters(javap(args.jar, obf), mappings, obf,
                                          obf_names[BUILDER_CLASS], obf_names[PARAMETER_CLASS])
         print(f"{name}: {len(order)} values from the {kind}")
         printed[name] = order

@@ -13,9 +13,9 @@
 
 #include "world/worldgen_random.h"
 
-#include <openssl/evp.h>
-
 #include <cstddef>
+
+#include "core/md5.h"
 
 namespace mc::world {
 namespace {
@@ -43,16 +43,9 @@ WgSeed128 wg_upgrade_seed_to_128bit(uint64_t legacy_seed) {
 }
 
 WgSeed128 wg_seed_from_hash_of(std::string_view name) {
-  unsigned char digest[EVP_MAX_MD_SIZE];
-  unsigned int digest_len = 0;
-  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-  if (ctx == nullptr || EVP_DigestInit_ex(ctx, EVP_md5(), nullptr) != 1 ||
-      EVP_DigestUpdate(ctx, name.data(), name.size()) != 1 ||
-      EVP_DigestFinal_ex(ctx, digest, &digest_len) != 1 || digest_len < 16) {
-    EVP_MD_CTX_free(ctx);
+  uint8_t digest[16] = {};
+  if (!mc::core::md5_digest(name, digest))
     return {};
-  }
-  EVP_MD_CTX_free(ctx);
 
   // `Longs.fromBytes` reads each half big-endian.
   uint64_t lo = 0;

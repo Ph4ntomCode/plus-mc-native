@@ -19,7 +19,8 @@ Covered here:
   * a soft cycle being broken by name order with a warning, not a refusal;
   * a duplicate plugin name refusing the later jar;
   * `libraries` carried for the host and a malformed coordinate warned about;
-  * Paper's `dependencies: server: required/optional` block;
+  * Paper's legacy required/optional lists and current server/bootstrap
+    dependency sequence objects with required and BEFORE/AFTER ordering;
   * a jar with no manifest, a corrupt jar and a missing `name` each refused
     with their own reason, and non-jar files ignored.
 
@@ -217,6 +218,73 @@ def case_paper_manifest(cli: Path) -> None:
         print("PASS paper-plugin.yml's dependencies block orders like depend/softdepend")
 
 
+def case_paper_dependency_objects(cli: Path) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        paper = ("name: Paperish\n"
+                 "version: '2.0'\n"
+                 "main: com.example.Paperish\n"
+                 "dependencies:\n"
+                 "  server:\n"
+                 "    - name: Alpha\n"
+                 "      required: true\n"
+                 "      load: AFTER\n"
+                 "    - name: Zulu\n"
+                 "      required: false\n"
+                 "      load: BEFORE\n"
+                 "    - name: Yankee\n"
+                 "      required: false\n"
+                 "      load: OMIT\n"
+                 "    - name: Bravo\n"
+                 "      required: true\n"
+                 "      load: BEFORE\n"
+                 "    - name: OptionalMissing\n"
+                 "      required: false\n"
+                 "      load: AFTER\n")
+        make_jar(directory, "p.jar", paper, manifest_name="paper-plugin.yml")
+        make_jar(directory, "a.jar", plugin("alpha"))
+        make_jar(directory, "b.jar", plugin("bravo"))
+        make_jar(directory, "z.jar", plugin("zulu"))
+        make_jar(directory, "y.jar", plugin("yankee"))
+        output = run(cli, directory)
+        assert order(output) == "alpha, Paperish, bravo, yankee, zulu", output
+        assert not lines_starting(output, "refused: "), output
+        print("PASS Paper dependency objects preserve required flags and load direction")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        paper = ("name: MissingRequired\n"
+                 "version: '1.0'\n"
+                 "main: com.example.MissingRequired\n"
+                 "dependencies:\n"
+                 "  bootstrap:\n"
+                 "    - name: Absent\n"
+                 "      required: true\n"
+                 "      load: BEFORE\n")
+        make_jar(directory, "p.jar", paper, manifest_name="paper-plugin.yml")
+        output = run(cli, directory, expect=1)
+        assert order(output) == "(none)", output
+        assert any("requires 'Absent', which is not installed" in line
+                   for line in lines_starting(output, "refused: ")), output
+        print("PASS a missing required Paper dependency refuses the plugin")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        alpha = ("name: Alpha\nversion: '1.0'\nmain: com.example.Alpha\n"
+                 "dependencies:\n  server:\n    - name: Bravo\n"
+                 "      required: true\n      load: BEFORE\n")
+        bravo = ("name: Bravo\nversion: '1.0'\nmain: com.example.Bravo\n"
+                 "dependencies:\n  server:\n    - name: Alpha\n"
+                 "      required: true\n      load: BEFORE\n")
+        make_jar(directory, "a.jar", alpha, manifest_name="paper-plugin.yml")
+        make_jar(directory, "b.jar", bravo, manifest_name="paper-plugin.yml")
+        output = run(cli, directory, expect=1)
+        assert order(output) == "(none)", output
+        refused = lines_starting(output, "refused: ")
+        assert len(refused) == 2 and all("dependency cycle" in line for line in refused), output
+        print("PASS required Paper BEFORE cycles refuse all cycle members")
+
+
 def case_refusals(cli: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -255,6 +323,7 @@ def main() -> int:
     case_duplicate(cli)
     case_libraries(cli)
     case_paper_manifest(cli)
+    case_paper_dependency_objects(cli)
     case_refusals(cli)
     case_empty_directory(cli)
     print("bridge plugin loader: all checks passed")

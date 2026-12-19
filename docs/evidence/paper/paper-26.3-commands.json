@@ -1,0 +1,111 @@
+{
+  "schema": "plusmc.paper-commands.v1",
+  "recorded_at": "2026-12-12T18:13:21Z",
+  "host": {
+    "os": "Mac OS X 11.7.11 (x86_64)",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS"
+  },
+  "artifact": {
+    "project": "paper",
+    "version": "26.3",
+    "build": 273,
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_jar_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "bundled": false
+  },
+  "fixture": {
+    "name": "CommandsFixture",
+    "source": "repository CommandsFixture (not part of this commit)",
+    "manifest": "repository CommandsFixture paper-plugin.yml (not part of this commit)",
+    "api_version": "1.21.8",
+    "records": "one marker line per command callback"
+  },
+  "run": {
+    "gate": "bridge-commands (driver not part of this commit)",
+    "hold_ms": 20000,
+    "hold_observed_ms": 23314,
+    "boot_elapsed_ms": 20814,
+    "loaded_classes": 29824,
+    "registration_path": "registerCommand",
+    "lookup": "lookup:greet",
+    "command": {
+      "name": "greet",
+      "aliases": [
+        "hello"
+      ],
+      "permission": "fixture.greet",
+      "usage": "/greet <name>"
+    },
+    "executions": [
+      {
+        "args": "Alice",
+        "sender": "CONSOLE",
+        "label": "greet"
+      },
+      {
+        "args": "Bob",
+        "sender": "CONSOLE",
+        "label": "greet"
+      },
+      {
+        "args": "",
+        "sender": "CONSOLE",
+        "label": "greet"
+      }
+    ],
+    "tab": "tab:greet:",
+    "suggestions": [
+      "Alice",
+      "Bob"
+    ],
+    "legacy_exec": "legacy-exec:Carol:CONSOLE:legacygreet",
+    "legacy_suggestions": [
+      "Carol",
+      "Dave"
+    ],
+    "brigadier_registered": "brigadier-registered:Server thread",
+    "brigadier_exec": "brigadier-exec:CONSOLE",
+    "brigadier_in_bukkit_map": "true",
+    "stop_exit_ms": 3312,
+    "exit_code": 0,
+    "marker_lines": [
+      "enable:Server thread",
+      "command:registerCommand",
+      "command-name:greet:aliases=hello:permission=fixture.greet:usage=/greet <name>",
+      "legacy-registered:legacygreet",
+      "brigadier-registered:Server thread",
+      "probe:Server thread",
+      "lookup:greet",
+      "exec:Alice:CONSOLE:greet",
+      "dispatch:greet:true",
+      "exec:Bob:CONSOLE:greet",
+      "dispatch:alias:true",
+      "exec::CONSOLE:greet",
+      "dispatch:usage:true",
+      "tab:greet:",
+      "suggest-call:Alice,Bob",
+      "legacy-lookup:legacygreet",
+      "legacy-exec:Carol:CONSOLE:legacygreet",
+      "dispatch:legacy:true",
+      "legacy-tab:legacygreet:",
+      "legacy-suggestions:Carol,Dave",
+      "brigadier-exec:CONSOLE",
+      "dispatch:brigadier:true",
+      "brigadier-in-map:true",
+      "probe-done",
+      "disable:Server thread"
+    ],
+    "result": "PASS"
+  },
+  "verdict": "PROVEN: inside the in-process headless Paper boot, a Paper plugin registers a command through JavaPlugin#registerCommand with an alias, permission and suggestion callback; /greet Alice, /hello Bob and bare /greet execute; a legacy Bukkit Command registered in the command map executes and its tab completer returns suggestions end to end; and a Brigadier command registered through LifecycleEvents.COMMANDS dispatches through Bukkit.dispatchCommand. All three levels saved, no TCP listener existed, and the host controlled a clean stop. Paper plugins cannot declare commands in paper-plugin.yml: JavaPlugin#getCommand throws UnsupportedOperationException with that exact reason, so the fixture uses the documented Java paths. NOT PROVEN: permission denial for a non-op sender, client-side command-tree packets, and the native command bridge.",
+  "known_limits": [
+    "The fixture is compiled by the gate, not an upstream artifact; this is command-map evidence, not a catalog row.",
+    "Permission denial is not exercised: the console sender holds every permission, and a synthetic non-op CommandSender was not built.",
+    "Paper plugins do not support YAML command declarations; JavaPlugin#getCommand throws UnsupportedOperationException. The fixture registers commands in Java, which is Paper's documented path.",
+    "Brigadier suggestions and the client command tree are not tested; only dispatch of a registered Brigadier command is. The modern command's suggestion callback is called directly, while the legacy command proves end-to-end tab completion.",
+    "Paper's own tick loop and command dispatcher ran; the native command bridge is future work.",
+    "The host was shared with other build and Paper work; timings are indicative, not a quiet-machine benchmark.",
+    "The no-listener check covers TCP LISTEN sockets only, the same limit as bridge-headless-boot."
+  ]
+}

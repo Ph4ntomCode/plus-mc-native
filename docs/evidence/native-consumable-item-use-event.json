@@ -1,0 +1,62 @@
+{
+  "acceptance": "native PMC_EVENT_ITEM_USE from real golden-apple gameplay",
+  "arm_reply": "(consumable-event-probe) arm rc=0",
+  "armed_inventory_reply": "(consumable-event-probe) slot rc=0 item=minecraft:golden_apple count=1",
+  "assertions": [
+    "native fixture loaded and enabled",
+    "native inventory API equipped one golden apple in hotbar slot 0",
+    "PMC_EVENT_ITEM_USE dispatched the golden-apple payload to the native callback",
+    "real gameplay applied golden-apple Regeneration II and Absorption I",
+    "completed survival use emptied the one-item stack"
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/consumable_item_use_event_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-consumable-event-50dyz7c2/consumable-event-probe.dylib"
+  ],
+  "compiler": "/usr/bin/c++",
+  "compiler_version": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "consumed_inventory_reply": "(consumable-event-probe) slot rc=0 item= count=0",
+  "data_root": "/Users/zaid/other projects/plus-mc/data/vanilla",
+  "event_count": 1,
+  "event_log_line": "[info ] plugins: [consumable-event-probe] consumable-event-probe event player=AppleBot item=minecraft:golden_apple cancelable=0 block=<null>",
+  "fixture": "/Users/zaid/other projects/plus-mc/tests/fixtures/consumable_item_use_event_plugin.cpp",
+  "fixture_sha256": "f319016acf5c3d1ed5b27a5ec918c6132f6ad411ae507e82a071092ba4fe9ebd",
+  "golden_apple_effects": [
+    [
+      1,
+      9,
+      1,
+      100,
+      14
+    ],
+    [
+      1,
+      21,
+      0,
+      2400,
+      14
+    ]
+  ],
+  "manifest_sha256": "f9c67703e5d324d53cce6689685df93b8baa8b3f903da3f614c758513dcad606",
+  "module_sha256": "827303a8ba29f611b57d3d14111017025ac3525b63a251d661fa1b7b3d5c7775",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "server": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+  "server_exit_code": 0,
+  "server_log_sha256": "46d9963c13c0d9201d53b76d1e204588780a1c14080f00cd90429c8742be0ad4",
+  "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[info ] plugins: loaded consumable-event-probe 1.0.0 (2 commands, 1 listener) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-consumable-event-50dyz7c2/plugins/consumable-event-probe/consumable-event-probe.dylib\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-consumable-event-50dyz7c2/plugins\n[info ] plugins: enabled consumable-event-probe\n[info ] listening on 127.0.0.1:50521\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: AppleBot (offline)\n[info ] AppleBot joined the game (entity 1)\n[info ] plugins: [consumable-event-probe] consumable-event-probe event player=AppleBot item=minecraft:golden_apple cancelable=0 block=<null>\n[info ] AppleBot disconnected\n[info ] plugins: unloaded consumable-event-probe\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] bye\n",
+  "server_sha256": "41b0c1896ceacdcc4082c7910fda37901bf99b6bcb8824e0e772205c39bac78b",
+  "status": "passed",
+  "test_script": "/Users/zaid/other projects/plus-mc/tests/native_consumable_item_use_event_test.py",
+  "test_script_sha256": "5958257fed3f6d79745bce30c33b5f20ee325ae71296d0ec5a8d25a45ba6efce"
+}
