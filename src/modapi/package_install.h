@@ -329,29 +329,30 @@ bool install_package_path(const std::filesystem::path& staged,
   namespace fs = std::filesystem;
   std::error_code ec;
 #if defined(_WIN32)
-  const fs::path extended_staged = windows_extended_path(staged);
-  const fs::path extended_destination = windows_extended_path(destination);
-  staged = extended_staged;
-  destination = extended_destination;
+  const fs::path installed = windows_extended_path(staged);
+  const fs::path target = windows_extended_path(destination);
+#else
+  const fs::path& installed = staged;
+  const fs::path& target = destination;
 #endif
-  if (!recover_interrupted_install(destination, error))
+  if (!recover_interrupted_install(target, error))
     return false;
-  const fs::file_status status = fs::symlink_status(destination, ec);
+  const fs::file_status status = fs::symlink_status(target, ec);
   if (ec && ec != std::errc::no_such_file_or_directory) {
     *error = "cannot inspect package destination: " + ec.message();
     return false;
   }
   const bool exists = fs::exists(status); // Includes dangling symlinks.
   if (exists && !replace) {
-    *error = "destination already exists: " + destination.string();
+    *error = "destination already exists: " + target.string();
     return false;
   }
 
   fs::path backup;
   if (exists) {
-    if (!reserve_package_directory(destination, ".previous-", &backup, error))
+    if (!reserve_package_directory(target, ".previous-", &backup, error))
       return false;
-    rename(destination, backup / "package", ec);
+    rename(target, backup / "package", ec);
     if (ec) {
       *error = "cannot stage existing package for replacement: " + ec.message();
       fs::remove(backup, ec);
@@ -359,13 +360,13 @@ bool install_package_path(const std::filesystem::path& staged,
     }
   }
 
-  rename(staged, destination, ec);
+  rename(installed, target, ec);
   if (ec) {
     const std::string install_error = ec.message();
     *error = "cannot install package: " + install_error;
     if (exists) {
       std::error_code rollback_error;
-      rename(backup / "package", destination, rollback_error);
+      rename(backup / "package", target, rollback_error);
       if (rollback_error) {
         *error += "; rollback failed: " + rollback_error.message() +
                   "; previous package retained at " + (backup / "package").string();

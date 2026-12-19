@@ -18,7 +18,8 @@ from pathlib import Path
 from native_acceptance import (OUTPUT_ARGUMENTS, discover_tests, inspect_junit,
                                sha256, source_fingerprint)
 
-REQUIRED = ("plugin-loader", "plugin-c-abi", "plugin-native-worker-smoke")
+REQUIRED = ("plugin-loader", "plugin-c-abi", "plugin-native-worker-smoke",
+            "plugin-native-worker-hooks")
 OPTIONAL = ("plugin-native-cross-compiler",)
 
 

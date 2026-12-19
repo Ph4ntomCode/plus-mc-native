@@ -2912,6 +2912,15 @@ if(BUILD_TESTING)
                 ${CMAKE_CXX_COMPILER})
       set_tests_properties(plugin-native-worker PROPERTIES
                            LABELS "plugin;native;integration" TIMEOUT 120 RUN_SERIAL TRUE)
+      # A hook in the worker spawns a real child process. The host must kill
+      # that child when the hook exceeds the worker deadline and when the
+      # worker is cancelled at plugin shutdown.
+      add_test(NAME plugin-native-worker-hooks
+        COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_worker_test.py
+                $<TARGET_FILE:plusmc> --hooks ${CMAKE_CXX_COMPILER})
+      set_tests_properties(plugin-native-worker-hooks PROPERTIES
+                           LABELS "plugin;native;integration" TIMEOUT 120 RUN_SERIAL TRUE)
       add_test(NAME plugin-native-multi
         COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_multi_plugin_test.py
