@@ -573,6 +573,119 @@ inline bool portable_copy_tree(const std::filesystem::path& source,
 #endif
 }
 
+#if defined(_WIN32)
+// Test whether an existing file can be marked for deletion without changing
+// it. A loaded DLL can be moved with its parent directory but not deleted, so
+// replacement must refuse before the old package is renamed and partially
+// removed. SetFileInformationByHandle is loaded dynamically to keep the
+// header usable with MinGW's default _WIN32_WINNT guards.
+inline bool set_file_delete_disposition(HANDLE handle, bool delete_file,
+                                        std::error_code& ec) {
+  ec.clear();
+  using SetFileInformationByHandleFn = BOOL(WINAPI*)(HANDLE, int, void*, DWORD);
+  static const SetFileInformationByHandleFn set_info = [] {
+    const HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    if (kernel == nullptr)
+      return static_cast<SetFileInformationByHandleFn>(nullptr);
+    return reinterpret_cast<SetFileInformationByHandleFn>(
+        GetProcAddress(kernel, "SetFileInformationByHandle"));
+  }();
+  if (set_info == nullptr) {
+    ec = windows_error(ERROR_PROC_NOT_FOUND);
+    return false;
+  }
+  struct PortableFileDispositionInfo {
+    BOOLEAN DeleteFile;
+  };
+  static_assert(sizeof(PortableFileDispositionInfo) == sizeof(BOOLEAN),
+                "Windows file disposition layout changed");
+  PortableFileDispositionInfo disposition{};
+  disposition.DeleteFile = delete_file ? TRUE : FALSE;
+  constexpr int kFileDispositionInfo = 4;
+  if (!set_info(handle, kFileDispositionInfo, &disposition, sizeof(disposition))) {
+    ec = windows_error(GetLastError());
+    return false;
+  }
+  return true;
+}
+
+inline bool windows_file_deletable(const std::wstring& wide, std::error_code& ec) {
+  ec.clear();
+  const DWORD attrs = GetFileAttributesW(wide.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    const DWORD code = GetLastError();
+    if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
+      return true;
+    ec = windows_error(code);
+    return false;
+  }
+  if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+      (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    return true;
+  if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+    ec = windows_error(ERROR_ACCESS_DENIED);
+    return false;
+  }
+  HANDLE handle = CreateFileW(wide.c_str(), DELETE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    ec = windows_error(GetLastError());
+    return false;
+  }
+  // A file mapped as an image (a loaded DLL or EXE) can be opened for DELETE
+  // and renamed with its directory, but setting the delete disposition fails
+  // with ERROR_ACCESS_DENIED, matching later DeleteFileW behavior. Clear the
+  // disposition on the same handle before closing it so the probe never
+  // schedules the file for deletion.
+  bool cleared = false;
+  if (set_file_delete_disposition(handle, true, ec)) {
+    for (int attempt = 0; attempt != 3 && !cleared; ++attempt)
+      cleared = set_file_delete_disposition(handle, false, ec);
+  }
+  if (!cleared) {
+    if (!ec)
+      ec = windows_error(ERROR_ACCESS_DENIED);
+    CloseHandle(handle);
+    return false;
+  }
+  CloseHandle(handle);
+  return true;
+}
+#endif
+
+inline bool portable_check_tree_removable(const std::filesystem::path& path,
+                                          std::error_code& ec) {
+  ec.clear();
+#if defined(_WIN32)
+  PortablePathStatus status;
+  if (!portable_path_status(path, &status, ec))
+    return false;
+  if (!status.exists || status.symlink)
+    return true;
+  const std::wstring wide = windows_extended_path(path).wstring();
+  if (!status.directory)
+    return windows_file_deletable(wide, ec);
+  std::vector<PortableDirectoryEntry> entries;
+  if (!portable_list_directory(path, &entries, ec))
+    return false;
+  for (const PortableDirectoryEntry& entry : entries) {
+    if (entry.symlink)
+      continue;
+    if (entry.directory) {
+      if (!portable_check_tree_removable(entry.path, ec))
+        return false;
+    } else if (!windows_file_deletable(windows_extended_path(entry.path).wstring(), ec)) {
+      return false;
+    }
+  }
+  return true;
+#else
+  (void)path;
+  return true;
+#endif
+}
+
 inline void rename_package_path(const std::filesystem::path& source,
                                 const std::filesystem::path& target,
                                 std::error_code& error) {
@@ -860,6 +973,10 @@ bool install_package_path(const std::filesystem::path& staged,
 
   fs::path backup;
   if (exists) {
+    if (!portable_check_tree_removable(target, ec)) {
+      *error = "cannot replace package: existing package cannot be removed: " + ec.message();
+      return false;
+    }
     if (!reserve_package_directory(target, ".previous-", &backup, error))
       return false;
     rename(target, backup / "package", ec);
@@ -867,6 +984,21 @@ bool install_package_path(const std::filesystem::path& staged,
       *error = "cannot stage existing package for replacement: " + ec.message();
       std::error_code ignore;
       portable_remove(backup, ignore);
+      return false;
+    }
+    // Recheck after the rename so a file locked during the first check still
+    // refuses cleanly; the old package is still untouched and can be restored.
+    if (!portable_check_tree_removable(backup / "package", ec)) {
+      *error = "cannot replace package: existing package cannot be removed: " + ec.message();
+      std::error_code rollback_error;
+      rename(backup / "package", target, rollback_error);
+      if (rollback_error) {
+        *error += "; rollback failed: " + rollback_error.message() +
+                  "; previous package retained at " + (backup / "package").string();
+      } else {
+        std::error_code ignore;
+        portable_remove(backup, ignore);
+      }
       return false;
     }
   }
@@ -892,9 +1024,11 @@ bool install_package_path(const std::filesystem::path& staged,
 
   if (exists) {
     portable_remove_all(backup, ec);
-    if (ec)
+    if (ec) {
       *error = "package installed but previous package cleanup failed: " + ec.message() +
                "; previous package retained at " + (backup / "package").string();
+      return false;
+    }
   }
   return true;
 }

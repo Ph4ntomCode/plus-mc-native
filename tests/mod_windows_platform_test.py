@@ -215,9 +215,10 @@ def main():
         shutil.rmtree(extended(root / ("long_" + "a" * 70)))
         print("PASS Windows long-path extraction and replace")
 
-        # A loaded DLL inside the cache locks the directory on Windows: replacing
-        # must fail cleanly, leave the old install + data intact, and succeed
-        # after the DLL is unloaded.
+        # A loaded DLL inside the cache can be renamed with its directory but
+        # cannot be deleted. Replacing must refuse before touching the old
+        # install, leave the old install + data + DLL bytes intact, and succeed
+        # after the DLL is unloaded. The DLL is nested to exercise recursion.
         import ctypes
         cache = root / "locked-cache" / "entry"
         run([cli, "extract", package, "--out", cache, "--key", public], expect=0)
@@ -225,8 +226,10 @@ def main():
         (cache / "data" / "state.bin").write_bytes(b"runtime-state")
         system_dll = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "version.dll"
         assert system_dll.is_file(), system_dll
-        locked_dll = cache / "locked.dll"
+        locked_dll = cache / "nested" / "locked.dll"
+        locked_dll.parent.mkdir()
         shutil.copyfile(system_dll, locked_dll)
+        locked_digest = hashlib.sha256(locked_dll.read_bytes()).hexdigest()
         handle = ctypes.WinDLL(str(locked_dll))
         try:
             refused_proc = run([cli, "extract", newer, "--out", cache, "--key", public,
@@ -236,7 +239,9 @@ def main():
             info = json.loads((cache / ".plusmc-verified").read_text(encoding="utf-8"))
             assert info["id"] == "org.test.win", info
             assert (cache / "data" / "state.bin").read_bytes() == b"runtime-state"
-            assert locked_dll.is_file()
+            assert locked_dll.is_file(), "locked DLL was removed by refusal"
+            assert hashlib.sha256(locked_dll.read_bytes()).hexdigest() == locked_digest, \
+                "locked DLL bytes changed during refusal"
             assert not leftovers(cache), leftovers(cache)
         finally:
             ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(handle._handle))
@@ -246,8 +251,9 @@ def main():
         assert info["id"] == "org.test.win.new", info
         assert (cache / "data" / "state.bin").read_bytes() == b"runtime-state"
         assert not locked_dll.exists()
+        assert not locked_dll.parent.exists()
         assert not leftovers(cache), leftovers(cache)
-        print("PASS Windows DLL locking, rollback and post-unlock replacement")
+        print("PASS Windows nested DLL locking, refusal and post-unlock replacement")
 
     print("PASS Windows platform checks")
     return 0
