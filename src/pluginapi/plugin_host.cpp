@@ -198,7 +198,11 @@ struct LoadedPlugin {
         temporary_library.clear();
     }
   }
-  ~LoadedPlugin() { remove_temporary_library(); }
+  ~LoadedPlugin() {
+    // A Windows worker process keeps its module mapped until it is stopped.
+    process.reset();
+    remove_temporary_library();
+  }
 };
 
 struct Listener {
@@ -407,6 +411,10 @@ std::string plugin_sha256_hex(const std::vector<uint8_t>& bytes) {
   }
   return out;
 }
+
+#if defined(_WIN32)
+std::string windows_error_text(DWORD error);
+#endif
 
 // Read one regular file without following a symlink at the final component.
 // The bytes come from a single open handle; a path replacement after open
@@ -1143,9 +1151,18 @@ std::filesystem::path resolve_library(const std::filesystem::path& dir, const st
   return {};
 }
 
+#if defined(_WIN32)
+using StagedFileHandle = HANDLE;
+const StagedFileHandle kInvalidStagedFileHandle = INVALID_HANDLE_VALUE;
+#else
+using StagedFileHandle = int;
+const StagedFileHandle kInvalidStagedFileHandle = -1;
+#endif
+
 bool write_private_module_copy(const std::filesystem::path& source,
                                const std::vector<uint8_t>& bytes,
-                               std::filesystem::path* staged, std::string* error) {
+                               std::filesystem::path* staged, std::string* error,
+                               StagedFileHandle* module_handle) {
   namespace fs = std::filesystem;
   static std::atomic<uint64_t> sequence{0};
   const fs::path parent = source.parent_path().empty() ? fs::path(".") : source.parent_path();
@@ -1159,7 +1176,9 @@ bool write_private_module_copy(const std::filesystem::path& source,
     const fs::path target = parent / name;
 #if defined(_WIN32)
     const std::wstring wide = fs::absolute(target).wstring();
-    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+    // Share read access so the loader can open the file while this handle
+    // stays held; no write/delete sharing so no other handle can replace it.
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) {
       const DWORD code = GetLastError();
@@ -1182,7 +1201,15 @@ bool write_private_module_copy(const std::filesystem::path& source,
       }
       offset += wrote;
     }
-    CloseHandle(handle);
+    if (!ok) {
+      CloseHandle(handle);
+      std::error_code ignore;
+      fs::remove(target, ignore);
+      return false;
+    }
+    *module_handle = handle;
+    *staged = target;
+    return true;
 #else
     int flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
 #if defined(O_NOFOLLOW)
@@ -1214,6 +1241,7 @@ bool write_private_module_copy(const std::filesystem::path& source,
       offset += static_cast<std::size_t>(wrote);
     }
     ::close(fd);
+    *module_handle = kInvalidStagedFileHandle;
 #endif
     if (!ok) {
       std::error_code ignore;
@@ -1229,8 +1257,13 @@ bool write_private_module_copy(const std::filesystem::path& source,
 
 struct StagedModuleCleanup {
   std::filesystem::path path;
+  StagedFileHandle handle = kInvalidStagedFileHandle;
   bool keep = false;
   ~StagedModuleCleanup() {
+#if defined(_WIN32)
+    if (handle != INVALID_HANDLE_VALUE)
+      CloseHandle(handle);
+#endif
     if (!keep && !path.empty()) {
       std::error_code ignore;
       std::filesystem::remove(path, ignore);
@@ -3086,12 +3119,14 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
     }
   }
   std::filesystem::path staged_library;
-  if (!write_private_module_copy(source_library, module_bytes, &staged_library, &module_error)) {
+  StagedFileHandle staged_handle = kInvalidStagedFileHandle;
+  if (!write_private_module_copy(source_library, module_bytes, &staged_library, &module_error,
+                                 &staged_handle)) {
     mc::log::error("plugins: ", manifest.name, ": ", module_error);
     ++failed;
     return nullptr;
   }
-  StagedModuleCleanup staged_cleanup{staged_library};
+  StagedModuleCleanup staged_cleanup{staged_library, staged_handle};
   const std::filesystem::path library = staged_library;
   auto process = worker::create(api);
   LibraryHandle handle = nullptr;

@@ -1016,14 +1016,10 @@ int main(int argc, char** argv) {
     {
       mc::plugins::Host host;
       trust(host);
-      const fs::path forged = root / "forged-marker" / "pkg";
-      const std::string host_id = host_target();
-      write_file(forged / "+mc-plugin.toml",
-                 "name = \"greeter\"\nversion = \"1.0.0\"\napi = 1\nlibrary = \"server/" +
-                     host_id + "/greeter\"\n");
-      write_bytes(forged / "server" / host_id / "greeter.so", read_bytes(greeter));
-      write_file(forged / "mod.json",
-                 "{\"schema\":2,\"id\":\"org.forged\",\"name\":\"Forged\",\"version\":\"1.0.0\"}");
+      // Start from a genuinely signed extracted package, then replace only the
+      // marker. Verification of the signed archive/marker binding must refuse
+      // the forged marker rather than failing earlier on missing metadata.
+      const fs::path forged = make_dir(root / "forged-marker", "pkg", greeter, PackageSpec{});
       write_file(forged / ".plusmc-verified",
                  "{\"version\":2,\"id\":\"org.forged\",\"package_version\":\"1.0.0\","
                  "\"archive_sha256\":\"" + std::string(64, 'a') +
@@ -1196,13 +1192,11 @@ int main(int argc, char** argv) {
         }
       });
       bool attacker_loaded = false;
-      bool succeeded = false;
       for (int i = 0; i < 12; ++i) {
         mc::plugins::Host host;
         trust(host);
         std::string error;
         if (host.load_directory(dir.string(), &error) && host.plugin_count() == 1) {
-          succeeded = true;
           for (const auto& plugin : host.loaded_plugins())
             if (plugin.name != "greeter")
               attacker_loaded = true;
@@ -1213,7 +1207,6 @@ int main(int argc, char** argv) {
       swapper.join();
       write_bytes(module_path, original);
       check(!attacker_loaded, "module replacement race never loads substituted bytes");
-      check(succeeded || true, "module replacement race does not crash");
       bool temp_left = false;
       for (const auto& entry : fs::recursive_directory_iterator(dir))
         if (entry.path().filename().string().rfind(".pmc-load-", 0) == 0)

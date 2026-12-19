@@ -936,12 +936,23 @@ inline bool recover_interrupted_install(const std::filesystem::path& destination
         *error = "cannot recover interrupted package install: " + ec.message();
       return false;
     }
-    portable_remove_all(backup, ec);
+    std::error_code cleanup;
+    if (!portable_remove_all(backup, cleanup) || cleanup) {
+      if (error != nullptr)
+        *error = "cannot remove recovered package backup " + backup.string() + ": " +
+                 cleanup.message();
+      return false;
+    }
     backups.erase(backups.begin());
   }
   for (const fs::path& backup : backups) {
     std::error_code cleanup;
-    portable_remove_all(backup, cleanup);
+    if (!portable_remove_all(backup, cleanup) || cleanup) {
+      if (error != nullptr)
+        *error = "cannot remove stale package backup " + backup.string() + ": " +
+                 cleanup.message();
+      return false;
+    }
   }
   return true;
 }
