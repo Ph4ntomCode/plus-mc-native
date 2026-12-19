@@ -7,7 +7,7 @@ block's texture and light, drawn with a first-person camera whose position comes
 from the server's synchronise-position packet".
 
 This test drives the real `plusmc-client` window against a real `plusmc` server
-and checks the whole chain, with the client jar gone:
+and checks the whole chain, using the installed client jar:
 
   * the spawn chunk batch decodes off the wire (441 columns at view distance 10,
     or the square the server sends), each section's palette resolved to block
@@ -20,8 +20,7 @@ and checks the whole chain, with the client jar gone:
     north/south, 0.6 east/west, 0.5 bottom) — the tile, the face selection and
     the light are all visible in the pixels, not just in a counter;
   * two runs produce byte-identical images (no clock, no hash order);
-  * a run whose install directory does not exist still renders, which is the
-    proof that meshing reads the cache and nothing else.
+  * the installation remains available throughout the render.
 
 Run: world_mesh_test.py <plusmc-client> <plusmc>
 """
@@ -51,24 +50,29 @@ VERSION = "test-1"
 
 # One flat colour per block face the flat world shows. Solid colours make the
 # frame's own pixels identifiable: a sampled texel is the tile's colour, so a
-# terrain pixel is that colour times a face shade and nothing else.
-GRASS_TOP = (0x5A, 0xC8, 0x3C)
+# terrain pixel is that colour times a face shade and nothing else. Grass top
+# and water are greyscale masks like the real 26.3 textures, so the atlas's
+# runtime tint must turn them green and blue; the expected colours below are
+# mask x vanilla tint (0x91BD59 grass, 0x3F76E4 water), floored per channel.
+GRASS_MASK = (0x90, 0x90, 0x90)
+WATER_MASK = (0xB0, 0xB0, 0xB0)
+GRASS_TOP = (0x51, 0x6A, 0x32)   # 0x90 * 0x91BD59 / 255
+WATER = (0x2B, 0x51, 0x9D)       # 0xB0 * 0x3F76E4 / 255
 GRASS_SIDE = (0x9A, 0x6B, 0x40)
 DIRT = (0x86, 0x5A, 0x3C)
 STONE = (0x7F, 0x7F, 0x7F)
 BEDROCK = (0x30, 0x30, 0x30)
 SAND = (0xDB, 0xD3, 0xA0)
-WATER = (0x30, 0x50, 0xC0)
 
 BLOCK_TEXTURES = {
-    "block/grass_block_top.png": png(16, 16, solid(16, 16, GRASS_TOP + (0xFF,))),
+    "block/grass_block_top.png": png(16, 16, solid(16, 16, GRASS_MASK + (0xFF,))),
     "block/grass_block_side.png": png(16, 16, solid(16, 16, GRASS_SIDE + (0xFF,))),
     "block/dirt.png": png(16, 16, solid(16, 16, DIRT + (0xFF,))),
     "block/stone.png": png(16, 16, solid(16, 16, STONE + (0xFF,))),
     "block/bedrock.png": png(16, 16, solid(16, 16, BEDROCK + (0xFF,))),
     "block/sand.png": png(16, 16, solid(16, 16, SAND + (0xFF,))),
     "block/water_still.png": png(16, 64, b"".join(
-        solid(16, 16, WATER + (0xFF,)) for _ in range(4))),
+        solid(16, 16, WATER_MASK + (0xB4,)) for _ in range(4))),
 }
 
 # Vanilla's face brightness, the factors the mesher bakes into each quad.
@@ -97,6 +101,8 @@ def make_install(root: Path) -> None:
     (root / "assets" / "indexes").mkdir(parents=True, exist_ok=True)
     (root / "assets" / "indexes" / f"{INDEX_ID}.json").write_text(
         json.dumps({"objects": objects}))
+    from asset_cache_test import write_profile
+    write_profile(jar, root / "assets/indexes" / f"{INDEX_ID}.json")
 
 
 def wait_listening(proc, log, timeout=60):
@@ -168,10 +174,7 @@ def main() -> int:
         prepared = json.loads(made.stdout)
         assert prepared["ok"] is True, prepared
         print(f"  prepared {prepared['files']} files into {cache}")
-        # The install (jar and store) is gone from here on: the client cannot
-        # read a texture or a chunk from it, which is the jar-absence proof.
-        shutil.rmtree(install)
-        gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
+        installed_env = {"PLUSMC_MINECRAFT_DIR": str(install)}
 
         # The server's own client-config assets: without them it disconnects
         # every client during configuration (the relay tests pass the same tree).
@@ -198,7 +201,7 @@ def main() -> int:
             for attempt in range(2):
                 made = run_client(client, ["--world-smoke", str(image), "--host", HOST,
                                            "--port", str(port), "--cache", str(cache),
-                                           "--frames", "2", "--json"], gone)
+                                           "--frames", "2", "--json"], installed_env)
                 assert made.returncode == 0, (made.returncode, made.stdout, made.stderr)
                 first_report = report
                 if os.environ.get("PLUSMC_WORLD_DEBUG"):

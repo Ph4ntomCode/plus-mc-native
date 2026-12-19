@@ -4,6 +4,7 @@
 // writer over `worldgen_structure_piece_table.h`. See the header for the
 // slice's boundary and docs/PHASE4.md for what is pinned against the 26.2
 // server.
+#include "world/installed_templates.h"
 #include "world/worldgen_structure_piece.h"
 #include "world/worldgen_chest_facing.h"
 
@@ -17,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -827,12 +829,13 @@ const char* reoriented_chest_facing(const Chunk& chunk, int32_t local_x, int32_t
 uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rotation, int32_t x,
                         int32_t y, int32_t z, int64_t world_seed, bool ignore_air,
                         bool apply_waterlogging, uint8_t mirror = 0, bool markers_at_cell = false) {
-  if (templ.palette_count == 0)
+  const auto& layout = installed_piece(templ);
+  if (layout.palettes.empty())
     return 0;
   WgLegacyRandom palette_random(wg_mth_get_seed(x, y, z));
   const uint32_t palette_index =
       static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
-  const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
+  const auto& palette = layout.palettes[palette_index];
 
   const int32_t base_x = chunk.x * 16;
   const int32_t base_z = chunk.z * 16;
@@ -848,10 +851,9 @@ uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rot
   };
   std::vector<ChestMarker> chest_markers;
   std::vector<std::tuple<int32_t, int32_t, int32_t>> air_markers;
-  for (uint32_t i = 0; i < templ.block_count; ++i) {
-    const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
+  for (const WgPieceBlock& block : layout.blocks) {
     const WgState& state =
-        kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+        kWgPieceStates[palette[block.state]];
     const XZ offset =
         rotate_pivot(block.x, block.z, rotation, templ.pivot_x, templ.pivot_z, mirror);
     const int32_t world_x = x + offset.x;
@@ -1237,10 +1239,199 @@ const char* wg_reoriented_chest_facing(const Chunk& chunk, int32_t local_x, int3
   return reoriented_chest_facing(chunk, local_x, y, local_z);
 }
 
+namespace {
+
+// The height-only cache is shared by every structure application on every
+// worker thread: `WgGeneratedHeights` used to rebuild (and then throw away)
+// full noise-stage chunks per caller, several times for the same columns —
+// every structure family scans its own source window and reads the same noise
+// columns. A noise column's two distinct heightmap answers (top non-air and
+// top motion-blocking, i.e. excluding water/lava) are all structures read, so
+// cache those two 256-entry arrays instead of a 24-section `Chunk` (~100 KiB).
+//
+// The key carries the seed, the density-table address and the chunk position.
+// The value is a pure function of the generator's seed and table, so it is
+// safe to share across generator instances and worker threads. The cache is
+// bounded because streaming generation can visit a wide area.
+struct NoiseHeightKey {
+  int64_t seed = 0;
+  const WgDensityTable* table = nullptr;
+  int32_t chunk_x = 0;
+  int32_t chunk_z = 0;
+  bool operator==(const NoiseHeightKey&) const = default;
+};
+
+struct NoiseHeightKeyHash {
+  size_t operator()(const NoiseHeightKey& key) const noexcept {
+    uint64_t h = static_cast<uint64_t>(key.seed) * 0x9e3779b97f4a7c15ull;
+    h ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key.table)) + 0x9e3779b97f4a7c15ull +
+         (h << 6) + (h >> 2);
+    h ^= static_cast<uint64_t>(static_cast<uint32_t>(key.chunk_x)) * 0xbf58476d1ce4e5b9ull;
+    h ^= static_cast<uint64_t>(static_cast<uint32_t>(key.chunk_z)) * 0x94d049bb133111ebull;
+    return static_cast<size_t>(h ^ (h >> 32));
+  }
+};
+
+struct NoiseHeights {
+  int32_t min_y = 0;
+  // One past the highest non-air cell (WORLD_SURFACE_WG and, because the noise
+  // stage has no leaves, MOTION_BLOCKING_NO_LEAVES).
+  std::array<int16_t, 256> surface{};
+  // One past the highest motion-blocking, non-fluid cell (OCEAN_FLOOR_WG).
+  std::array<int16_t, 256> floor{};
+};
+
+struct NoiseHeightCache {
+  std::mutex mutex;
+  std::unordered_map<NoiseHeightKey, NoiseHeights, NoiseHeightKeyHash> entries;
+};
+
+NoiseHeightCache& noise_height_cache() {
+  static NoiseHeightCache cache;
+  return cache;
+}
+
+// `ChunkGenerator.getBaseHeight` walks `iterateNoiseColumn`: the height is the
+// top cell of the *noise* column, before `buildSurface`. Surface rules can
+// raise a column above the noise surface (eroded-badlands pillars), and that
+// raised cell is not part of the answer vanilla gives structure placement. The
+// noise codes are the surface table's first ten: 0 air, 1 stone (or the
+// dimension's default block, also solid), 2 water, 3 lava, 4..9 solid ores and
+// rocks. Computing the height directly from the codes avoids materialising a
+// Chunk, its sections, palettes, biomes and light for a height-only query.
+NoiseHeights compute_noise_heights(const WgOverworldGenerator& generator, int32_t chunk_x,
+                                   int32_t chunk_z) {
+  const WgDensityTable& table = generator.table();
+  NoiseHeights heights;
+  heights.min_y = table.min_y;
+  std::vector<uint8_t> codes(static_cast<size_t>(16) * 16 * table.height, 0);
+  generator.fill_noise_chunk(chunk_x, chunk_z, codes.data());
+  constexpr uint8_t kAir = static_cast<uint8_t>(WgNoiseBlock::kAir);
+  constexpr uint8_t kWater = static_cast<uint8_t>(WgNoiseBlock::kWater);
+  constexpr uint8_t kLava = static_cast<uint8_t>(WgNoiseBlock::kLava);
+  for (int32_t z = 0; z < 16; ++z) {
+    for (int32_t x = 0; x < 16; ++x) {
+      const size_t base =
+          (static_cast<size_t>(x) * 16 + static_cast<size_t>(z)) * static_cast<size_t>(table.height);
+      int32_t surface = table.min_y;
+      int32_t floor = table.min_y;
+      bool have_surface = false;
+      bool have_floor = false;
+      for (int32_t y = table.min_y + table.height - 1; y >= table.min_y; --y) {
+        const uint8_t code = codes[base + static_cast<size_t>(y - table.min_y)];
+        if (code == kAir)
+          continue;
+        if (!have_surface) {
+          surface = y + 1;
+          have_surface = true;
+        }
+        // Water and lava are the only noise-stage codes that do not block
+        // motion; the dimension's default block (code 1 in the Nether/End)
+        // replaces stone and is solid, like every other non-fluid code.
+        if (!have_floor && code != kWater && code != kLava) {
+          floor = y + 1;
+          have_floor = true;
+        }
+        if (have_surface && have_floor)
+          break;
+      }
+      heights.surface[static_cast<size_t>(z * 16 + x)] = static_cast<int16_t>(surface);
+      heights.floor[static_cast<size_t>(z * 16 + x)] = static_cast<int16_t>(floor);
+    }
+  }
+  return heights;
+}
+
+// `WgClimateSampler` instances are pooled per (seed, density table) and loaned
+// to one structure application at a time. The structure stage only needs them
+// for biome gates; building the wrapped climate graph once per
+// `apply_generated_structures` call was a fixed per-chunk cost, while sharing
+// one mutable sampler between concurrent chunks would race on its caches. A
+// checkout/return pool keeps each graph alive, reused and single-owner. The
+// sampler owns a reference to a `WgRandomState`, so the pool keeps that state
+// beside it rather than borrowing a generator that may be gone by the next use.
+struct ClimatePoolKey {
+  int64_t seed = 0;
+  const WgDensityTable* table = nullptr;
+  bool operator==(const ClimatePoolKey&) const = default;
+};
+
+struct ClimatePoolKeyHash {
+  size_t operator()(const ClimatePoolKey& key) const noexcept {
+    uint64_t h = static_cast<uint64_t>(key.seed) * 0x9e3779b97f4a7c15ull;
+    h ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key.table)) + 0x9e3779b97f4a7c15ull +
+         (h << 6) + (h >> 2);
+    return static_cast<size_t>(h ^ (h >> 32));
+  }
+};
+
+struct StructureClimateInstance {
+  std::unique_ptr<WgRandomState> state;
+  std::unique_ptr<WgClimateSampler> sampler;
+};
+
+struct StructureClimatePool {
+  std::mutex mutex;
+  std::unordered_map<ClimatePoolKey, std::vector<std::unique_ptr<StructureClimateInstance>>,
+                     ClimatePoolKeyHash>
+      idle;
+};
+
+StructureClimatePool& structure_climate_pool() {
+  static StructureClimatePool pool;
+  return pool;
+}
+
+class StructureClimateLease {
+public:
+  explicit StructureClimateLease(const WgOverworldGenerator& generator)
+      : key_{generator.seed(), &generator.table()} {
+    StructureClimatePool& pool = structure_climate_pool();
+    {
+      std::lock_guard<std::mutex> lock(pool.mutex);
+      const auto found = pool.idle.find(key_);
+      if (found != pool.idle.end() && !found->second.empty()) {
+        instance_ = std::move(found->second.back());
+        found->second.pop_back();
+      }
+    }
+    if (instance_ == nullptr) {
+      auto instance = std::make_unique<StructureClimateInstance>();
+      instance->state = std::make_unique<WgRandomState>(key_.seed, key_.table->legacy_random_source);
+      instance->sampler = std::make_unique<WgClimateSampler>(*instance->state, *key_.table);
+      instance_ = std::move(instance);
+    }
+  }
+
+  ~StructureClimateLease() {
+    if (instance_ == nullptr)
+      return;
+    StructureClimatePool& pool = structure_climate_pool();
+    {
+      std::lock_guard<std::mutex> lock(pool.mutex);
+      auto& list = pool.idle[key_];
+      if (list.size() < 8)
+        list.push_back(std::move(instance_));
+    }
+  }
+
+  StructureClimateLease(const StructureClimateLease&) = delete;
+  StructureClimateLease& operator=(const StructureClimateLease&) = delete;
+
+  WgClimateSampler& sampler() {
+    return *instance_->sampler;
+  }
+
+private:
+  ClimatePoolKey key_;
+  std::unique_ptr<StructureClimateInstance> instance_;
+};
+
+} // namespace
+
 struct WgGeneratedHeights::Impl {
   explicit Impl(const WgOverworldGenerator& generator_in) : generator(generator_in) {}
   const WgOverworldGenerator& generator;
-  std::unordered_map<uint64_t, Chunk> chunks;
 };
 
 WgGeneratedHeights::WgGeneratedHeights(const WgOverworldGenerator& generator)
@@ -1251,38 +1442,33 @@ WgGeneratedHeights::~WgGeneratedHeights() = default;
 int32_t WgGeneratedHeights::height(int32_t block_x, int32_t block_z, WgStructureHeightmap type) {
   const int32_t chunk_x = floor_div16(block_x);
   const int32_t chunk_z = floor_div16(block_z);
-  const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(chunk_x)) << 32) |
-                       static_cast<uint32_t>(chunk_z);
-  auto it = impl_->chunks.find(key);
-  if (it == impl_->chunks.end()) {
-    it = impl_->chunks.emplace(key, Chunk{}).first;
-    // `ChunkGenerator.getBaseHeight` walks `iterateNoiseColumn`: the height is
-    // the top cell of the *noise* column, before `buildSurface`. Surface rules
-    // can raise a column above the noise surface (the eroded-badlands pillars
-    // write stone into air up to y 64 + the pillar height), and that raised
-    // cell is not part of the answer vanilla gives structure placement.
-    if (impl_->generator.table().dimension == WgDimensionKind::kOverworld)
-      fill_generated_chunk(impl_->generator, chunk_x, chunk_z, it->second);
-    else
-      fill_generated_dimension_chunk(impl_->generator, chunk_x, chunk_z, it->second);
+  const WgDensityTable& table = impl_->generator.table();
+  const NoiseHeightKey key{impl_->generator.seed(), &table, chunk_x, chunk_z};
+  NoiseHeightCache& cache = noise_height_cache();
+  NoiseHeights heights;
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto it = cache.entries.find(key);
+    if (it != cache.entries.end()) {
+      heights = it->second;
+      found = true;
+    }
+  }
+  if (!found) {
+    heights = compute_noise_heights(impl_->generator, chunk_x, chunk_z);
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.entries.size() >= 4096)
+      cache.entries.clear();
+    cache.entries.emplace(key, heights);
   }
   const int32_t local_x = block_x - chunk_x * 16;
   const int32_t local_z = block_z - chunk_z * 16;
-  if (type == WgStructureHeightmap::kWorldSurface)
-    return it->second.height_at(HeightmapType::WorldSurface, local_x, local_z);
-  if (type == WgStructureHeightmap::kMotionBlockingNoLeaves)
-    return it->second.height_at(HeightmapType::MotionBlockingNoLeaves, local_x, local_z);
-  // `OCEAN_FLOOR_WG` is not one of the heightmaps the bridge materialises (the
-  // client never receives it), so its `MATERIAL_MOTION_BLOCKING` answer is
-  // walked here: `block_blocks_motion` alone, one past the highest cell it
-  // accepts. This is the same predicate `HeightmapType::OceanFloor` carries.
-  const int32_t chunk_min_y = it->second.min_section_y * 16;
-  const int32_t chunk_height = static_cast<int32_t>(it->second.sections.size()) * 16;
-  for (int32_t y = chunk_min_y + chunk_height - 1; y >= chunk_min_y; --y) {
-    if (block_blocks_motion(it->second.block_state_at(local_x, y, local_z).name))
-      return y + 1;
-  }
-  return chunk_min_y;
+  const size_t index = static_cast<size_t>(local_z * 16 + local_x);
+  if (type == WgStructureHeightmap::kWorldSurface ||
+      type == WgStructureHeightmap::kMotionBlockingNoLeaves)
+    return heights.surface[index];
+  return heights.floor[index];
 }
 
 WgPieceBox wg_piece_box(const WgPieceTemplate& templ, uint32_t rotation, int32_t x, int32_t y,
@@ -2440,8 +2626,7 @@ std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t p
                                          WgLegacyRandom& random) {
   std::vector<JigsawInfo> out;
   out.reserve(templ.jigsaw_count);
-  for (uint32_t i = 0; i < templ.jigsaw_count; ++i) {
-    const WgPieceJigsaw& jigsaw = kWgPieceJigsaws[templ.jigsaw_offset + i];
+  for (const WgPieceJigsaw& jigsaw : installed_piece(templ).connectors) {
     const XZ offset = rotate_pivot(jigsaw.x, jigsaw.z, rotation, templ.pivot_x, templ.pivot_z);
     out.push_back(JigsawInfo{position_x + offset.x, position_y + jigsaw.y, position_z + offset.z,
                              rotate_dir(jigsaw.front, rotation), rotate_dir(jigsaw.top, rotation),
@@ -3371,8 +3556,7 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
 
   const auto final_state_for = [&](const WgPieceTemplate& templ, int32_t local_x, int32_t local_y,
                                    int32_t local_z) -> const char* {
-    for (uint32_t i = 0; i < templ.jigsaw_count; ++i) {
-      const WgPieceJigsaw& jigsaw = kWgPieceJigsaws[templ.jigsaw_offset + i];
+    for (const WgPieceJigsaw& jigsaw : installed_piece(templ).connectors) {
       if (jigsaw.x == local_x && jigsaw.y == local_y && jigsaw.z == local_z)
         return kWgJigsawFinalStates[jigsaw.final_state];
     }
@@ -3382,16 +3566,16 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
   const auto place_part = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
                               uint16_t processor_list, uint8_t terrain_matching,
                               bool overwrite_air) {
-    if (templ.palette_count == 0)
+    const auto& layout = installed_piece(templ);
+    if (layout.palettes.empty())
       return;
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
     const uint32_t palette_index =
         static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
-    const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
-    for (uint32_t i = 0; i < templ.block_count; ++i) {
-      const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
+    const auto& palette = layout.palettes[palette_index];
+    for (const WgPieceBlock& block : layout.blocks) {
       const WgState& palette_state =
-          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+          kWgPieceStates[palette[block.state]];
       // The generated block list is the template's full volume, with the cells
       // the NBT omits synthesised as air; vanilla's palette only holds the
       // listed (non-air) blocks, so an air row is not a write. Emitting it
@@ -3531,7 +3715,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
   const auto place_part_capped = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
                                      uint16_t processor_list, uint8_t terrain_matching,
                                      bool overwrite_air) -> uint32_t {
-    if (templ.palette_count == 0)
+    const auto& layout = installed_piece(templ);
+    if (layout.palettes.empty())
       return 0;
     const WgPieceProcessorList* processors =
         processor_list == 0xFFFF ||
@@ -3543,7 +3728,7 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
     const uint32_t palette_index =
         static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
-    const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
+    const auto& palette = layout.palettes[palette_index];
 
     struct Entry {
       int32_t x, y, z;
@@ -3560,11 +3745,10 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
           return true;
       return false;
     };
-    for (uint32_t i = 0; i < templ.block_count; ++i) {
-      const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
+    for (const WgPieceBlock& block : layout.blocks) {
       BlockStateKey state{
-          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]].name,
-          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]].properties};
+          kWgPieceStates[palette[block.state]].name,
+          kWgPieceStates[palette[block.state]].properties};
       if (!overwrite_air && std::strcmp(state.name.c_str(), "minecraft:air") == 0)
         continue;
       // `BlockIgnoreProcessor.STRUCTURE_BLOCK` runs first.
@@ -5053,7 +5237,8 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   if (!start.valid || start.templ == nullptr)
     return 0;
   const WgPieceTemplate& templ = *start.templ;
-  if (templ.palette_count == 0)
+  const auto& layout = installed_piece(templ);
+  if (layout.palettes.empty())
     return 0;
   const int32_t base_x = chunk.x * 16;
   const int32_t base_z = chunk.z * 16;
@@ -5061,17 +5246,16 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   WgLegacyRandom palette_random(wg_mth_get_seed(start.x, start.y, start.z));
   const uint32_t palette_index =
       static_cast<uint32_t>(palette_random.next_int(static_cast<int32_t>(templ.palette_count)));
-  const WgPiecePalette& palette = kWgPiecePalettes[templ.palette_offset + palette_index];
+  const auto& palette = layout.palettes[palette_index];
 
   struct Pending {
     int32_t x, y, z;
     BlockStateKey state;
   };
   std::vector<Pending> pending;
-  for (uint32_t i = 0; i < templ.block_count; ++i) {
-    const WgPieceBlock& block = kWgPieceBlocks[templ.block_offset + i];
+  for (const WgPieceBlock& block : layout.blocks) {
     const WgState& state =
-        kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+        kWgPieceStates[palette[block.state]];
     const PortalXZ offset = portal_transform(block.x, block.z, start.rotation, start.mirror,
                                              start.pivot_x, start.pivot_z);
     const int32_t world_x = start.x + offset.x;
@@ -5316,20 +5500,22 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
 
   for (uint32_t piece_index = 0; piece_index < start.piece_count; ++piece_index) {
     const WgOceanRuinPiece& piece = start.pieces[piece_index];
-    if (piece.templ == nullptr || piece.templ->palette_count == 0)
+    if (piece.templ == nullptr)
+      continue;
+    const auto& layout = installed_piece(*piece.templ);
+    if (layout.palettes.empty())
       continue;
     const int32_t y = heights.height(piece.x, piece.z, WgStructureHeightmap::kOceanFloor);
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, y, piece.z));
     const uint32_t palette_index = static_cast<uint32_t>(
         palette_random.next_int(static_cast<int32_t>(piece.templ->palette_count)));
-    const WgPiecePalette& palette = kWgPiecePalettes[piece.templ->palette_offset + palette_index];
+    const auto& palette = layout.palettes[palette_index];
 
     std::vector<Pending> pending;
     std::vector<Marker> markers;
-    for (uint32_t i = 0; i < piece.templ->block_count; ++i) {
-      const WgPieceBlock& block = kWgPieceBlocks[piece.templ->block_offset + i];
+    for (const WgPieceBlock& block : layout.blocks) {
       const WgState& state =
-          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+          kWgPieceStates[palette[block.state]];
       const XZ offset = rotate_pivot(block.x, block.z, piece.rotation, piece.templ->pivot_x,
                                      piece.templ->pivot_z);
       const int32_t world_x = piece.x + offset.x;
@@ -11541,14 +11727,229 @@ uint32_t wg_place_ocean_monument(Chunk& chunk, const WgOceanMonumentStart& start
   return changed;
 }
 
+namespace {
+
+// A structure start is a pure function of the seed, the density table and its
+// source chunk. `apply_generated_structures` runs for every destination chunk,
+// and each family's scan window reaches several chunks, so the same source
+// start was rebuilt many times: a mansion start's 514 pieces were reassembled
+// for every chunk in its seven-chunk reach, a village's jigsaw graph for every
+// chunk in its two-chunk reach, a stronghold's retry assembly for every nearby
+// chunk. Cache the expensive starts per generation worker. Entries are keyed
+// by the seed/table/source chunk (and kind, for the jigsaw families that share
+// `WgJigsawStart`); values are immutable once built.
+struct StartCacheKey {
+  int64_t seed = 0;
+  const WgDensityTable* table = nullptr;
+  int32_t x = 0;
+  int32_t z = 0;
+  int32_t kind = 0;
+  bool operator==(const StartCacheKey&) const = default;
+};
+
+struct StartCacheKeyHash {
+  size_t operator()(const StartCacheKey& key) const noexcept {
+    uint64_t h = static_cast<uint64_t>(key.seed) * 0x9e3779b97f4a7c15ull;
+    h ^= static_cast<uint64_t>(reinterpret_cast<uintptr_t>(key.table)) + 0x9e3779b97f4a7c15ull +
+         (h << 6) + (h >> 2);
+    h ^= static_cast<uint64_t>(static_cast<uint32_t>(key.x)) * 0xbf58476d1ce4e5b9ull;
+    h ^= static_cast<uint64_t>(static_cast<uint32_t>(key.z)) * 0x94d049bb133111ebull;
+    h ^= static_cast<uint64_t>(static_cast<uint32_t>(key.kind)) * 0xd6e8feb86659fd93ull;
+    return static_cast<size_t>(h ^ (h >> 32));
+  }
+};
+
+enum class CachedStartKind : int32_t {
+  kVillage = 0,
+  kOutpost = 1,
+  kAncientCity = 2,
+  kTrailRuins = 3,
+  kMansion = 4,
+  kMineshaft = 5,
+  kStronghold = 6,
+  kOceanMonument = 7,
+};
+
+// Shared across workers because local generation runs each chunk on a fresh
+// `std::async` thread: a thread-local cache would be destroyed before the next
+// chunk of the same region reused it. Returned `shared_ptr`s keep an entry
+// alive while a caller is using it even if another thread later trims the map.
+struct SharedStartCaches {
+  std::mutex mutex;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgJigsawStart>, StartCacheKeyHash>
+      jigsaw;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgMansionStart>, StartCacheKeyHash>
+      mansion;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgMineshaftStart>, StartCacheKeyHash>
+      mineshaft;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgStrongholdStart>, StartCacheKeyHash>
+      stronghold;
+  std::unordered_map<StartCacheKey, std::shared_ptr<const WgOceanMonumentStart>, StartCacheKeyHash>
+      ocean_monument;
+};
+
+SharedStartCaches& shared_start_caches() {
+  static SharedStartCaches caches;
+  return caches;
+}
+
+std::shared_ptr<const WgJigsawStart> cached_jigsaw_start(const WgOverworldGenerator& generator,
+                                                         CachedStartKind kind, int32_t chunk_x,
+                                                         int32_t chunk_z,
+                                                         WgClimateSampler& sampler,
+                                                         WgStructureHeights& heights) {
+  SharedStartCaches& caches = shared_start_caches();
+  const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
+                          static_cast<int32_t>(kind)};
+  {
+    std::lock_guard<std::mutex> lock(caches.mutex);
+    const auto found = caches.jigsaw.find(key);
+    if (found != caches.jigsaw.end())
+      return found->second;
+  }
+  WgJigsawStart built;
+  switch (kind) {
+  case CachedStartKind::kVillage:
+    built = wg_village_start(generator.seed(), chunk_x, chunk_z, sampler, heights);
+    break;
+  case CachedStartKind::kOutpost:
+    built = wg_outpost_start(generator.seed(), chunk_x, chunk_z, sampler, heights);
+    break;
+  case CachedStartKind::kAncientCity:
+    built = wg_ancient_city_start(generator.seed(), chunk_x, chunk_z, sampler, heights);
+    break;
+  case CachedStartKind::kTrailRuins:
+    built = wg_trail_ruins_start(generator.seed(), chunk_x, chunk_z, sampler, heights);
+    break;
+  default:
+    break;
+  }
+  auto stored = std::make_shared<const WgJigsawStart>(std::move(built));
+  std::lock_guard<std::mutex> lock(caches.mutex);
+  const auto [it, inserted] = caches.jigsaw.emplace(key, stored);
+  if (!inserted)
+    return it->second;
+  if (caches.jigsaw.size() > 24) {
+    caches.jigsaw.clear();
+    caches.jigsaw.emplace(key, stored);
+  }
+  return stored;
+}
+
+std::shared_ptr<const WgMansionStart> cached_mansion_start(const WgOverworldGenerator& generator,
+                                                           int32_t chunk_x, int32_t chunk_z,
+                                                           WgClimateSampler& sampler,
+                                                           WgStructureHeights& heights) {
+  SharedStartCaches& caches = shared_start_caches();
+  const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
+                          static_cast<int32_t>(CachedStartKind::kMansion)};
+  {
+    std::lock_guard<std::mutex> lock(caches.mutex);
+    const auto found = caches.mansion.find(key);
+    if (found != caches.mansion.end())
+      return found->second;
+  }
+  auto stored = std::make_shared<const WgMansionStart>(
+      wg_mansion_start(generator.seed(), chunk_x, chunk_z, sampler, heights));
+  std::lock_guard<std::mutex> lock(caches.mutex);
+  const auto [it, inserted] = caches.mansion.emplace(key, stored);
+  if (!inserted)
+    return it->second;
+  if (caches.mansion.size() > 16) {
+    caches.mansion.clear();
+    caches.mansion.emplace(key, stored);
+  }
+  return stored;
+}
+
+std::shared_ptr<const WgMineshaftStart> cached_mineshaft_start(const WgOverworldGenerator& generator,
+                                                               int32_t chunk_x, int32_t chunk_z,
+                                                               WgClimateSampler& sampler,
+                                                               WgStructureHeights& heights) {
+  SharedStartCaches& caches = shared_start_caches();
+  const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
+                          static_cast<int32_t>(CachedStartKind::kMineshaft)};
+  {
+    std::lock_guard<std::mutex> lock(caches.mutex);
+    const auto found = caches.mineshaft.find(key);
+    if (found != caches.mineshaft.end())
+      return found->second;
+  }
+  auto stored = std::make_shared<const WgMineshaftStart>(
+      wg_mineshaft_start(generator.seed(), chunk_x, chunk_z, sampler, heights));
+  std::lock_guard<std::mutex> lock(caches.mutex);
+  const auto [it, inserted] = caches.mineshaft.emplace(key, stored);
+  if (!inserted)
+    return it->second;
+  if (caches.mineshaft.size() > 32) {
+    caches.mineshaft.clear();
+    caches.mineshaft.emplace(key, stored);
+  }
+  return stored;
+}
+
+std::shared_ptr<const WgStrongholdStart> cached_stronghold_start(
+    const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
+    WgClimateSampler& sampler) {
+  SharedStartCaches& caches = shared_start_caches();
+  const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
+                          static_cast<int32_t>(CachedStartKind::kStronghold)};
+  {
+    std::lock_guard<std::mutex> lock(caches.mutex);
+    const auto found = caches.stronghold.find(key);
+    if (found != caches.stronghold.end())
+      return found->second;
+  }
+  auto stored = std::make_shared<const WgStrongholdStart>(
+      wg_stronghold_start(generator.seed(), chunk_x, chunk_z, sampler));
+  std::lock_guard<std::mutex> lock(caches.mutex);
+  const auto [it, inserted] = caches.stronghold.emplace(key, stored);
+  if (!inserted)
+    return it->second;
+  if (caches.stronghold.size() > 16) {
+    caches.stronghold.clear();
+    caches.stronghold.emplace(key, stored);
+  }
+  return stored;
+}
+
+std::shared_ptr<const WgOceanMonumentStart> cached_ocean_monument_start(
+    const WgOverworldGenerator& generator, int32_t chunk_x, int32_t chunk_z,
+    WgClimateSampler& sampler, WgStructureHeights& heights) {
+  SharedStartCaches& caches = shared_start_caches();
+  const StartCacheKey key{generator.seed(), &generator.table(), chunk_x, chunk_z,
+                          static_cast<int32_t>(CachedStartKind::kOceanMonument)};
+  {
+    std::lock_guard<std::mutex> lock(caches.mutex);
+    const auto found = caches.ocean_monument.find(key);
+    if (found != caches.ocean_monument.end())
+      return found->second;
+  }
+  auto stored = std::make_shared<const WgOceanMonumentStart>(
+      wg_ocean_monument_start(generator.seed(), chunk_x, chunk_z, sampler, heights));
+  std::lock_guard<std::mutex> lock(caches.mutex);
+  const auto [it, inserted] = caches.ocean_monument.emplace(key, stored);
+  if (!inserted)
+    return it->second;
+  if (caches.ocean_monument.size() > 8) {
+    caches.ocean_monument.clear();
+    caches.ocean_monument.emplace(key, stored);
+  }
+  return stored;
+}
+
+} // namespace
+
 WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& generator,
                                                  Chunk& chunk) {
   WgStructureApplyStats stats;
-  std::unique_ptr<WgClimateSampler> sampler;
+  WgClimateSampler* sampler = nullptr;
+  std::unique_ptr<StructureClimateLease> climate_lease;
   std::unique_ptr<WgGeneratedHeights> heights;
   const auto ensure_terrain = [&]() {
     if (sampler == nullptr) {
-      sampler = std::make_unique<WgClimateSampler>(generator.state());
+      climate_lease = std::make_unique<StructureClimateLease>(generator);
+      sampler = &climate_lease->sampler();
       heights = std::make_unique<WgGeneratedHeights>(generator);
     }
   };
@@ -11629,8 +12030,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgMineshaftStart start =
-            wg_mineshaft_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgMineshaftStart> start_holder =
+            cached_mineshaft_start(generator, source_x, source_z, *sampler, *heights);
+        const WgMineshaftStart& start = *start_holder;
         if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
             start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
             start.min_y >= kMinY + kHeight)
@@ -11668,8 +12070,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
       seen.push_back(source);
       ensure_terrain();
       ++stats.candidates;
-      const WgStrongholdStart start =
-          wg_stronghold_start(generator.seed(), source.x, source.z, *sampler);
+      const std::shared_ptr<const WgStrongholdStart> start_holder =
+          cached_stronghold_start(generator, source.x, source.z, *sampler);
+      const WgStrongholdStart& start = *start_holder;
       if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
           start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
           start.min_y >= kMinY + kHeight)
@@ -11695,8 +12098,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgOceanMonumentStart start =
-            wg_ocean_monument_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgOceanMonumentStart> start_holder =
+            cached_ocean_monument_start(generator, source_x, source_z, *sampler, *heights);
+        const WgOceanMonumentStart& start = *start_holder;
         if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
             start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
             start.min_y >= kMinY + kHeight)
@@ -11781,8 +12185,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgJigsawStart start =
-            wg_village_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgJigsawStart> start_holder = cached_jigsaw_start(
+            generator, CachedStartKind::kVillage, source_x, source_z, *sampler, *heights);
+        const WgJigsawStart& start = *start_holder;
         if (!start.valid)
           continue;
         bool touches = false;
@@ -11818,8 +12223,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgJigsawStart start =
-            wg_outpost_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgJigsawStart> start_holder = cached_jigsaw_start(
+            generator, CachedStartKind::kOutpost, source_x, source_z, *sampler, *heights);
+        const WgJigsawStart& start = *start_holder;
         if (!start.valid)
           continue;
         bool touches = false;
@@ -11856,8 +12262,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgJigsawStart start =
-            wg_ancient_city_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgJigsawStart> start_holder = cached_jigsaw_start(
+            generator, CachedStartKind::kAncientCity, source_x, source_z, *sampler, *heights);
+        const WgJigsawStart& start = *start_holder;
         if (!start.valid)
           continue;
         bool touches = false;
@@ -11894,8 +12301,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgJigsawStart start =
-            wg_trail_ruins_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgJigsawStart> start_holder = cached_jigsaw_start(
+            generator, CachedStartKind::kTrailRuins, source_x, source_z, *sampler, *heights);
+        const WgJigsawStart& start = *start_holder;
         if (!start.valid)
           continue;
         bool touches = false;
@@ -11991,8 +12399,9 @@ WgStructureApplyStats apply_generated_structures(const WgOverworldGenerator& gen
           continue;
         ensure_terrain();
         ++stats.candidates;
-        const WgMansionStart start =
-            wg_mansion_start(generator.seed(), source_x, source_z, *sampler, *heights);
+        const std::shared_ptr<const WgMansionStart> start_holder =
+            cached_mansion_start(generator, source_x, source_z, *sampler, *heights);
+        const WgMansionStart& start = *start_holder;
         if (!start.valid || start.max_x < chunk.x * 16 || start.min_x >= chunk.x * 16 + 16 ||
             start.max_z < chunk.z * 16 || start.min_z >= chunk.z * 16 + 16 || start.max_y < kMinY ||
             start.min_y >= kMinY + kHeight)

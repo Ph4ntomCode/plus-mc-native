@@ -1,0 +1,3933 @@
+{
+  "artifact": {
+    "build": 273,
+    "file": "paper-api-26.3.build.273-stable.jar",
+    "sha256": "11906d2b9252f426c55c95fde27f8b799dd603104e36eca4b2f2162673d9a227",
+    "size": 2978587,
+    "version": "26.3"
+  },
+  "events": [
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "com.destroystokyo.paper.event.block.AnvilDamagedEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "com.destroystokyo.paper.event.block.BeaconEffectEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "com.destroystokyo.paper.event.block.BlockDestroyEvent",
+      "super": "org.bukkit.event.block.BlockExpEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "com.destroystokyo.paper.event.block.TNTPrimeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "brigadier",
+      "name": "com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "brigadier",
+      "name": "com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "brigadier",
+      "name": "com.destroystokyo.paper.event.brigadier.CommandRegisteredEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.CreeperIgniteEvent",
+      "super": "io.papermc.paper.event.entity.EntityIgniteEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EnderDragonFireballHitEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EnderDragonFlameEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EnderDragonShootFireballEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EndermanAttackPlayerEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EndermanEscapeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityAddToWorldEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityJumpEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent",
+      "super": "io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityPathfindEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent",
+      "super": "org.bukkit.event.entity.EntityTeleportEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.EntityZapEvent",
+      "super": "org.bukkit.event.entity.EntityTransformEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.ExperienceOrbMergeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.PhantomPreSpawnEvent",
+      "super": "com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.PreSpawnerSpawnEvent",
+      "super": "com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.ProjectileCollideEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SkeletonHorseTrapEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SlimeChangeDirectionEvent",
+      "super": "com.destroystokyo.paper.event.entity.SlimePathfindEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SlimePathfindEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SlimeSwimEvent",
+      "super": "com.destroystokyo.paper.event.entity.SlimeWanderEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent",
+      "super": "com.destroystokyo.paper.event.entity.SlimePathfindEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.SlimeWanderEvent",
+      "super": "com.destroystokyo.paper.event.entity.SlimePathfindEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.ThrownEggHatchEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.TurtleGoHomeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.TurtleLayEggEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.TurtleStartDiggingEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.WitchConsumePotionEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.WitchReadyPotionEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "com.destroystokyo.paper.event.entity.WitchThrowPotionEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "com.destroystokyo.paper.event.inventory.PrepareGrindstoneEvent",
+      "super": "com.destroystokyo.paper.event.inventory.PrepareResultEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "com.destroystokyo.paper.event.inventory.PrepareResultEvent",
+      "super": "org.bukkit.event.inventory.PrepareInventoryResultEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.IllegalPacketEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerAdvancementCriterionGrantEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerArmorChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerAttackEntityCooldownResetEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerClientOptionsChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerElytraBoostEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerHandshakeEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerJumpEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerPickupExperienceEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerPostRespawnEvent",
+      "super": "io.papermc.paper.event.player.AbstractRespawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerReadyArrowEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerSetSpawnEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerStopSpectatingEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent",
+      "super": "org.bukkit.event.player.PlayerTeleportEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "profile",
+      "name": "com.destroystokyo.paper.event.profile.FillProfileEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "profile",
+      "name": "com.destroystokyo.paper.event.profile.LookupProfileEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "profile",
+      "name": "com.destroystokyo.paper.event.profile.PreFillProfileEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "profile",
+      "name": "com.destroystokyo.paper.event.profile.PreLookupProfileEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "profile",
+      "name": "com.destroystokyo.paper.event.profile.ProfileWhitelistVerifyEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.AsyncTabCompleteEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.GS4QueryEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "unsupported",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.PaperServerListPingEvent",
+      "reason": "server-list ping is not bridged yet; see plan \u00a73.2 and M1",
+      "super": "org.bukkit.event.server.ServerListPingEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.ServerExceptionEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.ServerTickEndEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.ServerTickStartEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "com.destroystokyo.paper.event.server.WhitelistToggleEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BeaconActivatedEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BeaconDeactivatedEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BellRevealRaiderEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BellRingEvent",
+      "super": "org.bukkit.event.block.BellRingEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BlockBreakBlockEvent",
+      "super": "org.bukkit.event.block.BlockExpEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BlockBreakProgressUpdateEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BlockFailedDispenseEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BlockLockCheckEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.BlockPreDispenseEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.CompostItemEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.DragonEggFormEvent",
+      "super": "org.bukkit.event.block.BlockFormEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.PlayerShearBlockEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.TargetHitEvent",
+      "super": "org.bukkit.event.entity.ProjectileHitEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "io.papermc.paper.event.block.VaultChangeStateEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "connection",
+      "name": "io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent",
+      "reason": "connection events need Paper's network pipeline; slice 9",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "connection",
+      "name": "io.papermc.paper.event.connection.configuration.AsyncPlayerConnectionConfigureEvent",
+      "reason": "connection events need Paper's network pipeline; slice 9",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "connection",
+      "name": "io.papermc.paper.event.connection.configuration.PlayerCodeOfConductSendEvent",
+      "reason": "connection events need Paper's network pipeline; slice 9",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "connection",
+      "name": "io.papermc.paper.event.connection.configuration.PlayerConnectionInitialConfigureEvent",
+      "reason": "connection events need Paper's network pipeline; slice 9",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "connection",
+      "name": "io.papermc.paper.event.connection.configuration.PlayerConnectionReconfigureEvent",
+      "reason": "connection events need Paper's network pipeline; slice 9",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.ElderGuardianAppearanceEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityAttemptSpinAttackEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityBreakByEntityEvent",
+      "super": "io.papermc.paper.event.entity.EntityBreakEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityBreakEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityCollideWithEntityEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityCompostItemEvent",
+      "super": "io.papermc.paper.event.block.CompostItemEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityConstructEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityDamageItemEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityDyeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityEffectTickEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityEquipmentChangedEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityFertilizeEggEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityIgniteEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityInsideBlockEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityKnockbackEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityLandEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityLoadCrossbowEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityLungeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityMoveEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityPortalReadyEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityPotentSulfurLaunchEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent",
+      "super": "io.papermc.paper.event.entity.EntityKnockbackEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.EntityToggleSitEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.FishHookStateChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.ItemTransportingEntitySortEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.ItemTransportingEntityValidateTargetEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.PufferFishStateChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.ShulkerDuplicateEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.SulfurCubeSwallowItemEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.TameableDeathMessageEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.WardenAngerChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "io.papermc.paper.event.entity.WaterBottleSplashEvent",
+      "super": "org.bukkit.event.entity.PotionSplashEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "io.papermc.paper.event.inventory.ItemCraftedEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "io.papermc.paper.event.inventory.PlayerBundleItemSelectEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "io.papermc.paper.event.inventory.PrepareHopperTransferEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "packet",
+      "family": "packet",
+      "name": "io.papermc.paper.event.packet.ClientTickEndEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "packet",
+      "family": "packet",
+      "name": "io.papermc.paper.event.packet.PlayerChunkLoadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "packet",
+      "family": "packet",
+      "name": "io.papermc.paper.event.packet.PlayerChunkUnloadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "packet",
+      "family": "packet",
+      "name": "io.papermc.paper.event.packet.UncheckedSignChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AbstractChatEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AbstractRespawnEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AsyncChatCommandDecorateEvent",
+      "super": "io.papermc.paper.event.player.AsyncChatDecorateEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AsyncChatDecorateEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AsyncChatEvent",
+      "super": "io.papermc.paper.event.player.AbstractChatEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.AsyncPlayerSpawnLocationEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.CartographyItemEvent",
+      "super": "org.bukkit.event.inventory.InventoryClickEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.ChatEvent",
+      "super": "io.papermc.paper.event.player.AbstractChatEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerAdvancementCriterionRevokeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerAdvancementRevokeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerArmSwingEvent",
+      "super": "org.bukkit.event.player.PlayerAnimationEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerBedFailEnterEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerClientLoadedWorldEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerCustomClickEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerDeepSleepEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerFailMoveEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerFlowerPotManipulateEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerInsertLecternBookEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerInventorySlotChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerItemCooldownEvent",
+      "super": "io.papermc.paper.event.player.PlayerItemGroupCooldownEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerItemFrameChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerItemGroupCooldownEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerLecternPageChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerLoomPatternSelectEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerMapFilledEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerNameEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerOpenSignEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerPickBlockEvent",
+      "super": "io.papermc.paper.event.player.PlayerPickItemEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerPickEntityEvent",
+      "super": "io.papermc.paper.event.player.PlayerPickItemEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerPickItemEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerPurchaseEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerServerFullCheckEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerShieldDisableEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent",
+      "super": "org.bukkit.event.player.PlayerCommandPreprocessEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerStonecutterRecipeSelectEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerStopUsingItemEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerSwapWithEquipmentSlotEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerToggleEntityAgeLockEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerTrackEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerTradeEvent",
+      "super": "io.papermc.paper.event.player.PlayerPurchaseEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PlayerUntrackEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "io.papermc.paper.event.player.PrePlayerAttackEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "io.papermc.paper.event.server.AsyncServerDataFixerRemoveBlockEntityEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "io.papermc.paper.event.server.ServerResourcesReloadedEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "io.papermc.paper.event.server.WhitelistStateUpdateEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.StructuresLocateEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.WorldDifficultyChangeEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.WorldGameRuleChangeEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.border.WorldBorderBoundsChangeEvent",
+      "super": "io.papermc.paper.event.world.border.WorldBorderEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.border.WorldBorderBoundsChangeFinishEvent",
+      "super": "io.papermc.paper.event.world.border.WorldBorderEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.border.WorldBorderCenterChangeEvent",
+      "super": "io.papermc.paper.event.world.border.WorldBorderEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "io.papermc.paper.event.world.border.WorldBorderEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BellResonateEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BellRingEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockBreakEvent",
+      "super": "org.bukkit.event.block.BlockExpEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockBurnEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockCanBuildEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockCookEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDamageAbortEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDamageEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDispenseArmorEvent",
+      "super": "org.bukkit.event.block.BlockDispenseEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDispenseEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDispenseLootEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockDropItemEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockExpEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockExplodeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockFadeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockFertilizeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockFormEvent",
+      "super": "org.bukkit.event.block.BlockGrowEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockFromToEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockGrowEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockIgniteEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockMultiPlaceEvent",
+      "super": "org.bukkit.event.block.BlockPlaceEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockPhysicsEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockPistonEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockPistonExtendEvent",
+      "super": "org.bukkit.event.block.BlockPistonEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockPistonRetractEvent",
+      "super": "org.bukkit.event.block.BlockPistonEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockPlaceEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockReceiveGameEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockRedstoneEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockShearEntityEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BlockSpreadEvent",
+      "super": "org.bukkit.event.block.BlockFormEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.BrewingStartEvent",
+      "super": "org.bukkit.event.block.InventoryBlockStartEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.CampfireStartEvent",
+      "super": "org.bukkit.event.block.InventoryBlockStartEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.CauldronLevelChangeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.CrafterCraftEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.EntityBlockFormEvent",
+      "super": "org.bukkit.event.block.BlockFormEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.FluidLevelChangeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.InventoryBlockStartEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.LeavesDecayEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.MoistureChangeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.NotePlayEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.SculkBloomEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.SignChangeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.SpongeAbsorbEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.TNTPrimeEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "block",
+      "name": "org.bukkit.event.block.VaultDisplayItemEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "command",
+      "name": "org.bukkit.event.command.UnknownCommandEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "enchantment",
+      "name": "org.bukkit.event.enchantment.EnchantItemEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "enchantment",
+      "name": "org.bukkit.event.enchantment.PrepareItemEnchantEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.AreaEffectCloudApplyEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ArrowBodyCountChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.BatToggleSleepEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.CreatureSpawnEvent",
+      "super": "org.bukkit.event.entity.EntitySpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.CreeperPowerEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EnderDragonChangePhaseEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityAirChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityBreakDoorEvent",
+      "super": "org.bukkit.event.entity.EntityChangeBlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityBreedEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityChangeBlockEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityCombustByBlockEvent",
+      "super": "org.bukkit.event.entity.EntityCombustEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityCombustByEntityEvent",
+      "super": "org.bukkit.event.entity.EntityCombustEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityCombustEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityCreatePortalEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDamageByBlockEvent",
+      "super": "org.bukkit.event.entity.EntityDamageEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDamageByEntityEvent",
+      "super": "org.bukkit.event.entity.EntityDamageEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDamageEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDeathEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDismountEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityDropItemEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityEnterBlockEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityEnterLoveModeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityExhaustionEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityExplodeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityInteractEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityKnockbackByEntityEvent",
+      "super": "org.bukkit.event.entity.EntityKnockbackEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityKnockbackEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityMountEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPickupItemEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPlaceEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPortalEnterEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPortalEvent",
+      "super": "org.bukkit.event.entity.EntityTeleportEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPortalExitEvent",
+      "super": "org.bukkit.event.entity.EntityTeleportEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPoseChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityPotionEffectEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityRegainHealthEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityRemoveEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityResurrectEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityShootBowEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntitySpawnEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntitySpellCastEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityTameEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityTargetEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityTargetLivingEntityEvent",
+      "super": "org.bukkit.event.entity.EntityTargetEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityTeleportEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityToggleGlideEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityToggleSwimEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityTransformEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.EntityUnleashEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ExpBottleEvent",
+      "super": "org.bukkit.event.entity.ProjectileHitEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ExplosionPrimeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.FireworkExplodeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.FoodLevelChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.HorseJumpEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ItemDespawnEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ItemMergeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ItemSpawnEvent",
+      "super": "org.bukkit.event.entity.EntitySpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.LingeringPotionSplashEvent",
+      "super": "org.bukkit.event.entity.ProjectileHitEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PigZapEvent",
+      "super": "com.destroystokyo.paper.event.entity.EntityZapEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PigZombieAngerEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PiglinBarterEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PlayerDeathEvent",
+      "super": "org.bukkit.event.entity.EntityDeathEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PlayerLeashEntityEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.PotionSplashEvent",
+      "super": "org.bukkit.event.entity.ProjectileHitEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ProjectileHitEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.ProjectileLaunchEvent",
+      "super": "org.bukkit.event.entity.EntitySpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.SheepDyeWoolEvent",
+      "super": "io.papermc.paper.event.entity.EntityDyeEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.SheepRegrowWoolEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.SlimeSplitEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.SpawnerSpawnEvent",
+      "super": "org.bukkit.event.entity.EntitySpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.StriderTemperatureChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.TrialSpawnerSpawnEvent",
+      "super": "org.bukkit.event.entity.EntitySpawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.VillagerAcquireTradeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.VillagerCareerChangeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "entity",
+      "name": "org.bukkit.event.entity.VillagerReplenishTradeEvent",
+      "super": "org.bukkit.event.entity.EntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "hanging",
+      "name": "org.bukkit.event.hanging.HangingBreakByEntityEvent",
+      "super": "org.bukkit.event.hanging.HangingBreakEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "hanging",
+      "name": "org.bukkit.event.hanging.HangingBreakEvent",
+      "super": "org.bukkit.event.hanging.HangingEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "hanging",
+      "name": "org.bukkit.event.hanging.HangingEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "hanging",
+      "name": "org.bukkit.event.hanging.HangingPlaceEvent",
+      "super": "org.bukkit.event.hanging.HangingEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.BrewEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.BrewingStandFuelEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.CraftItemEvent",
+      "super": "org.bukkit.event.inventory.InventoryClickEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.FurnaceBurnEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.FurnaceExtractEvent",
+      "super": "org.bukkit.event.block.BlockExpEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.FurnaceSmeltEvent",
+      "super": "org.bukkit.event.block.BlockCookEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.FurnaceStartSmeltEvent",
+      "super": "org.bukkit.event.block.InventoryBlockStartEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.HopperInventorySearchEvent",
+      "super": "org.bukkit.event.block.BlockEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryClickEvent",
+      "super": "org.bukkit.event.inventory.InventoryInteractEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryCloseEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryCreativeEvent",
+      "super": "org.bukkit.event.inventory.InventoryClickEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryDragEvent",
+      "super": "org.bukkit.event.inventory.InventoryInteractEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": true,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryInteractEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryMoveItemEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryOpenEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.InventoryPickupItemEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.PrepareAnvilEvent",
+      "super": "com.destroystokyo.paper.event.inventory.PrepareResultEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.PrepareGrindstoneEvent",
+      "super": "com.destroystokyo.paper.event.inventory.PrepareGrindstoneEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.PrepareInventoryResultEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.PrepareItemCraftEvent",
+      "super": "org.bukkit.event.inventory.InventoryEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.PrepareSmithingEvent",
+      "super": "com.destroystokyo.paper.event.inventory.PrepareResultEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.SmithItemEvent",
+      "super": "org.bukkit.event.inventory.InventoryClickEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "inventory",
+      "name": "org.bukkit.event.inventory.TradeSelectEvent",
+      "super": "org.bukkit.event.inventory.InventoryInteractEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.AsyncPlayerChatEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.AsyncPlayerChatPreviewEvent",
+      "super": "org.bukkit.event.player.AsyncPlayerChatEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.AsyncPlayerPreLoginEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerAdvancementDoneEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerAnimationEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerArmorStandManipulateEvent",
+      "super": "org.bukkit.event.player.PlayerInteractEntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerAttemptPickupItemEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBedEnterEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBedLeaveEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBucketEmptyEvent",
+      "super": "org.bukkit.event.player.PlayerBucketEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBucketEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBucketEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBucketFillEvent",
+      "super": "org.bukkit.event.player.PlayerBucketEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerBucketFishEvent",
+      "super": "org.bukkit.event.player.PlayerBucketEntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerChangedMainHandEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerChangedWorldEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerChannelEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerChatEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerChatTabCompleteEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerCommandPreprocessEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerCommandSendEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerDropItemEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerEditBookEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerEggThrowEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerExpChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerExpCooldownChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerFishEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerGameModeChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerHarvestBlockEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerHideEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerInputEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerInteractAtEntityEvent",
+      "super": "org.bukkit.event.player.PlayerInteractEntityEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerInteractEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerInteractEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerItemBreakEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerItemConsumeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerItemDamageEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerItemHeldEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerItemMendEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerJoinEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerKickEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerLevelChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerLinksSendEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerLocaleChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerLoginEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerMoveEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerPickupArrowEvent",
+      "super": "org.bukkit.event.player.PlayerPickupItemEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerPickupItemEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerPortalEvent",
+      "super": "org.bukkit.event.player.PlayerTeleportEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerPreLoginEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerQuitEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRecipeBookClickEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRecipeBookSettingsChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRecipeDiscoverEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRegisterChannelEvent",
+      "super": "org.bukkit.event.player.PlayerChannelEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerResourcePackStatusEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRespawnEvent",
+      "super": "io.papermc.paper.event.player.AbstractRespawnEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerRiptideEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerShearEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerShowEntityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerSignOpenEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerSpawnChangeEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerStatisticIncrementEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerSwapHandItemsEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerTakeLecternBookEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerTeleportEvent",
+      "super": "org.bukkit.event.player.PlayerMoveEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerToggleFlightEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerToggleSneakEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerToggleSprintEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerUnleashEntityEvent",
+      "super": "org.bukkit.event.entity.EntityUnleashEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerUnregisterChannelEvent",
+      "super": "org.bukkit.event.player.PlayerChannelEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "player",
+      "name": "org.bukkit.event.player.PlayerVelocityEvent",
+      "super": "org.bukkit.event.player.PlayerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "raid",
+      "name": "org.bukkit.event.raid.RaidEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "raid",
+      "name": "org.bukkit.event.raid.RaidFinishEvent",
+      "super": "org.bukkit.event.raid.RaidEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "raid",
+      "name": "org.bukkit.event.raid.RaidSpawnWaveEvent",
+      "super": "org.bukkit.event.raid.RaidEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "raid",
+      "name": "org.bukkit.event.raid.RaidStopEvent",
+      "super": "org.bukkit.event.raid.RaidEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "raid",
+      "name": "org.bukkit.event.raid.RaidTriggerEvent",
+      "super": "org.bukkit.event.raid.RaidEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.BroadcastMessageEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.MapInitializeEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.PluginDisableEvent",
+      "super": "org.bukkit.event.server.PluginEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.PluginEnableEvent",
+      "super": "org.bukkit.event.server.PluginEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.PluginEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.RemoteServerCommandEvent",
+      "super": "org.bukkit.event.server.ServerCommandEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServerCommandEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServerEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "unsupported",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServerListPingEvent",
+      "reason": "server-list ping is not bridged yet; see plan \u00a73.2 and M1",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServerLoadEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServiceEvent",
+      "super": "org.bukkit.event.server.ServerEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServiceRegisterEvent",
+      "super": "org.bukkit.event.server.ServiceEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.ServiceUnregisterEvent",
+      "super": "org.bukkit.event.server.ServiceEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "paper-fired",
+      "family": "server",
+      "name": "org.bukkit.event.server.TabCompleteEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleBlockCollisionEvent",
+      "super": "org.bukkit.event.vehicle.VehicleCollisionEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleCollisionEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleCreateEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleDamageEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleDestroyEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleEnterEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleEntityCollisionEvent",
+      "super": "org.bukkit.event.vehicle.VehicleCollisionEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleExitEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleMoveEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "vehicle",
+      "name": "org.bukkit.event.vehicle.VehicleUpdateEvent",
+      "super": "org.bukkit.event.vehicle.VehicleEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "weather",
+      "name": "org.bukkit.event.weather.LightningStrikeEvent",
+      "super": "org.bukkit.event.weather.WeatherEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "weather",
+      "name": "org.bukkit.event.weather.ThunderChangeEvent",
+      "super": "org.bukkit.event.weather.WeatherEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "weather",
+      "name": "org.bukkit.event.weather.WeatherChangeEvent",
+      "super": "org.bukkit.event.weather.WeatherEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "weather",
+      "name": "org.bukkit.event.weather.WeatherEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.AsyncStructureGenerateEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.AsyncStructureSpawnEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.ChunkEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.ChunkLoadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.ChunkPopulateEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.ChunkUnloadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.ClockTimeSkipEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.EntitiesLoadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.EntitiesUnloadEvent",
+      "super": "org.bukkit.event.world.ChunkEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.GenericGameEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.LootGenerateEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.PortalCreateEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.SpawnChangeEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.StructureGrowEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.TimeSkipEvent",
+      "super": "org.bukkit.event.world.ClockTimeSkipEvent"
+    },
+    {
+      "abstract": true,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.WorldEvent",
+      "super": "org.bukkit.event.Event"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.WorldInitEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.WorldLoadEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": false,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.WorldSaveEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    },
+    {
+      "abstract": false,
+      "cancellable": true,
+      "classification": "engine-fired",
+      "family": "world",
+      "name": "org.bukkit.event.world.WorldUnloadEvent",
+      "super": "org.bukkit.event.world.WorldEvent"
+    }
+  ],
+  "families": {
+    "block": {
+      "abstract": 2,
+      "cancellable": 48,
+      "classification": "engine-fired",
+      "events": 64
+    },
+    "brigadier": {
+      "abstract": 0,
+      "cancellable": 2,
+      "classification": "paper-fired",
+      "events": 3
+    },
+    "command": {
+      "abstract": 0,
+      "cancellable": 0,
+      "classification": "paper-fired",
+      "events": 1
+    },
+    "connection": {
+      "abstract": 0,
+      "cancellable": 0,
+      "classification": "unsupported",
+      "events": 5
+    },
+    "enchantment": {
+      "abstract": 0,
+      "cancellable": 2,
+      "classification": "engine-fired",
+      "events": 2
+    },
+    "entity": {
+      "abstract": 1,
+      "cancellable": 129,
+      "classification": "engine-fired",
+      "events": 141
+    },
+    "hanging": {
+      "abstract": 1,
+      "cancellable": 3,
+      "classification": "engine-fired",
+      "events": 4
+    },
+    "inventory": {
+      "abstract": 1,
+      "cancellable": 14,
+      "classification": "engine-fired",
+      "events": 29
+    },
+    "packet": {
+      "abstract": 0,
+      "cancellable": 1,
+      "classification": "packet",
+      "events": 4
+    },
+    "player": {
+      "abstract": 7,
+      "cancellable": 90,
+      "classification": "engine-fired",
+      "events": 135
+    },
+    "profile": {
+      "abstract": 0,
+      "cancellable": 0,
+      "classification": "paper-fired",
+      "events": 5
+    },
+    "raid": {
+      "abstract": 1,
+      "cancellable": 1,
+      "classification": "engine-fired",
+      "events": 5
+    },
+    "server": {
+      "abstract": 3,
+      "cancellable": 7,
+      "classification": "paper-fired",
+      "events": 24
+    },
+    "vehicle": {
+      "abstract": 2,
+      "cancellable": 6,
+      "classification": "engine-fired",
+      "events": 11
+    },
+    "weather": {
+      "abstract": 1,
+      "cancellable": 3,
+      "classification": "engine-fired",
+      "events": 4
+    },
+    "world": {
+      "abstract": 3,
+      "cancellable": 12,
+      "classification": "engine-fired",
+      "events": 27
+    }
+  },
+  "rules": {
+    "class_overrides": [
+      {
+        "classification": "unsupported",
+        "name": "com.destroystokyo.paper.event.server.PaperServerListPingEvent",
+        "reason": "server-list ping is not bridged yet; see plan \u00a73.2 and M1"
+      },
+      {
+        "classification": "unsupported",
+        "name": "org.bukkit.event.server.ServerListPingEvent",
+        "reason": "server-list ping is not bridged yet; see plan \u00a73.2 and M1"
+      }
+    ],
+    "event_roots": [
+      "org/bukkit/event/",
+      "io/papermc/paper/event/",
+      "com/destroystokyo/paper/event/"
+    ],
+    "families": [
+      {
+        "classification": "unsupported",
+        "family": "(root)",
+        "reason": "event base classes are not discrete events"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "block"
+      },
+      {
+        "classification": "paper-fired",
+        "family": "brigadier"
+      },
+      {
+        "classification": "paper-fired",
+        "family": "command"
+      },
+      {
+        "classification": "unsupported",
+        "family": "connection",
+        "reason": "connection events need Paper's network pipeline; slice 9"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "enchantment"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "entity"
+      },
+      {
+        "classification": "paper-fired",
+        "family": "executor"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "hanging"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "inventory"
+      },
+      {
+        "classification": "packet",
+        "family": "packet"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "player"
+      },
+      {
+        "classification": "paper-fired",
+        "family": "profile"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "raid"
+      },
+      {
+        "classification": "paper-fired",
+        "family": "server"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "vehicle"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "weather"
+      },
+      {
+        "classification": "engine-fired",
+        "family": "world"
+      }
+    ]
+  },
+  "schema": "plusmc.paper-event-matrix.v1",
+  "tool": "Paper event-matrix generator (not part of this commit)",
+  "totals": {
+    "abstract": 22,
+    "cancellable": 318,
+    "classes_scanned": 2393,
+    "concrete_events": 442,
+    "events": 464,
+    "unresolved_parents": []
+  }
+}

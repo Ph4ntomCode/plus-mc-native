@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Darwin-c++"
+	tests="10"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="local-machine"
+	time="37"
+	timestamp="2026-12-13T15:15:22"
+	>
+	<testcase name="mod-package-install" classname="mod-package-install" time="0.0323564" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>PASS: archive/cache replacement failures restore prior bytes and private data; failed rollback retains a named recoverable backup; retry succeeds; ZIP snapshot survives on-disk archive rewrite
+</system-out>
+	</testcase>
+	<testcase name="world-mesh" classname="world-mesh" time="10.7976" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  prepared 29 files into /tmp/plusmc-worldmesh-2m03_59e/cache
+  server listening on 56126
+  49 chunks, 1176 sections, 110524 quads, 138574 triangles, 442140 pixels at (-12.00,65.62,-16.00)
+  frame: 103680 terrain pixels, every one a cache texture x light x face shade; 114 colours
+world mesh: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="mods-advert" classname="mods-advert" time="3.87068" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK accepted: manifest has the verified hash/size/host, session proceeds
+  OK optional pack: a declining and a silent client both join in vanilla fallback
+  OK an accept naming a different archive is not treated as consent
+  OK an accept with an extra archive is not treated as consent
+  OK required pack: silent and declining answers are refused with a reason
+  OK without --mods-url the server sends no probe and the client just joins
+  OK an ftp, credential-bearing or spaced download URL refuses to boot
+  OK required advertising without any package source fails before listening
+  OK --mods-required without --mods-url refuses to boot before listening
+mods advert: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-settings" classname="launcher-settings" time="0.0122792" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>launcher settings: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-servers" classname="launcher-servers" time="0.011524" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>launcher servers: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher" classname="launcher" time="3.53908" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK deterministic client-only exports preserve signed assets and reject server payloads
+  OK probe lists the pack and installs nothing without --accept
+  OK --accept downloads, verifies and installs into the per-server profile
+  OK a second run is a cache hit and downloads nothing
+  OK a cache revision with a stale digest marker is reverified
+  OK cache integrity repairs modified asset
+  OK cache integrity repairs missing asset
+  OK cache integrity repairs unexpected file
+  OK failure on the second archive leaves no selection or staged files
+  OK --accept downloads and activates every package from a {sha256} URL template
+  OK revocation of one cached member refuses the entire set without partial activation
+  OK a server serving different bytes is refused and leaves nothing behind
+  OK a required pack the probe declines is a readable disconnect
+  OK a server with no pack is reported, not installed
+launcher: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-flows" classname="launcher-flows" time="7.22898" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK clear-cache refuses parent traversal and preserves the cache's parent
+  OK relative cache paths clear only the selected directory
+  OK clear-cache refuses a final symlink and preserves its target
+  OK clear-cache refuses empty and filesystem-root paths
+  OK signed catalog pins publisher, archive and expiry and rejects tampering
+  OK repeated failed first launches and blocked marker replacement stay inactive
+  OK prompt installs, launches the selected revision and activates it
+  OK a vanilla session preserves the selected revision without loading it
+  OK prompt play-without-mods launches vanilla and downloads nothing
+  OK prompt cancel leaves no pack and makes no request
+  OK the launcher starts plusmc-client with the verified profile
+  OK rollback with one revision is a clear error
+  OK remove deletes the active revision
+  OK a failed launch leaves the previous revision active
+  OK a non-launch install activates the new revision
+  OK rollback and removal fall back to the previous revision
+  OK clear-cach...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="client-window" classname="client-window" time="4.78992" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK one deterministic frame: sky gradient, ground and HUD actually drawn
+  OK two runs produce byte-identical images
+  OK the 26.3 title geometry, icon row and split row (vanilla)
+  OK 854x480 renders at GUI scale 2 with the same geometry
+  OK the title screen is byte-identical across runs
+  OK no assets: the menu refuses and writes no generated art
+  OK select-world draws its 26.3 footer grid, byte-identical across runs
+  OK multiplayer draws its 26.3 footer grid, byte-identical across runs
+  OK --window opens, presents two frames and exits
+  OK an unusable video driver fails with a message, not a crash
+  OK a malformed --size is rejected before rendering
+client window: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-ui" classname="launcher-ui" time="1.35494" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK Settings renders at 1120x760 with the warm Default palette
+  OK Shallow Blue and the custom lilac accent reach the rendered pixels
+  OK two renders with the same settings are byte-identical
+  OK Content reflects the server policy and local key selection
+  OK --window opens, presents two frames, saves and exits
+  OK a window below the supported minimum is rejected before rendering
+  OK an unusable video driver fails with a message, not a crash
+launcher UI: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-actions" classname="launcher-actions" time="5.41086" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>Play reported missing assets and preserved the profile.
+Desktop review, key selection callback, install, check, Play and removal passed.
+Pack: hi
+window: 640x360 via dummy, 2 frame(s), 0 distinct colours
+assets: vanilla (/tmp/plusmc-desktop-gt0jg9d2/assets/test-1 (version test-1, index 7))
+atlas:  256x256, 7 tiles, 4 mips from /tmp/plusmc-desktop-gt0jg9d2/assets/test-1
+world:  9 chunks, 216 sections, 27576 quads, 39562 triangles from 127.0.0.1:56257, 367531 pixels, 28.2944 ms to mesh, 52.0617 ms to draw, frames identical
+
+
+</system-out>
+	</testcase>
+</testsuite>

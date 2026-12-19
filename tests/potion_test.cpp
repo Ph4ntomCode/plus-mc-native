@@ -713,6 +713,36 @@ void test_read_component() {
     mc::net::Reader reader(deep_bytes);
     CHECK(!read_item_stack(reader, &out));
   }
+  // The count is the stack's own invariant, checked at the reader: a VarInt of
+  // 2^32-1 narrows to -1, which `empty()` reports as empty while every
+  // `count > max_stack_size()` test stays false — the stack then reaches the
+  // inventory as an item nothing removes. A potion's limit is 1.
+  for (const uint32_t bad_count : {0xffffffffu, 2u}) {
+    mc::net::Writer w;
+    w.varint(bad_count);
+    w.varint(static_cast<uint32_t>(potion_item));
+    w.varint(0); // added
+    w.varint(0); // removed
+    std::vector<uint8_t> bytes = std::move(w).take();
+    ItemStack out;
+    mc::net::Reader reader(bytes);
+    CHECK(!read_item_stack(reader, &out));
+    CHECK(out.empty());
+  }
+  // An item id the registry does not know is refused here rather than stored
+  // under a guessed id (the creative caller used to be the only guard).
+  {
+    mc::net::Writer w;
+    w.varint(1);
+    w.varint(99999);
+    w.varint(0);
+    w.varint(0);
+    std::vector<uint8_t> bytes = std::move(w).take();
+    ItemStack out;
+    mc::net::Reader reader(bytes);
+    CHECK(!read_item_stack(reader, &out));
+    CHECK(out.empty());
+  }
 }
 
 void test_same_item() {

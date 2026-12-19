@@ -59,6 +59,7 @@
 
 #include <zlib.h>
 
+#include "world/installed_templates.h"
 #include "world/block_tags.h"
 #include "world/chunk.h"
 #include "world/container.h" // block_property
@@ -1648,18 +1649,21 @@ void test_shipwreck_pieces() {
   // the same width as the block list's state range.
   size_t bad_rows = 0;
   for (const WgPieceTemplate& t : kWgPieceTemplates) {
-    for (uint32_t p = 0; p < t.palette_count; ++p) {
-      const WgPiecePalette& palette = kWgPiecePalettes[t.palette_offset + p];
-      if (palette.state_offset + palette.state_count > std::size(kWgPiecePaletteStates))
+    const auto& layout = installed_piece(t);
+    CHECK_EQ(layout.blocks.size(), t.block_count);
+    CHECK_EQ(layout.connectors.size(), t.jigsaw_count);
+    CHECK_EQ(layout.palettes.size(), t.palette_count);
+    for (size_t p = 0; p < layout.palettes.size(); ++p) {
+      const auto& palette = layout.palettes[p];
+      if (palette.size() != kWgPiecePalettes[t.palette_offset + p].state_count)
         ++bad_rows;
-      for (uint32_t b = 0; b < t.block_count; ++b) {
-        const WgPieceBlock& block = kWgPieceBlocks[t.block_offset + b];
+      for (const WgPieceBlock& block : layout.blocks) {
         if (block.x < 0 || block.x >= t.size_x || block.y < 0 || block.y >= t.size_y ||
             block.z < 0 || block.z >= t.size_z)
           ++bad_rows;
-        if (block.state >= palette.state_count)
+        if (block.state >= palette.size())
           ++bad_rows;
-        const uint16_t state = kWgPiecePaletteStates[palette.state_offset + block.state];
+        const uint16_t state = palette[block.state];
         if (state >= std::size(kWgPieceStates))
           ++bad_rows;
       }
@@ -1695,14 +1699,17 @@ void test_shipwreck_pieces() {
     if (std::strncmp(stem, kTemplatePrefix, std::strlen(kTemplatePrefix)) != 0)
       continue;
     stem += std::strlen(kTemplatePrefix);
-    for (uint32_t p = 0; p < t.palette_count; ++p) {
-      const WgPiecePalette& palette = kWgPiecePalettes[t.palette_offset + p];
+    const auto& layout = installed_piece(t);
+    CHECK_EQ(layout.blocks.size(), t.block_count);
+    CHECK_EQ(layout.connectors.size(), t.jigsaw_count);
+    CHECK_EQ(layout.palettes.size(), t.palette_count);
+    for (size_t p = 0; p < layout.palettes.size(); ++p) {
+      const auto& palette = layout.palettes[p];
       std::vector<std::string> rows;
       rows.reserve(t.block_count);
-      for (uint32_t b = 0; b < t.block_count; ++b) {
-        const WgPieceBlock& block = kWgPieceBlocks[t.block_offset + b];
+      for (const WgPieceBlock& block : layout.blocks) {
         const WgState& state =
-            kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+            kWgPieceStates[palette[block.state]];
         std::string row = state_text(state);
         row += "@" + std::to_string(block.x) + "," + std::to_string(block.y) + "," +
                std::to_string(block.z);
@@ -1892,11 +1899,14 @@ void test_shipwreck_pieces() {
   CHECK(templ != nullptr);
   if (templ != nullptr) {
     int ignored = 0;
-    const WgPiecePalette& palette = kWgPiecePalettes[templ->palette_offset];
-    for (uint32_t b = 0; b < templ->block_count; ++b) {
-      const WgPieceBlock& block = kWgPieceBlocks[templ->block_offset + b];
+    const auto& layout = installed_piece(*templ);
+    CHECK(!layout.palettes.empty());
+    if (layout.palettes.empty())
+      return;
+    const auto& palette = layout.palettes.front();
+    for (const WgPieceBlock& block : layout.blocks) {
       const WgState& state =
-          kWgPieceStates[kWgPiecePaletteStates[palette.state_offset + block.state]];
+          kWgPieceStates[palette[block.state]];
       if (std::strcmp(state.name, "minecraft:structure_block") == 0 ||
           std::strcmp(state.name, "minecraft:air") == 0)
         ++ignored;
@@ -2135,6 +2145,14 @@ void test_decoration_stream_selection() {
 } // namespace
 
 int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--templates") == 0) {
+    if (!installed_templates_available())
+      return 77;
+    test_fossils();
+    test_shipwreck_pieces();
+    std::printf("worldgen-feature templates: %d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+  }
   // CMake passes tests/fixtures/worldgen; the default is for a hand run from the
   // repository root.
   g_fixtures = argc > 1 ? argv[1] : "tests/fixtures/worldgen";
@@ -3562,14 +3580,10 @@ int main(int argc, char** argv) {
     }
   }
 
-  // ---- fossils -----------------------------------------------------------
-  test_fossils();
   // ---- structure placement ----------------------------------------------
   test_structure_placements();
   test_structure_exclusion();
   test_structure_biomes_and_rings();
-  // ---- the first structure pieces -----------------------------------------
-  test_shipwreck_pieces();
 
   // ---- the served/dimension stream split --------------------------------
   test_decoration_stream_selection();

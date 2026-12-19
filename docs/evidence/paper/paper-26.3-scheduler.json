@@ -1,0 +1,74 @@
+{
+  "schema": "plusmc.paper-scheduler.v1",
+  "recorded_at": "2026-12-12T17:28:08Z",
+  "host": {
+    "os": "Mac OS X 11.7.11 (x86_64)",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS"
+  },
+  "artifact": {
+    "project": "paper",
+    "version": "26.3",
+    "build": 273,
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_jar_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "bundled": false
+  },
+  "fixture": {
+    "name": "SchedulerFixture",
+    "source": "repository SchedulerFixture (not part of this commit)",
+    "manifest": "repository SchedulerFixture paper-plugin.yml (not part of this commit)",
+    "api_version": "1.21.8",
+    "records": "one marker line per scheduler callback"
+  },
+  "run": {
+    "gate": "bridge-scheduler (driver not part of this commit)",
+    "hold_ms": 7000,
+    "hold_observed_ms": 8842,
+    "boot_elapsed_ms": 27376,
+    "loaded_classes": 29838,
+    "enable": "enable:Server thread",
+    "run_task": "sync:Server thread",
+    "run_task_later": "delayed@4861",
+    "delayed_ms": 4861,
+    "run_task_timer": [
+      "repeating:1@Server thread",
+      "repeating:2@Server thread",
+      "repeating:3@Server thread",
+      "repeating:4@Server thread",
+      "repeating:5@Server thread"
+    ],
+    "run_task_asynchronously": "async:Craft Scheduler Thread - 3 - SchedulerFixture",
+    "async_thread": "Craft Scheduler Thread - 3 - SchedulerFixture",
+    "cancelled_ran": false,
+    "tick_visible": [
+      0,
+      19
+    ],
+    "tick_delta": 19,
+    "stop_exit_ms": 1838,
+    "exit_code": 0,
+    "marker_lines": [
+      "enable:Server thread",
+      "sync:Server thread",
+      "tick-visible:0",
+      "async:Craft Scheduler Thread - 3 - SchedulerFixture",
+      "repeating:1@Server thread",
+      "repeating:2@Server thread",
+      "repeating:3@Server thread",
+      "repeating:4@Server thread",
+      "delayed@4861",
+      "tick-visible:19",
+      "repeating:5@Server thread"
+    ],
+    "result": "PASS"
+  },
+  "verdict": "PROVEN: inside the in-process headless Paper boot, the real CraftScheduler executed an immediate sync task and a 20-tick delayed task on the Server thread, a 5-tick repeating task exactly five times (then cancelled itself), an async task on a non-server thread, and did not run a task cancelled before its delay. The server tick advanced between the markers, all three levels saved, no TCP listener existed, and the host controlled a clean stop. NOT PROVEN: a native-tick-driven SchedulerBridge (Paper's own tick loop ran here), async task cancellation/exception policy, and plugin reload.",
+  "known_limits": [
+    "Paper's own 20 Hz tick loop drove the scheduler; the plan's native heartbeat is future work.",
+    "The fixture is compiled by the gate, not an upstream artifact; this is scheduler evidence, not a catalog row.",
+    "The hold is 7 s, so only delays up to about 100 ticks are covered.",
+    "The host was shared with other build and Paper work; timings are indicative, not a quiet-machine benchmark.",
+    "The no-listener check covers TCP LISTEN sockets only, the same limit as bridge-headless-boot."
+  ]
+}

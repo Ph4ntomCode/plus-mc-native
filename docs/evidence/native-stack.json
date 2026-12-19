@@ -1,0 +1,27 @@
+{
+  "checks": [
+    "queued compare-and-replace applies once, stale second receipt, damage/enchantments reach inventory and observer equipment packets",
+    "atomic bounded read, invalid item/count/damage/enchantment refusals, receipt consumption, no-op revision advancement",
+    "crafting-menu hotbar mapping and full current-menu resync for armor outside menu",
+    "disconnect returns no-player, UUID reconnect restores components with a fresh revision, old revision rejected",
+    "shutdown/restart restores complete enchanted damaged sword and helmet from UUID inventory.dat",
+    "owner receipt retention hard bound of 128"
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/stack_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-stack-spiup2o_/plugins/stack-probe/stack-probe.dylib"
+  ],
+  "fixture_sha256": "541ccdbf25ecac4acf2119bd4c76827b40333550764348e09f4795b1816a0493",
+  "module_sha256": "47572ca5a2b0ba81b1a068c6d09c2c8453af8d2461a5a4cf840cf2a6b6f0175a",
+  "server_sha256": "6c7aebfdb99cb0b2608de3f55f3bfb62b18b926cd2fb28c12645eee1230a0560",
+  "status": "passed",
+  "test_script_sha256": "5267efeb823cfe70b1eb39c86144d9a93d49874d5e6e5ffc64f9bbc521c1d4a9"
+}

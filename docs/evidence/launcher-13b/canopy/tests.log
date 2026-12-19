@@ -1,0 +1,43 @@
+Test project build-13b
+      Start   3: mod-package-install
+ 1/16 Test   #3: mod-package-install ..............   Passed    0.02 sec
+      Start 114: vanilla-data-guard
+ 2/16 Test #114: vanilla-data-guard ...............   Passed    0.08 sec
+      Start 116: vanilla-data-smoke
+ 3/16 Test #116: vanilla-data-smoke ...............   Passed    0.13 sec
+      Start 124: vanilla-assets
+ 4/16 Test #124: vanilla-assets ...................   Passed    1.04 sec
+      Start 125: asset-cache
+ 5/16 Test #125: asset-cache ......................   Passed    0.73 sec
+      Start 126: asset-atlas
+ 6/16 Test #126: asset-atlas ......................   Passed    0.50 sec
+      Start 174: mod-package
+ 7/16 Test #174: mod-package ......................   Passed    5.72 sec
+      Start 175: mod-package-persistence
+ 8/16 Test #175: mod-package-persistence ..........   Passed    6.43 sec
+      Start 178: launcher-account
+ 9/16 Test #178: launcher-account .................   Passed    0.03 sec
+      Start 179: launcher-settings
+10/16 Test #179: launcher-settings ................   Passed    0.01 sec
+      Start 180: launcher-servers
+11/16 Test #180: launcher-servers .................   Passed    0.01 sec
+      Start 181: launcher
+12/16 Test #181: launcher .........................   Passed    3.93 sec
+      Start 182: launcher-flows
+13/16 Test #182: launcher-flows ...................   Passed    8.86 sec
+      Start 183: client-window
+14/16 Test #183: client-window ....................   Passed    0.82 sec
+      Start 184: launcher-ui
+15/16 Test #184: launcher-ui ......................   Passed    2.54 sec
+      Start 185: launcher-actions
+16/16 Test #185: launcher-actions .................   Passed    9.75 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Label Time Summary:
+integration    =   6.43 sec*proc (1 test)
+native         =   6.45 sec*proc (2 tests)
+plugin         =   6.43 sec*proc (1 test)
+static         =  34.05 sec*proc (14 tests)
+
+Total Test time (real) =  40.63 sec

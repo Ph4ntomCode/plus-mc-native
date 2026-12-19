@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates src/world/damage_table.h from the extracted vanilla data.
+"""Generates src/world/damage_table.h from the installed vanilla data.
 
 Sources, all of them data rather than code:
 
@@ -22,7 +22,6 @@ damage type on the wire with the wrong id, which reads as a different type.
 
 Usage:
   tools/gen_damage_table.py \
-      --data data/vanilla/26.2/data \
       --order data/vanilla/26.2/clientconfig/registries/damage_type.txt
 """
 
@@ -30,6 +29,8 @@ import argparse
 import json
 import pathlib
 import sys
+
+from installed_pack import installed_pack
 
 _NAMESPACE = "minecraft:"
 
@@ -169,9 +170,6 @@ def render(rows, tag_bits: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", type=pathlib.Path,
-                        default=pathlib.Path("data/vanilla/26.2/data"),
-                        help="extracted data tree (holds minecraft/damage_type)")
     parser.add_argument("--order", type=pathlib.Path,
                         default=pathlib.Path(
                             "data/vanilla/26.2/clientconfig/registries/damage_type.txt"),
@@ -180,7 +178,7 @@ def main() -> int:
                         default=pathlib.Path("src/world/damage_table.h"))
     args = parser.parse_args()
 
-    mc = args.data / "minecraft"
+    mc = installed_pack()
     damage_types = load_jsons(mc / "damage_type")
     tags = load_jsons(mc / "tags" / "damage_type")
     order = [line.strip() for line in args.order.read_text().splitlines() if line.strip()]

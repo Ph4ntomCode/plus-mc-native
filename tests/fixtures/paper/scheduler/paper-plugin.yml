@@ -1,0 +1,7 @@
+api-version: 1.21.8
+name: SchedulerFixture
+version: 1.0.0
+main: plusmc.fixture.SchedulerFixture
+description: Slice-6 scheduler probe for the in-process Paper boot.
+authors:
+- plusmc

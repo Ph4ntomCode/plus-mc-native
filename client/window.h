@@ -24,6 +24,19 @@
 namespace mc::client {
 
 struct WindowOptions {
+  std::string launcher_settings;
+  bool multiplayer_smoke = false;
+  bool singleplayer_smoke = false;
+  // Scripted menu input smoke (`--menu-input-smoke`): click every title and
+  // settings button and step through the language rows with synthetic events,
+  // then report the settings it saved. Needs a fresh --launcher-settings dir.
+  bool menu_input_smoke = false;
+  // Scripted local-container window-input smoke (`--local-container-input-smoke`):
+  // creates a chest, opens it and drives hover, left/right clicks, Shift quick
+  // move, number-key swap and Escape through the real SDL event queue. Its HUD
+  // rendered-frame probe requires the solid-colour HUD probe sprites supplied
+  // by tests/local_container_input_test.py.
+  bool local_container_input_smoke = false;
   int width = 960;
   int height = 540;
   // Frames rendered before the window closes itself; 0 means "until the window
@@ -40,9 +53,8 @@ struct WindowOptions {
   // Which mip level `atlas_smoke` draws: 0 is the atlas itself, 1..4 its halved
   // levels (128, 64, 32, 16 texels square).
   int atlas_mip = 0;
-  // Minecraft game directory (or client jar) to prepare the title screen's
-  // textures from. Empty looks in the usual install locations. The jar is read
-  // only by preparation; the frame loop itself reads the cache.
+  // Read textures from the installed profile. Empty searches standard game locations.
+  // The asset index stores references and integrity metadata only.
   std::string minecraft_dir;
   // Asset cache root (`asset_cache.h`). Empty means the per-user default.
   std::string cache_root;
@@ -107,12 +119,53 @@ struct WindowOptions {
   // How long those waits are allowed to take: the summon and the kill come from
   // another connection, so neither packet is on the wire when the run starts.
   int entity_wait_ms = 15000;
+  std::string profile;
+  bool safe_mode = false;
+  // Native client mods directory (`--mods`). Empty loads no mods.
+  std::string mods_dir;
+  // Offscreen loader/UI smoke (`--mod-smoke <ppm>`): tick once and dispatch one
+  // world frame through the real client host path to a software surface.
+  bool mod_smoke = false;
   std::string host = "127.0.0.1";
   std::uint16_t port = 25565;
   std::string name = "NativeClient";
 };
 
 struct WindowSummary {
+  bool multiplayer_returned = false;
+  bool singleplayer_returned = false;
+  // The scripted menu input smoke: every check passed, the first failure, the
+  // checks run, and the settings the run left saved.
+  bool menu_input_ok = false;
+  std::string menu_error;
+  int menu_checks = 0;
+  int menu_checks_passed = 0;
+  // The scripted local-container input smoke.
+  bool local_container_input_ok = false;
+  std::string local_container_input_error;
+  int local_container_input_checks = 0;
+  int local_container_input_checks_passed = 0;
+  // Rendered-frame HUD coverage: true when every checked open-container frame
+  // had no crosshair or hotbar probe pixels. The server flag records the
+  // screen_open guard path for server containers.
+  bool local_container_hud_hidden = false;
+  bool server_container_hud_hidden = false;
+  // Actual rendered-frame HUD probe for the local-container smoke. The test
+  // install gives the HUD solid sentinel sprites, so these count exact pixels
+  // in the final frame: open-container frames must have none, and a closed
+  // container frame must have both to prove the probe can see them.
+  int local_container_hud_frames_checked = 0;
+  int local_container_hud_open_crosshair_pixels = 0;
+  int local_container_hud_open_hotbar_pixels = 0;
+  int local_container_hud_closed_crosshair_pixels = 0;
+  int local_container_hud_closed_hotbar_pixels = 0;
+  int settings_gui_scale = 0;
+  bool settings_hide_splash = false;
+  bool settings_reduce_motion = false;
+  int settings_panorama_speed = 100;
+  int settings_fov = 70;
+  bool settings_fullscreen = false;
+  std::string settings_language;
   bool ok = false;
   std::string error;
   std::string video_driver;
@@ -131,6 +184,7 @@ struct WindowSummary {
   int atlas_tiles = 0;
   int atlas_mips = 0;
   std::string atlas;
+  std::string atlas_sha1;
   // The player's Panorama Scroll Speed setting, 0..1.
   float panorama_speed = 1.0f;
   // The world view: the server, the spawn batch's size, the mesh built from it
@@ -334,6 +388,10 @@ struct WindowSummary {
   // renderer reads no clock, so a static batch draws the same pixels.
   bool frame_stable = false;
   std::string world_error;
+  // Native client mods: loaded modules and callbacks delivered during the run.
+  int mods_loaded = 0;
+  int mod_ticks = 0;
+  int mod_frames = 0;
 };
 
 // Renders the placeholder frame. Returns 0 on success; `summary` is filled on

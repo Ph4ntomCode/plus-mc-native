@@ -19,6 +19,10 @@
 // Only the item and the count are kept. The HUD needs an icon and a number, and
 // a component's value has no bearing on either, so keeping it would be storage
 // nobody reads.
+//
+// The player's own vitals (`PlayerVitals`) are the three numbers `set_health`
+// sends (health, food, saturation), the experience values `set_experience`
+// sends, and the local air supply. The four HUD bars draw from one of these.
 
 #pragma once
 
@@ -46,6 +50,36 @@ struct ItemStack {
 constexpr int kPlayerMenuSlots = 46;
 constexpr int kHotbarSlots = 9;
 constexpr int kHotbarMenuFirst = 36;
+// InventoryMenu slot ranges (26.3's InventoryMenu constants).
+constexpr int kCraftResultSlot = 0;
+constexpr int kCraftGridFirst = 1;
+constexpr int kCraftGridSlots = 4;
+constexpr int kArmorMenuFirst = 5;
+constexpr int kArmorSlots = 4;
+constexpr int kMainMenuFirst = 9;
+constexpr int kMainSlots = 27;
+constexpr int kOffhandSlot = 45;
+
+// The player's own survival display state. Defaults are a fresh survival
+// player; a server overwrites health/food/saturation and experience with the
+// clientbound packets as they arrive. Air is not carried by a dedicated packet
+// in this server, so it stays full unless the caller tracks it locally.
+struct PlayerVitals {
+  float health = 20.0f;
+  float max_health = 20.0f;
+  float absorption = 0.0f;
+  int food = 20;
+  float saturation = 5.0f;
+  int air = 300;
+  int max_air = 300;
+  float experience_progress = 0.0f; // 0..1 across the current level
+  int experience_level = 0;
+  int experience_total = 0;
+
+  void reset() {
+    *this = PlayerVitals{};
+  }
+};
 
 struct PlayerInventory {
   ItemStack slots[kPlayerMenuSlots];
@@ -74,6 +108,49 @@ struct PlayerInventory {
 // the same body stays aligned. Returns false with `error` on truncation or a
 // component this build has no decoder for.
 bool read_item_stack(mc::net::Reader& reader, ItemStack* out, std::string* error);
+
+// ---------------------------------------------------------------------------
+// The player inventory screen's pure layout and click rules
+// ---------------------------------------------------------------------------
+//
+// Slot coordinates are relative to the 176x166 inventory panel, using 26.3's
+// InventoryMenu placement (the 16x16 item area's top-left, which is what the
+// highlight sprite and the hover test use). They are the same numbers the
+// real `InventoryScreen`/`InventoryMenu` use:
+//   0 result (154,28); 1..4 2x2 grid (98,18),(98,36),(116,18),(116,36);
+//   5..8 armour helmet/chestplate/leggings/boots (8,8/26/44/62);
+//   9..35 main inventory (8,84 + col*18,row*18);
+//   36..44 hotbar (8,142 + col*18); 45 offhand (77,62).
+bool player_inventory_slot_xy(int menu_slot, int* out_x, int* out_y);
+
+// The menu slot at a logical point inside the 176x166 panel, or -1. A slot's
+// hover area is its 16x16 item square, matching Slot.isHovering.
+int player_inventory_slot_at(int logical_x, int logical_y, int panel_left, int panel_top);
+
+// True when a slot accepts `item_id`: the result slot never accepts placement,
+// armour slots take their own equipment kind, and every other slot takes any
+// item. Used by both left/right clicks and shift-click moves.
+bool player_inventory_slot_accepts(int menu_slot, int item_id);
+
+// One click on the player's own menu (window 0). `button` is 0 (left) or 1
+// (right); `quick_move` is shift-click. Left click picks up/places/merges/swaps,
+// right click takes half/places one, and shift-click moves the stack between the
+// main inventory and hotbar. Returns true when the inventory or cursor changed.
+bool player_inventory_click(PlayerInventory* inventory, int slot, int button, bool quick_move);
+
+// Number-key swap (ClickType.SWAP, button 0..8) from a hovered menu slot to that
+// hotbar slot, when the cursor is empty. Returns true when something moved.
+bool player_inventory_swap_with_hotbar(PlayerInventory* inventory, int slot, int hotbar_slot);
+
+// Fills a useful local creative inventory: nine hotbar building blocks and a
+// variety of real building blocks, tools and armour in the 27 main slots. Only
+// ids the installed 26.3 item registry actually knows are written; when
+// `keep_existing` is true, occupied slots are left alone. Returns slots written.
+int seed_creative_inventory(PlayerInventory* inventory, bool keep_existing = false);
+
+// Maximum stack size for an item id (64 for most items, 16 for a few, 1 for
+// unstackable ones). Exposed for local container click handling.
+int stack_limit(int item_id);
 
 // A window the server opened over the player menu (Phase 14C, the container
 // screens): `open_screen` names it, `container_set_content` fills it, a

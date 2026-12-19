@@ -275,7 +275,7 @@ int added_component_count(const ItemStack& stack) {
     ++count;
   if (stack.trim && stack.trim->complete())
     ++count;
-  count += static_cast<int>(stack.raw_components.size());
+  count += static_cast<int>(stack.raw_components.size()) + stack.has_variant_label();
   return count;
 }
 
@@ -488,6 +488,10 @@ void write_item_stack(mc::net::Writer& w, const ItemStack& stack) {
     w.varint(static_cast<uint32_t>(kComponentTrimId));
     write_armor_trim(w, *stack.trim);
   }
+  if (stack.has_variant_label()) {
+    w.varint(kComponentCustomNameId);
+    w.component_text(stack.variant_label, "aqua");
+  }
   // Values the engine carries without interpreting. The serverbound value was
   // length-delimited; the clientbound DataComponentPatch value is written raw,
   // which is exactly the same codec bytes without that outer length.
@@ -507,6 +511,20 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
   }
   uint32_t item = 0;
   if (!r.varint(&item))
+    return false;
+
+  // A serverbound stack has to *be* a stack: a known item whose own limit the
+  // count does not exceed. The callers check "not empty, not oversized" after
+  // the fact, which is too late for a count that narrowed to a negative int32
+  // — a VarInt of 2^32-1 narrows to -1, `empty()` then reports an empty stack
+  // (so the creative screen's drop branch returns early) while every
+  // `count > max_stack_size()` test stays false, and the stack lands in the
+  // inventory as an item nothing will ever remove.
+  const int32_t item_id = static_cast<int32_t>(item);
+  const ItemRegistry& registry = ItemRegistry::instance();
+  if (registry.by_id(item_id) == nullptr)
+    return false;
+  if (count > static_cast<uint32_t>(registry.max_stack_size(item_id)))
     return false;
 
   // DataComponentPatch, delimited: each added entry's value is byte-length
@@ -588,13 +606,15 @@ bool read_item_stack(mc::net::Reader& r, ItemStack* out) {
       return false;
   }
 
-  out->item = static_cast<int32_t>(item);
+  out->item = item_id;
   out->count = static_cast<int32_t>(count);
   out->damage = damage;
   out->enchantments = std::move(enchantments);
   out->potion_contents = std::move(potion_contents);
   out->trim = std::move(trim);
   out->raw_components = std::move(raw_components);
+  out->variant_id.clear();
+  out->variant_label.clear();
   return true;
 }
 

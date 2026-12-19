@@ -17,10 +17,26 @@ older clients is in progress, but not every legacy protocol is supported yet.
   villagers and trading, brewing, enchantments, advancements, and scoreboards.
 - Supports redstone, pistons, fluids, TNT, fire, weather, and scheduled block
   ticks.
-- Provides a native C++ plugin API with hot reload and a working example
-  plugin, plus tools for inspecting and running Pumpkin WASM plugins.
-- Reads Mojang's data files directly. Game data is not bundled with the
-  source.
+- Provides a [native C/C++ mod SDK](docs/NATIVE_SDK.md) with hot reload,
+  signed packages and examples including [Frost](examples/frost/README.md),
+  an enchanted sword and armour set with custom abilities.
+- Opens the native client title screen from [PlusMC Launcher](docs/LAUNCHER_UI.md).
+  Manage servers in the game and install signed packs under **Browse** in the launcher.
+- Includes tools for inspecting and running Pumpkin WASM plugins.
+- Borrows game resources read-only from your [local installation](NOTICE.md#mojang-data).
+  The installation must remain available. PlusMC never needs a second asset tree.
+
+## Launch the client
+
+On macOS, open `dist/desktop/PlusMC.app` after [packaging](docs/LAUNCHER_UI.md#build-and-verify).
+Choose **Play** for the native title screen or **Multiplayer** for the in-game
+server list. **Add Server** saves an address and **Direct Connection** joins once.
+For signed packs, quit the game, open **Browse**, select a saved server and choose **Check for mods**.
+
+The [profile menu](docs/LAUNCHER_UI.md#profiles-and-appearance) lets you change your
+name and woodland background. After [one-time setup](launcher/desktop/README.md#online-profiles),
+**Sign in with Microsoft** opens a macOS sign-in window for your Java Edition account.
+**Lobby** offers an optional Poly+ connection after sign-in and consent.
 
 ## Build
 
@@ -50,14 +66,18 @@ For a local or offline server:
 ./build/src/plusmc --host 0.0.0.0 --port 25565 --offline-mode --motd "A +MC server"
 ```
 
-Extract the vanilla data for the version you want to run before starting:
+To identify a local server release, point the [metadata reader](tools/vanilla-data/README.md)
+at its installed jar.
 
 ```bash
-./build/plusmc-vanilla-data --version latest --out data/vanilla
+./build/plusmc-vanilla-data --jar /path/to/installed/server.jar --out data/vanilla
 ```
 
-The server uses the newest extract under `data/vanilla/`. You can override the
-advertised version with `--version-name` and `--protocol`.
+This writes only compatibility metadata. Joins also need the separate protocol
+files `clientconfig/registries/*.txt` and `clientconfig/tags.bin`. Use
+`--version-name` and `--protocol` to override the advertised version.
+
+For template structures and fossils, the server reads an installed [26.2 profile](docs/WORLDGEN_PARITY.md#installed-templates) in memory. Without that profile the server warns and omits those features.
 
 ## Status
 

@@ -1,0 +1,21 @@
+Test project <repo>/build-13b
+    Start 56: worldgen-feature
+    Start 57: worldgen-structure
+    Start 60: worldgen-structure-templates
+1/8 Test #60: worldgen-structure-templates .....   Passed   36.30 sec
+    Start 59: worldgen-feature-templates
+2/8 Test #59: worldgen-feature-templates .......   Passed    4.76 sec
+    Start 62: installed-templates
+3/8 Test #62: installed-templates ..............   Passed    1.54 sec
+    Start 61: worldgen-loot-templates
+4/8 Test #61: worldgen-loot-templates ..........   Passed    1.35 sec
+    Start 58: worldgen-loot
+5/8 Test #58: worldgen-loot ....................   Passed    0.32 sec
+    Start 63: installed-templates-missing
+6/8 Test #63: installed-templates-missing ......   Passed    0.01 sec
+7/8 Test #57: worldgen-structure ...............   Passed   49.47 sec
+8/8 Test #56: worldgen-feature .................   Passed   56.35 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  56.39 sec

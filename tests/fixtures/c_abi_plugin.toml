@@ -1,0 +1,7 @@
+name = "c-abi"
+version = "1.0.0"
+api = 1
+library = "c-abi"
+entry = "pmc_plugin_entry"
+author = "+MC"
+description = "C11 native ABI acceptance fixture."

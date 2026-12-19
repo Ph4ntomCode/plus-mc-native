@@ -554,6 +554,8 @@ struct Limits {
   // `broadcast` and `config_set`. Without it a module inside its step budget
   // could queue a gigabyte of text for the host to hold.
   std::uint64_t max_host_bytes = 1u << 20;
+  // For signed client presentations only. Check the linked component before instantiation.
+  std::string presentation_sha256;
 };
 
 struct RunReport {

@@ -12,11 +12,8 @@ name: soak-1000
 # so a hosted-runner record is directly comparable with the 4-core i5 one.
 #
 # What it cannot measure: vanilla-client compatibility.
-# `data/vanilla/<version>/clientconfig` is captured Mojang data and is not
-# committed, so this job synthesises the registry listings from the extracted
-# datapack (and an empty tags payload) — enough for the synthetic clients to
-# join, not enough for a real client. The record is a workload measurement
-# (tick, RSS, chunk sends), not a client test.
+# The wire bots use synthetic registry names and a zero-count tags packet.
+# This job measures server load only.
 on:
   workflow_dispatch:
     inputs:
@@ -59,29 +56,12 @@ jobs:
       - name: Build the server and the data tool
         run: cmake --build build -j 4 --target plusmc plusmc-vanilla-data
 
-      - name: Provision vanilla data
-        run: ./build/plusmc-vanilla-data --version 26.2 --out data/vanilla
-
-      - name: Synthesise client config (see the header comment)
+      - name: Create synthetic protocol metadata for the wire bots
         run: |
-          python3 - <<'PY'
-          import pathlib
-          root = max((p for p in pathlib.Path("data/vanilla").iterdir()
-                      if (p / "version.json").exists()), key=lambda p: p.name)
-          cc = root / "clientconfig"
-          (cc / "registries").mkdir(parents=True, exist_ok=True)
-          for stem, sub in [("worldgen_biome", "worldgen/biome"),
-                            ("dimension_type", "dimension_type"),
-                            ("damage_type", "damage_type"),
-                            ("enchantment", "enchantment"),
-                            ("trim_material", "trim_material")]:
-              src = root / "data" / "minecraft" / sub
-              names = sorted(p.stem for p in src.glob("*.json")) if src.is_dir() else []
-              (cc / "registries" / f"{stem}.txt").write_text(
-                  "".join(f"minecraft:{n}\n" for n in names))
-              print(f"{stem}: {len(names)} entries")
-          (cc / "tags.bin").write_bytes(b"")
-          PY
+          mkdir -p data/vanilla/26.2/clientconfig/registries
+          echo '{"id":"26.2","protocol_version":776,"world_version":1}' > data/vanilla/26.2/compatibility.json
+          echo minecraft:plains > data/vanilla/26.2/clientconfig/registries/worldgen_biome.txt
+          printf '\000' > data/vanilla/26.2/clientconfig/tags.bin
 
       - name: Run the 1000-client soak
         run: |

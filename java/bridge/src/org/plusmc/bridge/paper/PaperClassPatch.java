@@ -35,6 +35,12 @@ import java.util.jar.JarFile;
  * socket or exiting the process. It uses the JDK 25 class-file API and runs
  * before the classes are loaded, producing a small patch directory that is
  * placed first on the bridge class path.
+ *
+ * <p>`--keep-listener` skips the listener rewrite and patches only the exit.
+ * The M1 login/join gate uses it to let a real client log in to Paper on
+ * loopback, which is the only supported way to obtain a genuine Paper
+ * `Player` today. The production bridge never sets it and still owns the
+ * network port itself.
  */
 public final class PaperClassPatch {
     private static final String LISTENER =
@@ -44,20 +50,43 @@ public final class PaperClassPatch {
     private PaperClassPatch() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 2) {
-            System.err.println("usage: PaperClassPatch <paper-server.jar> <patch-dir>");
+        boolean keepListener = false;
+        java.util.List<String> positional = new java.util.ArrayList<>();
+        for (String argument : args) {
+            if (argument.equals("--keep-listener")) {
+                keepListener = true;
+            } else {
+                positional.add(argument);
+            }
+        }
+        if (positional.size() != 2) {
+            System.err.println(
+                    "usage: PaperClassPatch <paper-server.jar> <patch-dir> [--keep-listener]");
             System.exit(2);
         }
-        Path jar = Path.of(args[0]);
-        Path output = Path.of(args[1]);
+        Path jar = Path.of(positional.get(0));
+        Path output = Path.of(positional.get(1));
         if (!Files.isRegularFile(jar)) {
             throw new IOException("Paper server jar is not a regular file: " + jar);
         }
         int listenerPatched;
         int exitPatched;
         try (JarFile archive = new JarFile(jar.toFile(), false)) {
-            listenerPatched = patchListener(archive, output);
+            listenerPatched = keepListener ? 0 : patchListener(archive, output);
             exitPatched = patchServerExit(archive, output);
+        }
+        // A marker makes the listener mode one checked fact: EmbeddedPaper
+        // accepts `plusmc.bridge.test-paper-listener` only when this file says
+        // the listener class was left unpatched. A normal patch plus the
+        // property fails closed instead of claiming a listener it does not
+        // have.
+        Path marker = output.resolve("plusmc-listener-kept");
+        if (keepListener) {
+            Files.writeString(marker, "keep-listener\n");
+        } else {
+            // A reused patch directory must not keep an old marker beside the
+            // freshly patched listener class.
+            Files.deleteIfExists(marker);
         }
         System.out.println("paper-class-patch: listener_patches=" + listenerPatched
                 + " exit_patches=" + exitPatched + " output=" + output);

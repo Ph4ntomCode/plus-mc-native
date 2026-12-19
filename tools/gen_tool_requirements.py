@@ -18,14 +18,9 @@ not whether a tool is required).
 Usage:
     gen_tool_requirements.py <server.jar> <out.txt> [--libraries DIR]...
 
-The server jar is a bundler jar: the game classes live inside it, but the
-third-party libraries (brigadier, datafixerupper, log4j, ...) must be on the
-classpath. Point --libraries at the bundler's `libraries/` directory (the
-vanilla-data tool leaves it under data/vanilla/_boot/libraries, or use the
-directory the client extractor wrote). Every *.jar below it is added.
-
-Requires a JDK (javac) on PATH — the same requirement as the vanilla data
-generator the other tools use.
+Use the installed server jar that contains the game classes and point
+--libraries at the installed server's libraries directory. Every *.jar
+below it is added to the classpath. Requires a JDK on PATH.
 """
 
 import argparse

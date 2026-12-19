@@ -5,6 +5,8 @@ add_library(plusmc-core STATIC
   core/metrics.cpp
   core/page_alloc.cpp
   pluginapi/plugin_host.cpp
+  pluginapi/native_worker.cpp
+  pluginapi/config_document.cpp
   server/backup.cpp
   net/byte_buffer.cpp
   net/cipher_stream.cpp
@@ -13,6 +15,8 @@ add_library(plusmc-core STATIC
   protocol/packet_table.cpp
   content/content_pack.cpp
   content/hash.cpp
+  ../client/sha1.cpp
+  world/installed_templates.cpp
   server/content_channel.cpp
   server/mods_advert.cpp
   server/client_config.cpp
@@ -56,6 +60,7 @@ add_library(plusmc-core STATIC
   world/worldgen_density.cpp
   world/worldgen_dimension.cpp
   world/worldgen_feature.cpp
+  world/worldgen_region_view.cpp
   world/worldgen_fossil.cpp
   world/worldgen_loot.cpp
   world/worldgen_noise.cpp
@@ -86,6 +91,7 @@ add_library(plusmc-core STATIC
   world/scoreboard.cpp
   world/scoreboard_save.cpp
   world/inventory.cpp
+  world/inventory_save.cpp
   world/item.cpp
   world/item_entity.cpp
   world/loot.cpp

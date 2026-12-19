@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Deterministic `.pmcmod` creation from a staging directory. The staging
-// directory contains `mod.json` with the human-authored fields; this tool
-// fills every declared module/asset `sha256` and `size`, writes a canonical
-// manifest, signs it when a private key is supplied, and emits a stored ZIP
-// with fixed timestamps and sorted entries.
+// directory contains schema-2 `mod.json` with the human-authored fields; this
+// tool fills every declared module/asset `sha256` and `size`, inventories every
+// payload entry, writes a canonical manifest, signs it when a private key is
+// supplied, and emits a stored ZIP with fixed timestamps and sorted entries.
 
 #pragma once
 
@@ -17,7 +17,8 @@ struct PackOptions {
   std::filesystem::path source_dir;
   std::filesystem::path output_path;
   // Empty means an unsigned package. A non-empty path is an Ed25519 private
-  // key in PEM form; the signature covers the canonical `mod.json` bytes.
+  // key in PEM form; the signature covers the canonical `mod.json` bytes,
+  // including the complete payload file inventory.
   std::filesystem::path signing_key;
 };
 

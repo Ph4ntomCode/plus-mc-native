@@ -1,23 +1,37 @@
 # Mod delivery, launcher and companion client (future design)
 
+**Resource rule.** Ship original mod resources under your own namespace. Packing
+and verification reject Java jars, class files and reserved paths under
+`assets/minecraft`, `data/minecraft`, `assets/objects` and `assets/indexes`,
+including nested paths. A signature identifies a signer. Path checks cannot
+establish the provenance of arbitrary renamed files. Review the actual content
+before publishing. See [NOTICE](../NOTICE.md#mojang-data).
+
 > **Status: design + 13A implementation + 13B implementation.** The repository contains
-> the +MC **server**. 13A is complete: `plusmc-mod` packs, verifies and extracts signed
-> `.pmcmod` archives, and the server's `--mods` path verifies a package, extracts it into
-> a content-addressed cache and hands it to the native plugin host. 13B's server half is
-> also in place: with `--mods-url` the server answers the login-plugin channel
-> `plusmc:mods/v1` with the signed-package session manifest (id, version, archive SHA-256
+> the +MC **server**. The 13A implementation is present: `plusmc-mod` packs, verifies
+> and extracts signed `.pmcmod` archives, and the server's `--mods` path verifies a
+> package, extracts it into a content-addressed cache and hands it to the native plugin
+> host. Its release acceptance remains **PARTIAL**: generated signed-package fixtures now
+> prove live gameplay and plugin-private data persistence across verified cache refresh
+> and server restart. File/archive and extraction-cache replacement share deterministic
+> rename-failure tests that verify restoration and recoverable backups. Independent publisher
+> artifacts and cross-platform execution remain open. 13B's server half is also in
+> place: with `--mods-url` the server answers the login-plugin channel
+> `plusmc:mods/v1` with an unsigned offer of signed archives (id, version, archive SHA-256
 > and size, verified host/engine/API), optionally requires a launcher, and disconnects a
 > client that declines a required pack with a reason it can read
-> ([`PHASE13.md`](PHASE13.md)). `plusmc-launch` now covers the launcher alpha: probe,
-> list, prompt, TLS download, hash and signature verification, atomic install into a
+> ([`PHASE13.md`](PHASE13.md)). `plusmc-launch` implements the launcher alpha: probe,
+> list, prompt, HTTP(S) download, hash and signature verification, atomic install into a
 > per-`host:port` profile, cache hit, client launch with profile activation, rollback,
-> remove and clear-cache, with refusals that leave nothing behind. There is still no
-> companion client (13C). The native plugin API is documented in
-> [`PLUGIN_API.md`](PLUGIN_API.md). 13C-13D remain scheduled for Phase 13 (post-1.0)
-> because a useful launcher needs the content pipeline from §9.6 and a client runtime to
-> make packs worth installing. The long-term companion client is the native C++ binary in
-> [`NATIVE-CLIENT.md`](NATIVE-CLIENT.md); it has no JVM at runtime and the launcher does not
-> install Java.
+> remove and clear-cache, with refusal paths covered by repository integration tests.
+> Its release acceptance remains **PARTIAL** because the evidence uses generated
+> packages. The companion preview checks the server profile, verifies the full set
+> and runs presentation-only WASM. An optional local catalog adds a separately
+> pinned Ed25519 signature, expiry and revocation. See [setup and tests](PHASE13.md#5-local-catalog-and-companion-preview).
+> Operators use `plusmc-mod client-pack` to publish a deterministic `.pmcpack`
+> with the original signed metadata, declared client component and assets.
+> Physical display validation and independent publisher acceptance remain open.
+> Sections below describe the intended model beyond the preview.
 
 The goal is the one the owner described: a server can ship mods, a player with the +MC
 launcher is prompted when joining **that server**, the mod is checked and downloaded, and
@@ -28,26 +42,39 @@ server must remain unaffected.
 
 `build/plusmc-mod` is the server-owned tool. `pack` writes a deterministic stored ZIP:
 entries sorted, fixed timestamps, the declared module/asset `sha256` and `size` filled
-from the actual files, a canonical `mod.json`, and an optional Ed25519 `mod.sig`.
+from the actual files, a schema-2 canonical `mod.json` with a SHA-256/size inventory
+for every payload entry, and an optional Ed25519 `mod.sig` over that complete manifest.
 `verify` is still a preflight: it reads the ZIP central directory with bounds, checks the
 signature, every declared module and client asset by size and SHA-256, the ABI and engine
 ranges, selects the exact host target, and inspects the ELF/Mach-O/PE header without
-executing anything. `extract` verifies first, writes through a temporary sibling and only
-renames the complete directory into place.
+executing anything. `extract` verifies first, serializes writers with a per-destination
+advisory OS lock, recovers an interrupted replacement, writes a unique temporary sibling,
+verifies the extracted bytes and v2 marker, and only then publishes the complete directory
+transactionally. Cache reuse requires an exact marker and byte-identical non-data tree;
+`--replace --preserve-data` retains a regular `data/` directory and refuses to replace a
+non-directory data path. `--test-fault extract|marker|publish` exercises rollback.
 
 The server has the matching `--mods <dir>` path. It verifies each immediate `.pmcmod`
-child, extracts one into `<config-dir>/mod-cache/<archive-sha256>` (or `--mods-cache`)
-with a `.plusmc-verified` marker, and loads that directory through the existing native
+child, verifies every inventoried payload, extracts one into
+`<config-dir>/mod-cache/<archive-sha256>` (or `--mods-cache`) with a
+`.plusmc-verified` marker, and loads that directory through the existing native
 plugin host, so the plugin API, ABI check, dependencies and lifecycle are unchanged. A
 package that fails verification is logged and skipped; the server still starts with the
-packages it could verify.
+packages it could verify. A package's dependency declarations are parsed and validated by the
+gate; the shared resolver then checks the complete set for missing packages, version ranges,
+duplicate IDs, cycles and transitive refusals before load ordering. The server invokes that
+resolver before extraction and loading; a package that fails graph resolution is skipped while
+independent packages continue.
 
 ```sh
 ./build/plusmc-mod host          # macos-x86_64, linux-aarch64, ...
 ./build/plusmc-mod keygen --private author.pem --public author.pub.pem
 ./build/plusmc-mod pack --dir staging --out addon.pmcmod --key author.pem
 ./build/plusmc-mod verify addon.pmcmod --key author.pub.pem
+./build/plusmc-mod client-pack addon.pmcmod --key author.pub.pem --out addon.pmcpack
+./build/plusmc-mod verify addon.pmcpack --client --key author.pub.pem
 ./build/plusmc-mod extract addon.pmcmod --out /tmp/addon --key author.pub.pem
+./build/plusmc-mod watch my-mod --out /tmp/build --interval-ms 500
 ./build/plusmc --offline-mode --mods mods --mod-key author.pub.pem
 ctest --test-dir build -R '^mod-package$'
 ```
@@ -58,8 +85,39 @@ machine that can build them), refuses a correct-format binary declared for the w
 operating system or architecture, and refuses an entry whose declared size is over the
 per-entry cap from the central directory without inflating it.
 
-Still future work: the companion client, WASM client packs, dependency
-resolution across packages, and the catalog/revocation layer described below.
+The package dependency resolver is wired into the server's `--mods` preparation path: packages are verified as a complete set, dependency order is deterministic, and missing/version/duplicate/cycle/transitive failures are refused before extraction. With --mods-required, an empty or partially refused set prevents startup.
+
+### Hardening guarantees (critical remediation)
+
+- **Sealed package identity and loader authorization.** Extracted packages carry a
+  `.plusmc-verified` v2 JSON marker (`version`, `id`, `package_version`, `archive_sha256`,
+  `engine_range`, `signature`). The loader validates the marker against signed schema-2
+  `mod.json` identity, engine/API ranges and declared host targets; it opens the signed host
+  target module path and checks that the runtime `library` matches a declared target stem.
+  Reload revalidates the same identity. Sealed dependencies resolve by package ID and marker
+  package version; development plugins resolve by runtime name and descriptor version, with
+  no cross-fallback between the two graphs.
+- **Strict versions and portable paths.** Package versions and engine/API/dependency ranges
+  use strict SemVer (including prerelease precedence, build metadata and normalized ABI
+  shorthand). Verification rejects archive paths that collide after case/accent/Unicode
+  normalization, path prefixes, reserved Windows device names, trailing dots/spaces,
+  control characters, percent-encoded traversal, `.class`/`.jar` files, game-resource paths,
+  and native executable magic outside declared server modules.
+- **Build runner isolation and machine output.** Child compiler/CMake/Cargo processes run
+  in a POSIX process group or Windows Job Object. `--command-timeout-ms` and
+  SIGINT/SIGTERM cancel the whole tree, drain orphaned pipes and report bounded partial
+  output. `--json` output escapes control characters and replaces malformed UTF-8 bytes
+  deterministically with `\ufffd`, so compiler or hook output cannot corrupt the protocol.
+- **Incremental watch and benchmarks.** `plusmc-mod watch` scans project metadata only
+  (size and mtime, never file payloads), ignores conventional output trees, and supports
+  `--interval-ms`, `--debounce-ms`, `--max-builds`, `--once` and `--benchmark <n> --json`.
+  The `mod-watch` and `mod-watch-cli` tests cover addition/edit/removal detection and bound
+  unchanged-scan cost on a multi-thousand-file tree.
+- **Regression gates.** `mod-package-cache`, `mod-process-cancel`, `mod-watch-cli`,
+  `mod-policy`, `mod-watch`, `plugin-sealed-authorization`, `mod-package-install`,
+  `mod-build-cli`, `native_ci_gate_test` and the Windows-only `mod-windows-platform`
+  checks are registered with CTest and CI. `tools/native_ci_gate.py` classifies timeouts,
+  cancellation and missing-tool failures separately from product failures.
 
 ## 1. What "mod" means here
 
@@ -116,17 +174,42 @@ claims-1.4.0.pmcmod
 └─ NOTICE
 ```
 
-`mod.json` is generated by the packaging tool from the author's manifest and the actual
-files. It is not a second hand-maintained source of truth: the packer hashes every file,
-records sizes and writes the platform table. `+mc-plugin.toml` stays the runtime manifest
-the existing loader already understands; the distribution layer only decides whether the
+The staging directory contains the author-written schema-2 `mod.json`, `+mc-plugin.toml`,
+and the declared module and asset files. `plusmc-mod pack` rewrites only the values derived
+from those files:
+
+- for each entry under `server.targets`, the `module` path is preserved and `sha256` and
+  `size` are recomputed from that file;
+- for `client.module` (when present) and each entry of `client.assets`, the `path` is
+  preserved and `sha256` and `size` are recomputed;
+- the top-level `files` object map is replaced with a SHA-256/size inventory of every payload
+  entry except `mod.json` and `mod.sig`.
+
+The packer does not rewrite package identity or compatibility declarations. `schema`, `id`,
+`name`, `version`, `license`, `authors`, `server.api`, `server.engine`, `server.targets`
+keys and module paths, `server.capabilities`, `server.budget`, `depends`, and the remaining
+`client` fields are copied unchanged from the staged `mod.json`; unknown fields are also
+preserved. The packer then serializes canonical JSON (sorted keys, compact separators),
+signs those exact bytes when `--key` is supplied, and writes a deterministic stored ZIP;
+`verify` and the server gate validate the identity, version, API and engine ranges.
+
+Readers accept schema 2 only. Schema 1 packages are refused with
+`unsupported mod.json schema (expected 2)` and are never upgraded automatically. To migrate
+a schema-1 project, keep the old archive for reference and create schema-2 staging with a
+top-level `id`, `name` and `version`, explicit `server.api` and `server.engine` ranges, and
+per-host `server.targets.<host>.module` entries (plus `client.mode`, `client.api` and the
+declared `client.module`/`client.assets` for client content). Run `plusmc-mod pack` to
+recompute the hashes, sizes and `files` inventory, re-sign and republish/reinstall the
+`.pmcmod`, and regenerate any `.pmcpack` export with `plusmc-mod client-pack`. Old schema-1
+archives and exports stay refused. `+mc-plugin.toml` remains the runtime manifest the
+existing loader already understands; the distribution layer only decides whether the
 package is safe and applicable before handing its module to that loader.
 
 Illustrative schema (the exact JSON Schema will be versioned with the pack format):
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "id": "com.example.claims",
   "name": "Claims",
   "version": "1.4.0",
@@ -152,7 +235,12 @@ Illustrative schema (the exact JSON Schema will be versioned with the pack forma
     "capabilities": ["ui.overlay", "render.block"],
     "budget": { "memory_mb": 32, "fuel_ms_per_tick": 1.0 }
   },
-  "depends": [{ "id": "com.example.core", "range": ">=2.0 <3" }]
+  "depends": [{ "id": "com.example.core", "range": ">=2.0 <3" }],
+  "files": {
+    "+mc-plugin.toml": { "sha256": "<64 hex>", "size": 123 },
+    "server/linux-x86_64/claims.so": { "sha256": "<64 hex>", "size": 123456 },
+    "client/claims.wasm": { "sha256": "<64 hex>", "size": 654321 }
+  }
 }
 ```
 
@@ -163,14 +251,26 @@ Rules for the format:
 - **No path escapes.** Every path is relative, `/`-separated, contains no `..`, no absolute
   prefix, no drive letter, no NUL and no symlink entry. The extractor enforces this before
   writing anything.
+- **Portable path policy.** Every archive path is valid UTF-8, uses `/` separators, and has
+  no empty, `.` or `..` segments, no backslash, no drive letter or colon (Windows alternate
+  data streams), no control characters, no percent-encoded `.`/`/`/`\` aliases, no trailing
+  dot or space, no Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
+  `LPT1`-`LPT9`, with or without an extension) and no segment longer than 255 bytes. Paths
+  that collide case-insensitively, collide after Unicode NFC/NFD normalisation, or place a
+  file at the prefix of another entry are refused. Reserved `.plusmc-verified`,
+  `.plusmc-installed` and `.plusmc-archive` metadata names are refused as package entries,
+  and native binaries (ELF, Mach-O, PE magic) outside a declared server module are refused
+  even when named like assets. Verification, extraction, packing and the sealed loader
+  apply the same policy.
 - **Bounded archives.** Maximum compressed size, uncompressed size, entry count, per-entry
   size and compression ratio. A pack that exceeds a limit is refused, not partially
   extracted.
 - **Deterministic.** Fixed timestamps, sorted entries and stored or deflated consistently
   so the same inputs produce the same archive hash.
-- **Signatures are layered.** `mod.sig` signs the exact `mod.json` bytes (the packer
-  writes canonical JSON, but verification does not re-serialize it); the manifest records
-  every entry's SHA-256. The server's signed session manifest carries the archive SHA-256;
+- **Signatures are layered.** `mod.sig` signs the exact schema-2 `mod.json` bytes (the
+  packer writes canonical JSON, but verification does not re-serialize it); the manifest
+  records every payload entry's SHA-256 and size, and the verifier rejects missing, changed
+  or undeclared archive entries. The server's signed session manifest carries the archive SHA-256;
   a catalog countersignature may cover the author key and that archive hash. The launcher
   verifies the author signature, the archive hash from the signed session manifest, and
   every entry hash after extraction.
@@ -206,11 +306,18 @@ Check order:
 5. **API and engine ranges.** The server's ABI major/minor and engine version must satisfy
    the declared ranges. The frozen ABI baseline (`docs/PLUGIN_ABI_POLICY.md`) is the source
    of truth for the ABI; the engine range covers behaviour-affecting releases that the ABI
-   deliberately does not promise.
-6. **Dependencies.** Resolve the full graph before enabling anything. A missing dependency,
-   a version conflict, or a cycle refuses the affected packages as a group. Load order is
-   topological; disable order is the reverse. A refused dependency does not take the server
-   down.
+   deliberately does not promise. Package verification, dependency resolution, ABI/engine
+   checks and the plugin host use the same strict SemVer implementation described below;
+   there is no separate legacy range parser.
+6. **Dependencies.** Resolve the full graph before enabling anything. The package gate exposes
+   parsed dependency IDs and ranges, and the shared resolver refuses missing dependencies,
+   version conflicts, duplicate IDs, cycles and dependents of refused packages. Accepted
+   packages are returned in deterministic dependency-first topological order; unrelated
+   packages remain eligible. The server completes this step before extraction or loading,
+   and a refused package does not take the server down. Every declared target module must
+   stay under `server/<target>/`; the runtime manifest library must name the host target's
+   selected module (a bare stem or its `server/<host>/` path). A foreign target library is
+   refused at verification, not remapped at load time.
 7. **Budgets and capabilities.** Record the declared tick/memory budget and the requested
    capabilities. Native server mods are trusted, so these are accounting and warnings, not
    a hard sandbox. The server logs an over-budget mod and can be configured to refuse it.
@@ -247,12 +354,51 @@ the launcher shows the same reason before downloading anything. This is exactly 
 it work on macOS / Windows / Linux?" check, done from the package metadata and the binary
 header rather than from a hopeful filename.
 
+### Version and range semantics
+
+Package verification, the dependency resolver, ABI/engine checks, policy floors and the
+plugin host all use the shared strict SemVer 2.0.0 implementation in
+`src/modapi/mod_manifest.h`. There is no separate legacy runtime parser.
+
+- **Versions.** A package version is `MAJOR.MINOR.PATCH`, optionally followed by a
+  prerelease (`-alpha.1`) and/or build metadata (`+build.5`). Leading zeroes in numeric
+  components or numeric prerelease identifiers, a leading `v`, and missing components are
+  rejected. Package versions, policy floors and the actual version checked in a dependency
+  range require all three components.
+- **Precedence.** `MAJOR`, `MINOR` and `PATCH` compare numerically; a prerelease has lower
+  precedence than the same core release (`1.0.0-rc.1 < 1.0.0`). Prerelease identifiers
+  compare left to right: numeric identifiers compare numerically, numeric identifiers sort
+  before alphanumeric identifiers, and a shorter identifier list sorts before a longer one
+  when all preceding identifiers are equal (`1.0.0-alpha < 1.0.0-alpha.1`). Build metadata
+  never affects ordering or equality: `1.0.0+a` and `1.0.0+b` compare equal and both satisfy
+  the same ranges.
+- **Ranges.** A range is one or more comparators joined by whitespace and/or commas and
+  ANDed together, for example `>=1.2.0 <2.0.0` or `>=1.2 <2, !=1.5.0`. Operators are
+  `=`, `==`, `!=`, `<`, `<=`, `>` and `>=`; an operand without an operator means `=`. Range
+  operands may use shorthand (`1` means `1.0.0`, `1.2` means `1.2.0`) for API/engine/ABI
+  compatibility declarations. Empty ranges, empty comma chunks (`1,,2`, leading/trailing
+  commas), invalid versions, caret/tilde/wildcard syntax and OR expressions are refused as
+  invalid; they never mean "any version".
+- **Prereleases in ranges.** Prereleases are compared with their normal SemVer precedence
+  and are not implicitly excluded. `>=1.0.0 <2.0.0` therefore accepts `1.5.0-beta.1` when
+  it satisfies the bounds; write bounds against the prerelease (`>=1.0.0-rc.1`) to require
+  a candidate. A version with a different core (`2.0.0-rc.1` against `>=1 <2`) is outside
+  the range by the normal comparator rules.
+- **Invalid declarations fail closed.** A malformed package version, dependency range,
+  engine/API range or persisted marker range refuses the package or plugin; it is never
+  treated as compatible or silently upgraded.
+
 ## 4. Joining a server: the launcher flow
 
-The launcher is a separate application (future `launcher/` in the repository). It owns
-installation, profiles, updates and the prompt. The client is deliberately dumb: it starts
-with a verified profile and a fixed host interface, and it does not browse the network or
-install anything itself.
+The desktop application in `launcher/` uses `plusmc-launch` for review,
+installation and profile management. The companion rechecks the downloaded
+profile on the live connection. See [the working flow](PHASE13.md#2d-desktop-launcher).
+The diagram and steps below describe the longer-term design. The current offer
+has no independent server signature or capability negotiation. Trust comes from
+the selected author key and, when configured, a signed local catalog. Both
+shipped launchers configure the catalog and root key per server; `plusmc-launch`
+enforces catalog checks and persistent per-profile anti-rollback floors on every
+install, Play and rollback path. See [Phase 1 policy](PHASE13.md#persistent-anti-rollback-and-trust-policy-phase-1).
 
 ```
 player clicks a server
@@ -320,28 +466,27 @@ not send a malformed packet or leave the client hanging.
 
 ## 5. Per-server isolation
 
-Isolation is a product requirement, not a best-effort convention:
+Publish only `.pmcpack` exports at `--mods-url`. The login offer must identify
+`client-v1` delivery. If you previously served full archives, replace the public
+files, update the digest entries in any local catalogs and reinstall the profiles.
+See [export and migration instructions](PHASE13.md).
 
-- **Profile key = normalized `host:port` + pack id.** The same pack downloaded from two
-  servers is two independent activation records (the bytes may share a content-addressed
-  cache entry). A profile never follows a server to a different address silently.
-- **Activation happens after the handshake.** Packs are not loaded at launcher start, at
-  client start, or for the server-list ping. They are loaded only for the server session
-  that requested them and whose manifest the player accepted.
-- **Single-player uses the default profile.** It has no server packs, no server config and
-  no server content overrides. Starting a world cannot inherit the last server's pack.
-- **Other servers use their own profile or vanilla.** A pack cannot register a global
-  renderer hook, a global key binding or a global asset override that survives disconnect.
-  The host tears down the pack's store and registry view on disconnect.
-- **Per-server config and cache.** Pack settings live under that server's profile, not in a
-  shared config file. A pack cannot read another server's directory.
-- **Updates are explicit.** A new pack version produces a new profile revision; the old
-  verified revision stays available for rollback until the new one launches successfully.
-  A permission expansion or a new author key always re-prompts.
+The current profile key is the escaped host and port. A revision contains one
+archive or the whole ordered set. Desktop **Check** inspects the offer without
+downloading. **Install / Update** supplies the selected server's author key and
+reviewed revision to the core. **Play** rechecks that revision and launches a
+separate client process with its profile. **Play vanilla** uses an empty pack
+selection for optional content. Changed offers need a fresh review.
+
+Install-only activation follows verification. Combined CLI install and launch
+waits for a successful client exit and a second verification. Rollback and
+removal recheck candidates and skip failed first launches. The [retained tests](evidence/launcher-13b/README.md)
+cover a second server, a vanilla launch, a failed client, corrupt caches and
+removal. Single-player isolation and per-pack settings remain design goals.
 
 ## 6. Client runtime boundary
 
-The companion client ships a **fixed host interface**, not a general native mod loader. It
+The target companion client uses a **fixed host interface**, not a general native mod loader. It
 is intentionally less capable than Forge/Fabric:
 
 - **WASM only.** Client logic is a `wasm32-wasip2` component compiled from Rust or C++. The
@@ -460,7 +605,7 @@ starts:
 
 ```
 src/modapi/                # bounded ZIP reader/writer + packer, verifier, extractor (13A)
-tools/plusmc_mod.cpp       # plusmc-mod pack / verify / extract / host / keygen / sign
+tools/plusmc_mod.cpp       # plusmc-mod pack / verify / extract / build / watch / host / keygen / sign
 launcher/                  # desktop launcher (separate binary/product)
 client/                    # native C++ companion client (Phase 14; see NATIVE-CLIENT.md)
 docs/MOD_DISTRIBUTION.md   # this document
@@ -478,8 +623,7 @@ plusmc-mod extract claims-1.4.0.pmcmod --out /tmp/claims --key author.pub.pem
 plusmc-mod verify claims-1.4.0.pmcmod --host linux-x86_64 --allow-unsigned
 ```
 
-Still future: `inspect` as a separate summary, the companion client, and the
-catalog/revocation layer. `verify` is the same code the server uses, so a package that
+A dedicated `inspect` summary remains future work. `verify` is the same code the server uses, so a package that
 passes the CLI passes the runtime trust checks.
 
 ## 12. Phased delivery
@@ -487,9 +631,9 @@ passes the CLI passes the runtime trust checks.
 | Milestone | Scope | Depends on | Exit gate |
 |---|---|---|---|
 | **13A — server distribution core** | **Landed:** bounded `.pmcmod` reader/writer, `pack`/`verify`/`extract`/`host`/`keygen`/`sign`, Ed25519, per-module SHA-256, ABI/engine ranges, exact host target, ELF/Mach-O/PE header check, content-addressed server cache, `--mods` loading and refusal logs. | Phase 6 ABI v1; Phase 7/10 not required | G1, G2 |
-| **13B — launcher alpha** | **Landed:** the `plusmc:mods/v1` probe, the session manifest built from verified packages, the accept/decline acknowledgement, required-pack refusal and the `--mods-url` gate. `plusmc-launch` probes, lists, prompts, downloads over TLS, verifies size/SHA-256 plus the 13A preflight, installs atomically into a per-`host:port` profile, launches the native client only after verification, activates on a successful launch, and supports cache hits, rollback, remove and clear-cache (`docs/PHASE13.md` §2b–§2c). No custom rendering; a graphical installer is 14E packaging. | 13A; a server that publishes a pack; the 14A native client | G3, G4 |
-| **13C — companion client preview** | Fixed host interface, WASM component host, asset handles, per-server registry view, safe mode, pack acknowledgement. | Phase 8 WASM host; Phase 12 content manifest; 13B | G5 |
-| **13D — catalog and hardening** | Author keys, catalog countersignatures, revocation, review process, fuzzing, notarization/Authenticode packaging, incident runbook. | 13C | G6 |
+| **13B — launcher alpha** | Desktop and CLI review, HTTP(S) download, signed single and multi-package verification, per-server profiles, rollback, removal and native world launch. The CLI also supports multiple keys, catalog checks and clearing the cache. See [13B evidence](evidence/launcher-13b/README.md). | 13A and a native client | G3, G4 |
+| **13C — companion client preview** | Implemented profile verification, bounded WASM messages, safe mode and acknowledgement. Asset handles and a registry view remain open. | Phase 8 WASM host; Phase 12 content manifest; 13B | G5 |
+| **13D — catalog and hardening** | Implemented signed static catalogs and revocation. Review, distribution, packaging and incident procedures remain open. | 13C | G6 |
 
 Gates:
 
@@ -499,18 +643,18 @@ Gates:
 - **G2:** unsigned, tampered, path-traversing and zip-bomb packages are refused; a valid
   package loads; the refusal reason is actionable.
 - **G3:** a pack installed from server A is not active on server B or in single-player;
-  disconnect tears it down; remove/rollback leaves no active profile.
+  disconnect tears it down. Rollback selects a verified older revision. Removal clears selection when no eligible verified fallback remains.
 - **G4:** vanilla client joins an optional-pack server with fallbacks; a required-pack
   server disconnects it with the pack name and launcher instruction; declining the prompt
   never leaves a half-installed profile.
 - **G5:** a WASM pack cannot import filesystem/network/process APIs; memory/fuel limits
   stop a runaway pack; a crashing pack is quarantined and safe mode starts.
 - **G6:** revocation takes effect on the next verification; a permission expansion
-  re-prompts; a catalog key compromise has a documented rotation path.
+  re-prompts; a catalog key compromise has a documented rotation path (explicit local
+  root-key replacement and new signed catalog; no automatic rollover).
 
-The server-side 13A slice lands before 1.0 without pretending the launcher exists. The
-packer, verifier, extractor and server loader are in place; 13B and 13C are separate
-products and should not be promised as part of the server's 1.0.
+The server, launcher and companion have separate release gates. The 13B and 13C
+previews remain outside the server 1.0 commitment.
 
 ## 13. Non-goals
 

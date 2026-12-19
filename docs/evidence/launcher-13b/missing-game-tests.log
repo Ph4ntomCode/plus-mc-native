@@ -1,0 +1,11 @@
+Test project <repo>/build-13b
+    Start 57: worldgen-structure
+    Start 56: worldgen-feature
+    Start 58: worldgen-loot
+1/3 Test #58: worldgen-loot ....................   Passed    0.24 sec
+2/3 Test #57: worldgen-structure ...............   Passed   34.76 sec
+3/3 Test #56: worldgen-feature .................   Passed   44.32 sec
+
+100% tests passed, 0 tests failed out of 3
+
+Total Test time (real) =  44.33 sec

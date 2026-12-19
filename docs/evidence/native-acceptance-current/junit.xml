@@ -1,0 +1,767 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Darwin-c++"
+	tests="55"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="zaids-iMac.communityfibre.co.uk"
+	time="447"
+	timestamp="2026-12-13T15:17:11"
+	>
+	<testcase name="plugin-api-contract" classname="plugin-api-contract" time="0.0104522" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>[warn ] plugins: [api-contract] unknown event type 9999
+[warn ] plugins: [api-contract] listener registration with no callback
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x1]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x1]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x1]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x2]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x2]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x2]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x3]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x3]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x3]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x4]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x4]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x4]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x5]name'
+[warn ] plugins: [api-contract] invalid command name 'bad[NON-XML-CHAR-0x5]name'
+[...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-write-contract" classname="plugin-write-contract" time="0.00719986" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>PASS: inventory slots 0..40 and -1/41, counts 0/1/64/65, unknown and air items, and entity damage id/amount validation
+</system-out>
+	</testcase>
+	<testcase name="mod-package-install" classname="mod-package-install" time="0.0178646" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>PASS: archive/cache replacement failures restore prior bytes and private data; failed rollback retains a named recoverable backup; retry succeeds; ZIP snapshot survives on-disk archive rewrite
+</system-out>
+	</testcase>
+	<testcase name="item-stack-read" classname="item-stack-read" time="0.00618641" status="run">
+		<properties/>
+		<system-out>item-stack-read: opaque components, dropped payloads, count 0 and unknown-item refusal OK
+</system-out>
+	</testcase>
+	<testcase name="plugin-abi" classname="plugin-abi" time="0.721153" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[ok] native worker tracks all 50 ABI calls in order
+[ok] current header matches abi-v1.json
+[ok] append a host-table entry
+[caught] insert a host-table entry
+[caught] retype a host-table field
+[caught] rename a host-table accessor
+[caught] change an event value
+PASS: the plugin ABI checker accepts additions and catches breaks
+</system-out>
+	</testcase>
+	<testcase name="native-acceptance-report" classname="native-acceptance-report" time="0.620238" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>............
+----------------------------------------------------------------------
+Ran 12 tests in 0.246s
+
+OK
+</system-out>
+	</testcase>
+	<testcase name="native-ci-gate-report" classname="native-ci-gate-report" time="0.451508" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>.......
+----------------------------------------------------------------------
+Ran 7 tests in 0.264s
+
+OK
+</system-out>
+	</testcase>
+	<testcase name="native-toolchain" classname="native-toolchain" time="0.115036" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>...
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+OK
+</system-out>
+	</testcase>
+	<testcase name="native-sdk-docs" classname="native-sdk-docs" time="0.272351" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>....
+----------------------------------------------------------------------
+Ran 4 tests in 0.143s
+
+OK
+Built 7 SDK pages and 1 linked files in /private/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/tmplou4pf_r/site
+Built 7 SDK pages and 14 linked files in /private/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/tmpkxnqdcv9
+</system-out>
+	</testcase>
+	<testcase name="native-sdk" classname="native-sdk" time="0.00313274" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>PASS native SDK ownership, snapshots, feature bounds, exception boundaries
+</system-out>
+	</testcase>
+	<testcase name="config-document" classname="config-document" time="0.00791427" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>PASS: bounded strict JSON/TOML, exact numbers, pointer access and format round trips
+</system-out>
+	</testcase>
+	<testcase name="inventory-save" classname="inventory-save" time="0.0405202" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>[warn ] inventory.dat: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-inventory-unit-27120548257946/inventory.dat is not gzip NBT
+</system-out>
+	</testcase>
+	<testcase name="plugin-command-tree" classname="plugin-command-tree" time="0.0109793" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded command-tree 1 (5 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-command-tree-run/command-tree/command-tree.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-command-tree-run
+[info ] plugins: enabled command-tree
+[info ] plugins: Tester denied /ntsecret (permission tree.secret)
+[info ] plugins: Tester denied /ntop (operator level 0 &lt; 3)
+[info ] plugins: loaded command-tree 1 (5 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-command-tree-run/command-tree/.pmc-reload-0.so
+[info ] plugins: enabled command-tree
+[info ] plugins: unloaded command-tree
+[info ] plugins: reloaded command-tree 1
+[info ] plugins: unloaded command-tree
+PASS: native grammar validation, parsing, access, aliases, reload and unload
+</system-out>
+	</testcase>
+	<testcase name="plugin-stack" classname="plugin-stack" time="0.0569347" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded stack-probe 1.0.0 (1 command, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-stack-run/stack-probe/stack-probe.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-stack-run
+[info ] plugins: enabled stack-probe
+[info ] plugins: unloaded stack-probe
+PASS native stack ABI boundaries, provider exception containment, receipts, bounded retention and unload cancellation
+</system-out>
+	</testcase>
+	<testcase name="plugin-permission" classname="plugin-permission" time="0.28713" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[warn ] plugins: [permission-fixture] invalid permission node or default
+[warn ] plugins: [permission-fixture] invalid permission node or default
+[warn ] plugins: [permission-fixture] command 'permunknown' must use a permission registered by this plugin
+[info ] plugins: loaded permission-fixture 1.0.0 (6 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-permission-run/permission-fixture.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-permission-run
+[info ] plugins: enabled permission-fixture
+[info ] plugins: Guest denied /permdeny (permission test.deny)
+[info ] plugins: Guest denied /permop (permission test.operator)
+[info ] plugins: Blocked denied /permallow (permission test.allow)
+[info ] plugins: Guest denied /permop (permission test.operator)
+[info ] plugins: unloaded permission-fixture
+[warn ] plugins: [permission-fixture] invalid permission node or default
+[warn ] plugins: [permission-fixture] invalid permission node or defaul...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-async-context" classname="plugin-async-context" time="0.0175347" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded native-async-a 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-context-run/plugins/native-async-a/native-async-a.so
+[info ] plugins: loaded native-async-b 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-context-run/plugins/native-async-b/native-async-b.so
+[info ] plugins: 2 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-context-run/plugins
+[info ] plugins: enabled native-async-a
+[info ] plugins: enabled native-async-b
+[info ] plugins: disabled native-async-b
+[info ] plugins: unloaded native-async-b
+[info ] plugins: disabled native-async-a
+[info ] plugins: unloaded native-async-a
+PASS: async callbacks retain their originating plugin during another plugin's lifecycle
+</system-out>
+	</testcase>
+	<testcase name="plugin-scheduler-cancel" classname="plugin-scheduler-cancel" time="0.0131302" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded scheduler-cancel 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-cancel-run/plugins/scheduler-cancel/scheduler-cancel.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-cancel-run/plugins
+[info ] plugins: enabled scheduler-cancel
+[info ] plugins: unloaded scheduler-cancel
+PASS: native cancellation suppresses queued and same-tick tasks; self-cancel works
+</system-out>
+	</testcase>
+	<testcase name="plugin-scheduler-ownership" classname="plugin-scheduler-ownership" time="0.0202183" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded owner-a 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-ownership-run/plugins/owner-a/owner-a.so
+[info ] plugins: loaded owner-b 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-ownership-run/plugins/owner-b/owner-b.so
+[info ] plugins: 2 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-ownership-run/plugins
+[info ] plugins: enabled owner-a
+[info ] plugins: enabled owner-b
+[info ] plugins: unloaded owner-b
+[info ] plugins: unloaded owner-a
+PASS: tick and async cancellation are owner-scoped
+</system-out>
+	</testcase>
+	<testcase name="plugin-async-unload-isolation" classname="plugin-async-unload-isolation" time="0.188696" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded unload-peer 1.0.0 (1 command, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-unload-isolation-run/unrelated/a-peer/unload-peer.so
+[info ] plugins: loaded unload-owner 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-unload-isolation-run/unrelated/b-owner/unload-owner.so
+[info ] plugins: 2 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-unload-isolation-run/unrelated
+[info ] plugins: enabled unload-peer
+[info ] plugins: enabled unload-owner
+[info ] plugins: unloaded unload-owner
+[info ] plugins: unloaded unload-peer
+[info ] plugins: loaded unload-peer 1.0.0 (1 command, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-unload-isolation-run/enable-failure/a-peer/unload-peer.so
+[info ] plugins: loaded unload-owner 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-async-unload-isolation-run/enable-failure/b-owner/unload-o...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-event-envelope" classname="plugin-event-envelope" time="0.0150994" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded event-envelope-a-mutator 1.0.0 (0 commands, 2 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-event-envelope-run/event-envelope-a-mutator/event-envelope-mutator.so
+[info ] plugins: loaded event-envelope-b-observer 1.0.0 (0 commands, 2 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-event-envelope-run/event-envelope-b-observer/event-envelope-observer.so
+[info ] plugins: 2 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-event-envelope-run
+[info ] plugins: enabled event-envelope-a-mutator
+[info ] plugins: enabled event-envelope-b-observer
+[info ] plugins: unloaded event-envelope-b-observer
+[info ] plugins: unloaded event-envelope-a-mutator
+PASS: listener event payload is isolated and cancellation uses host policy
+</system-out>
+	</testcase>
+	<testcase name="plugin-scheduler-command" classname="plugin-scheduler-command" time="0.0118539" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded scheduler-command 1.0.0 (1 command, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-command-run/plugins/scheduler-command/scheduler-command.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-scheduler-command-run/plugins
+[info ] plugins: enabled scheduler-command
+[info ] plugins: unloaded scheduler-command
+PASS: runtime command scheduling runs on tick and is purged on unload
+</system-out>
+	</testcase>
+	<testcase name="plugin-config-roundtrip" classname="plugin-config-roundtrip" time="0.260986" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[error] plugins: config-roundtrip: cannot replace /Users/zaid/other projects/plus-mc/build-13b/plugin-config-roundtrip-run/plugins/config-roundtrip/data/config.toml: Is a directory
+[info ] plugins: loaded config-roundtrip 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-roundtrip-run/plugins/config-roundtrip/config-roundtrip.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-roundtrip-run/plugins
+[info ] plugins: enabled config-roundtrip
+[info ] plugins: unloaded config-roundtrip
+[error] plugins: config-roundtrip: cannot replace /Users/zaid/other projects/plus-mc/build-13b/plugin-config-roundtrip-run/plugins/config-roundtrip/data/config.toml: Is a directory
+[info ] plugins: loaded config-roundtrip 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-roundtrip-run/plugins/config-roundtrip/config-roundtrip.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other proj...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-config-retirement" classname="plugin-config-retirement" time="0.188087" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded config-retirement 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-retirement-run/config-retirement.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-retirement-run
+[info ] plugins: enabled config-retirement
+[info ] plugins: loaded config-retirement 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-retirement-run/.pmc-reload-0.so
+[info ] plugins: enabled config-retirement
+[info ] plugins: unloaded config-retirement
+[info ] plugins: reloaded config-retirement 1.0.0
+[info ] plugins: loaded config-retirement 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-config-retirement-run/.pmc-reload-1.so
+[info ] plugins: enabled config-retirement
+[info ] plugins: unloaded config-retirement
+[info ] plugins: reloaded config-retirement 1.0.0
+[info ] plugins: loaded config-retirement 1.0.0 (0 commands, 0 listeners) from...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-manifest-api" classname="plugin-manifest-api" time="0.0466508" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[error] plugins: /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-0/plugins/greeter/+mc-plugin.toml:3: api must be a 32-bit unsigned integer
+[info ] plugins: 0 loaded, 1 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-0/plugins
+[error] plugins: /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-1/plugins/greeter/+mc-plugin.toml:3: api must be a 32-bit unsigned integer
+[info ] plugins: 0 loaded, 1 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-1/plugins
+[error] plugins: /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-2/plugins/greeter/+mc-plugin.toml:3: api must be a 32-bit unsigned integer
+[info ] plugins: 0 loaded, 1 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-2/plugins
+[error] plugins: /Users/zaid/other projects/plus-mc/build-13b/plugin-manifest-api-run/overflow-3/plugins/greeter/+mc-plugin.tom...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-entity-visitor-contract" classname="plugin-entity-visitor-contract" time="0.0103454" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[error] plugins: [entity-visitor-contract] entity visitor threw
+[info ] plugins: loaded entity-visitor-contract 1.0.0 (0 commands, 0 listeners) from /Users/zaid/other projects/plus-mc/build-13b/plugin-entity-visitor-contract-run/plugins/entity-visitor-contract/entity-visitor-contract.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-entity-visitor-contract-run/plugins
+[info ] plugins: enabled entity-visitor-contract
+[info ] plugins: unloaded entity-visitor-contract
+PASS: entity visitors reject null callbacks, contain exceptions, stop safely, and recover for later calls
+</system-out>
+	</testcase>
+	<testcase name="plugin-enable-failure" classname="plugin-enable-failure" time="0.0207621" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded enable-failure 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/plugin-enable-failure-run/plugins/a-enable-failure/enable-failure.so
+[info ] plugins: loaded dependent-control 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/plugin-enable-failure-run/plugins/m-dependent-control/dependent-control.so
+[info ] plugins: loaded healthy-control 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/plugin-enable-failure-run/plugins/z-healthy-control/healthy-control.so
+[info ] plugins: 3 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-enable-failure-run/plugins
+[warn ] plugins: [enable-failure] listeners can only be registered during on_load
+[error] plugins: enable-failure: on_enable threw: could not register the enable-time probes
+[error] plugins: enable-failure: on_enable failed; rolling back registrations and unloading the plugin
+[info ] plugins: disabled enable-failure
+[error] pl...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-lifecycle-dependency-recheck" classname="plugin-lifecycle-dependency-recheck" time="0.0270351" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded healthy-control 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/plugin-lifecycle-dependency-recheck-run/reload/healthy/healthy-control.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-lifecycle-dependency-recheck-run/reload/healthy
+[info ] plugins: enabled healthy-control
+[info ] plugins: loaded dependent-control 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/plugin-lifecycle-dependency-recheck-run/reload/later/dependent-control.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/plugin-lifecycle-dependency-recheck-run/reload/later
+[info ] plugins: enabled dependent-control
+[error] plugins: cannot reload healthy-control: dependent-control depends on it
+[info ] plugins: disabled dependent-control
+[info ] plugins: unloaded dependent-control
+[info ] plugins: unloaded healthy-control
+[info ] plugins: loaded healthy-control 1.0.0 (1 command, 1 ...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-dispatch-benchmark" classname="plugin-dispatch-benchmark" time="1.27523" status="run">
+		<properties>
+			<property name="cmake_labels" value="benchmark;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded native-dispatch-benchmark 1.0.0 (1 command, 4 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-dispatch-27109939249203/native-dispatch-benchmark.so
+[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-dispatch-27109939249203
+[info ] plugins: enabled native-dispatch-benchmark
+[info ] plugins: unloaded native-dispatch-benchmark
+[info ] plugins: loaded native-dispatch-benchmark 1.0.0 (1 command, 11 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-dispatch-27109951606940/native-dispatch-benchmark.so
+[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-dispatch-27109951606940
+[info ] plugins: enabled native-dispatch-benchmark
+[info ] plugins: unloaded native-dispatch-benchmark
+[info ] plugins: loaded native-dispatch-benchmark 1.0.0 (1 command, 67 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-dispatc...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-loader" classname="plugin-loader" time="2.96588" status="run">
+		<properties/>
+		<system-out>[A] a plugin that refused after registering was purged, not crashed
+[A] an original-host-table plugin loaded and read its prefix
+[A4] descriptors ending before and inside optional on_unload loaded, enabled, and shut down
+[A] opened the module, found its entry, enabled and unloaded it
+[A2] the host created the plugin's private data directory
+[A3] async work ran and was drained before unload
+[B] a wrong-ABI plugin was refused, counted, and did not stop the server
+[C] a manifest dependency was enabled first and disabled last
+[C2] a satisfied dependency version range loaded
+[C3] an unsatisfied dependency version range refused its dependent
+[C4] a malformed dependency version range was refused
+[C5] an unsupported dependency version operator was refused
+[D] a missing dependency refused only the dependent
+[E] a dependency cycle was named and refused
+[E2] a two-plugin dependency cycle was refused as a unit
+[F] a malformed config refused the plugin with its line
+PASS
+</system-out>
+	</testcase>
+	<testcase name="plugin-registration-lifecycle" classname="plugin-registration-lifecycle" time="0.0313973" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin"/>
+		</properties>
+		<system-out>[warn ] plugins: [registration-lifecycle] listeners can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] commands can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] permissions can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] command suggestions can only be registered during on_load
+[info ] plugins: loaded registration-lifecycle 1.0.0 (2 commands, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/registration-lifecycle-run/plugins/registration-lifecycle/registration-lifecycle.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/registration-lifecycle-run/plugins
+[warn ] plugins: [registration-lifecycle] listeners can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] commands can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] permissions can only be registered during on_load
+[warn ] plugins: [registration-lifecycle] command...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-inflight-lifecycle" classname="plugin-inflight-lifecycle" time="0.0229334" status="run">
+		<properties>
+			<property name="cmake_labels" value="native;plugin;static"/>
+		</properties>
+		<system-out>[info ] plugins: loaded inflight-lifecycle 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/inflight-lifecycle-run/unload/plugins/inflight-lifecycle/inflight-lifecycle.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/inflight-lifecycle-run/unload/plugins
+[info ] plugins: enabled inflight-lifecycle
+[info ] plugins: disabled inflight-lifecycle
+[info ] plugins: unloaded inflight-lifecycle
+[info ] plugins: loaded inflight-lifecycle 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/inflight-lifecycle-run/reload/plugins/inflight-lifecycle/inflight-lifecycle.so
+[info ] plugins: 1 loaded, 0 failed from /Users/zaid/other projects/plus-mc/build-13b/inflight-lifecycle-run/reload/plugins
+[info ] plugins: enabled inflight-lifecycle
+[info ] plugins: loaded inflight-lifecycle 1.0.0 (1 command, 1 listener) from /Users/zaid/other projects/plus-mc/build-13b/inflight-lifecycle-run/reload/plugins/inflight-lifecycle/.pmc-reload-0....
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-c-abi" classname="plugin-c-abi" time="0.411996" status="run">
+		<properties>
+			<property name="cmake_labels" value="abi;native;plugin"/>
+		</properties>
+		<system-out>PASS: standalone C11 module loaded, enabled, disabled and unloaded
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-command-tree" classname="plugin-native-command-tree" time="21.1026" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native"/>
+		</properties>
+		<system-out>PASS: native typed command wire, parsing, bounds, quotes, aliases, access, reload and unload
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-player-damage" classname="plugin-native-player-damage" time="22.1261" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native"/>
+		</properties>
+		<system-out>{
+  "status": "passed",
+  "server_sha256": "ae5e317154152bfea44da2dc33b55f374e58e589130e06e46b9441ad3f973a8d",
+  "fixture_sha256": "762f7b828af6811b89a87ed7b3e49befcda64f2d549a81c24b8946ab8ae8d925",
+  "script_sha256": "b862559e593a3908a41b51131e4341c2776658f318d2132edad46b16955f3de4",
+  "compiler": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "assertions": [
+    "damage @s 4 generic / cancel",
+    "damage-probe hit / cancel-throw",
+    "damage @s 4 generic / throw",
+    "throwing mutator preserves payload and applies original amount",
+    "damage-probe hit / allow",
+    "lethal generic_kill veto leaves player alive",
+    "actual fall landing veto preserves health and suppresses hurt",
+    "player-fired arrow cancel with attacker/direct IDs",
+    "player-fired arrow allow with attacker/direct IDs",
+    "allowed lethal damage emits combat death"
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="native-stack" classname="native-stack" time="17.5771" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native"/>
+		</properties>
+		<system-out>{
+  "checks": [
+    "queued compare-and-replace applies once, stale second receipt, damage/enchantments reach inventory and observer equipment packets",
+    "atomic bounded read, invalid item/count/damage/enchantment refusals, receipt consumption, no-op revision advancement",
+    "crafting-menu hotbar mapping and full current-menu resync for armor outside menu",
+    "disconnect returns no-player, UUID reconnect restores components with a fresh revision, old revision rejected",
+    "shutdown/restart restores complete enchanted damaged sword and helmet from UUID inventory.dat",
+    "owner receipt retention hard bound of 128"
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/stack_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-native-stack-tascyoam/plugins/stack-probe/stack-probe.dylib"
+  ],
+  "fixture_sh...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="native-sdk-install" classname="native-sdk-install" time="7.28585" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native"/>
+		</properties>
+		<system-out>PASS installed SDK template: independent CMake build, command, event, scheduled task, shutdown
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-cross-compiler" classname="plugin-native-cross-compiler" time="4.12155" status="run">
+		<properties>
+			<property name="cmake_labels" value="abi;integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: separate C11 compiler lifecycle, client command, world readback and network updates
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-worker-smoke" classname="plugin-native-worker-smoke" time="6.69071" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS entry exit, async timeout, queued callback retirement and shutdown timeout
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-worker" classname="plugin-native-worker" time="10.7368" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS entry exit, command abort, command timeout, healthy peer and shutdown timeout
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-multi" classname="plugin-native-multi" time="7.78745" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: native dependency ordering, live unload/reload refusal, commands, chat and reverse shutdown verified
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-reload-preflight" classname="plugin-native-reload-preflight" time="25.382" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: reload failures preserved the original; staged dispatch stayed gated; executable replacements worked
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-data-persistence" classname="plugin-native-data-persistence" time="6.18874" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: plugin-private data was written live and read after server restart
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-permissions-live" classname="plugin-native-permissions-live" time="95.406" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: native defaults, name/UUID overrides, precedence, live identity cleanup, restart persistence, malformed-file rejection and ops.json command gating
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-player-op-level-live" classname="plugin-native-player-op-level-live" time="5.77996" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: native player_op_level returned unlisted, explicit, and fallback levels
+</system-out>
+	</testcase>
+	<testcase name="plugin-native-item-use" classname="plugin-native-item-use" time="6.94899" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="plugin-native-consumable-use" classname="plugin-native-consumable-use" time="4.09989" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="plugin-seeds" classname="plugin-seeds" time="0.259562" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>[seeds] loaded, enabled, registered and unloaded caretaker, announcer, homes and kit
+PASS
+</system-out>
+	</testcase>
+	<testcase name="mod-package" classname="mod-package" time="5.62609" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/zipfile/__init__.py:1721: UserWarning: Duplicate name: '+mc-plugin.toml'
+  return self._open_to_write(zinfo, force_zip64=force_zip64)
+PASS ready package
+PASS deflated archive
+PASS wrong host
+PASS hash mismatch
+PASS binary header
+PASS all five host targets
+PASS foreign format and architecture
+PASS zip bomb refused
+PASS native client entry refused
+PASS bad signature
+PASS altered payload refused by signed inventory
+PASS re-signed payload inventory accepted
+PASS signed payload inventory and duplicate rejection
+PASS schema 1 package refused
+PASS wrong trusted key
+PASS unsigned policy
+PASS engine range
+PASS valid dependency declaration retained for graph resolution
+PASS malformed dependency version range refused
+PASS malformed package version refused
+PASS path traversal
+PASS deterministic pack
+PASS archive replacement preserves unrelated paths and refuses directory output
+PASS verified extract
+PASS extraction preserves unrelated staging-like path and...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="mod-package-persistence" classname="mod-package-persistence" time="6.34914" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>PASS: signed .pmcmod gameplay and plugin-private data persistence
+</system-out>
+	</testcase>
+	<testcase name="native-frost" classname="native-frost" time="45.0197" status="run">
+		<properties>
+			<property name="cmake_labels" value="integration;native;plugin"/>
+		</properties>
+		<system-out>status: ready
+package: /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/frost-demo-rye47_lt/frost.pmcmod
+archive sha256: 5d8c0852ec789cd843ba6170f533451c050e549222b20fcd52ba1c65dfade882
+id: org.plusmc.example.frost
+name: Frost
+version: 1.0.0
+host: macos-x86_64
+engine: 0.1.0
+abi: 1
+author sha256: 5a68038b509cd236407ae68eb4e3f652ec54aa146c3ae696b0f494c7c0e3c4e5
+signature: signed
+target: macos-x86_64
+module: server/macos-x86_64/frost.so
+module format: Mach-O 64-bit x86-64
+module sha256: e15782e88bfa762f8219dfc748a59d3a83b4ee366c95f3cc2c48fbf173098c7b
+module size: 68904
+PASS: signed Frost kit, equipment packets, abilities and restart
+</system-out>
+	</testcase>
+	<testcase name="mods-advert" classname="mods-advert" time="3.90801" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK accepted: manifest has the verified hash/size/host, session proceeds
+  OK optional pack: a declining and a silent client both join in vanilla fallback
+  OK an accept naming a different archive is not treated as consent
+  OK an accept with an extra archive is not treated as consent
+  OK required pack: silent and declining answers are refused with a reason
+  OK without --mods-url the server sends no probe and the client just joins
+  OK an ftp, credential-bearing or spaced download URL refuses to boot
+  OK required advertising without any package source fails before listening
+  OK --mods-required without --mods-url refuses to boot before listening
+mods advert: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher" classname="launcher" time="3.90083" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK deterministic client-only exports preserve signed assets and reject server payloads
+  OK probe lists the pack and installs nothing without --accept
+  OK --accept downloads, verifies and installs into the per-server profile
+  OK a second run is a cache hit and downloads nothing
+  OK a cache revision with a stale digest marker is reverified
+  OK cache integrity repairs modified asset
+  OK cache integrity repairs missing asset
+  OK cache integrity repairs unexpected file
+  OK failure on the second archive leaves no selection or staged files
+  OK --accept downloads and activates every package from a {sha256} URL template
+  OK revocation of one cached member refuses the entire set without partial activation
+  OK a server serving different bytes is refused and leaves nothing behind
+  OK a required pack the probe declines is a readable disconnect
+  OK a server with no pack is reported, not installed
+launcher: all checks passed
+</system-out>
+	</testcase>
+	<testcase name="launcher-flows" classname="launcher-flows" time="7.63038" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>  OK clear-cache refuses parent traversal and preserves the cache's parent
+  OK relative cache paths clear only the selected directory
+  OK clear-cache refuses a final symlink and preserves its target
+  OK clear-cache refuses empty and filesystem-root paths
+  OK signed catalog pins publisher, archive and expiry and rejects tampering
+  OK repeated failed first launches and blocked marker replacement stay inactive
+  OK prompt installs, launches the selected revision and activates it
+  OK a vanilla session preserves the selected revision without loading it
+  OK prompt play-without-mods launches vanilla and downloads nothing
+  OK prompt cancel leaves no pack and makes no request
+  OK the launcher starts plusmc-client with the verified profile
+  OK rollback with one revision is a clear error
+  OK remove deletes the active revision
+  OK a failed launch leaves the previous revision active
+  OK a non-launch install activates the new revision
+  OK rollback and removal fall back to the previous revision
+  OK clear-cach...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="wasm-component-run" classname="wasm-component-run" time="0.875191" status="run">
+		<properties>
+			<property name="cmake_labels" value="static"/>
+		</properties>
+		<system-out>ok 1 linked lifecycle runs
+ok 2 JSON report is kind=component and deterministic
+ok 3 the four zero-argument backed members reach plusmc:host
+ok 4 a component without on-load is refused
+ok 5 an untracked interface is refused
+ok 6 a wrongly shaped async member is refused
+ok 7 a wrongly shaped block member is refused
+ok 8 a signature mismatch is refused
+ok 9 memory/realloc/post-return options are accepted
+ok 10 a bad memory option is refused
+ok 11 an async option on a synchronous lift is refused
+ok 12 two core modules are refused
+ok 13 a parameterised entry point is refused
+ok 14 an out-of-range lift is refused
+ok 15 a budget stop is reported as a budget
+ok 16 inspect still reports component
+ok 17 a UTF-8 string reaches plusmc:host/log
+ok 18 logging.log carries its level and string
+ok 19 a lifted string result is read and post-return runs
+ok 20 v0.2 async lifecycle runs init, load and unload
+ok 21 a v0.2 error result is reported
+ok 22 a missing task.return is refused
+ok 23 a function import naming a non-function...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="plugin-load" classname="plugin-load" time="154.69" status="run">
+		<properties/>
+		<system-out>[A] loaded, ABI-checked and enabled the example plugin
+[A] joined the server
+[C-TREE] client received executable native /greet in commands packet
+[J] the plugin saw the live join and welcomed the player
+[C-COMPLETE] alternatives filter prefixes; required, optional, and free-form usage cases return the documented choices
+[B] chat reached the plugin, was answered and cancelled
+[C] /greet reached the plugin's command with its argument
+[C2] the config writers set every type and the getters read them back
+[D] /whereami read the player snapshot and the world
+[D] the by-name player lookup answers the same snapshot
+[D2] /pillar wrote blocks the engine broadcast and the accessors read back
+[K] a real placement fired PMC_EVENT_BLOCK_PLACE and changed the world
+[K] a real dig fired PMC_EVENT_BLOCK_BREAK and cleared the world
+[K] a denied placement kept the world and the stone stack
+[K] a denied break kept the block
+[K] the block events allow, deny and restore both actions
+[D3] /entities listed the player and the summone...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+</testsuite>

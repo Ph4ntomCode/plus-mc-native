@@ -1,0 +1,78 @@
+{
+  "schema": "plusmc.paper-minimotd-join.v1",
+  "recorded_at": "2026-12-13T11:17:00Z",
+  "gate": "paper-listener-join",
+  "command": "ctest --test-dir build-verify -R \"^(paper-motd-live|bridge-jvm-paper|paper-listener-join)$\" --output-on-failure -V",
+  "request": "M1 listener join half: a real client joins Paper's own listener with the unmodified MiniMOTD JAR loaded and the plugin sees the join. This proves Paper's join path, not the +MC bridge join; paper-bridge-join covers that path.",
+  "paper": {
+    "version": "26.3",
+    "build": 273,
+    "server_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "class_patch": "listener_patches=0 exit_patches=1 (test-only --keep-listener plus the plusmc-listener-kept marker); production boot still patches both",
+    "boot_elapsed_ms": 43465,
+    "classes_loaded": 30611,
+    "levels": 3,
+    "listener": true,
+    "listener_scope": "loopback only; lsof showed Paper on 127.0.0.1:62943 beside +MC's status port 62952",
+    "stop": "paper:STOPPED fully=true exit_ms=1679 threads=6"
+  },
+  "plugins": [
+    {
+      "name": "MiniMOTD",
+      "version": "2.2.5",
+      "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+      "unmodified": true,
+      "role": "anchor; no join listener"
+    },
+    {
+      "name": "JoinObserver",
+      "version": "1.0.0",
+      "source": "repository JoinObserver fixture (not part of this commit)",
+      "jar_bytes": 2600,
+      "role": "repository fixture that writes PlayerJoinEvent to its data folder"
+    }
+  ],
+  "client": {
+    "name": "JoinBot",
+    "protocol": 777,
+    "uuid_seen": "35de2166-2235-376a-8920-594ccc40405f",
+    "login": "Login Success + Login Acknowledged",
+    "configuration": "Registry Data and Tags consumed, Finish Configuration acknowledged",
+    "play": "Clientbound Login (Join Game) reached, 36-byte body",
+    "observer_record": "JoinBot 35de2166-2235-376a-8920-594ccc40405f world online=1"
+  },
+  "status_after_join": {
+    "path": "+MC status port, Paper ping event",
+    "characters": 366,
+    "plain_motd": "MiniMOTD Default\nMiniMessage Gradients",
+    "mini_motd_still_answers": true
+  },
+  "sibling_gates": {
+    "bridge-jvm-paper": {
+      "result": "PASS",
+      "seconds": 69.34,
+      "boot_elapsed_ms": 44585,
+      "listener": false,
+      "lsof": "no TCP LISTEN socket"
+    },
+    "paper-motd-live": {
+      "result": "PASS",
+      "seconds": 155.26,
+      "timeout_reply_seconds": 0.254,
+      "listener": false
+    },
+    "paper-listener-join": {
+      "result": "PASS",
+      "seconds": 114.94
+    }
+  },
+  "verdict": "PROVEN (Paper's own join path, not the bridge join): with the unchanged MiniMOTD 2.2.5 JAR loaded, a real TCP client completed login, configuration and Join Game against embedded Paper on a verified loopback listener, and a loaded Paper plugin's PlayerJoinEvent handler recorded the joining player's name, UUID, world and online count. MiniMOTD stayed loaded and still changed the status MOTD after the join; Paper stopped cleanly. The production host path still opens no Paper listener, proven by bridge-jvm-paper and paper-motd-live in the same run. NOT PROVEN: the +MC bridge join (this client uses Paper's test-only listener; paper-bridge-join is the bridge gate); MiniMOTD itself observing a join (it registers no PlayerJoinEvent listener, so the observer is a repository fixture); more than one client; native world/entity/player/packet bridges.",
+  "known_limits": [
+    "The join uses Paper's own loopback listener through a test-only PaperClassPatch mode, so this gate proves Paper's join path, not +MC's. The production plusmc server now boots Paper headless with no listener, and paper-bridge-join covers a real +MC client's login firing PlayerJoinEvent through the bridge.",
+    "The observer plugin is a repository fixture. MiniMOTD has no join listener, so it cannot observe a join itself.",
+    "One client, one player name, offline mode, flat world, view distance 2.",
+    "The client is a protocol bot (real TCP frames), not the graphical vanilla client.",
+    "The status listener and Paper's join listener are in the same process for this gate; only the status listener exists in the production host path."
+  ]
+}

@@ -40,7 +40,7 @@ ClientConfigData load_client_config(const std::string& data_root, const std::str
   fs::path best_dir;
   if (!version.empty()) {
     best_dir = root / version;
-    if (!fs::exists(best_dir / "version.json"))
+    if (!fs::exists(best_dir / "compatibility.json") && !fs::exists(best_dir / "version.json"))
       return out;
     best_dv = 0;
   } else {
@@ -49,7 +49,9 @@ ClientConfigData load_client_config(const std::string& data_root, const std::str
         ec.clear();
         continue;
       }
-      fs::path vj = entry.path() / "version.json";
+      fs::path vj = entry.path() / "compatibility.json";
+      if (!fs::exists(vj))
+        vj = entry.path() / "version.json";
       if (!fs::exists(vj))
         continue;
       std::string text = read_file(vj);
@@ -114,7 +116,7 @@ ClientConfigData load_client_config(const std::string& data_root, const std::str
   }
 
   // Version id from the directory name via version.json "id".
-  std::string vtext = read_file(best_dir / "version.json");
+  std::string vtext = read_file(best_dir / (fs::exists(best_dir / "compatibility.json") ? "compatibility.json" : "version.json"));
   size_t ki = vtext.find("\"id\"");
   if (ki != std::string::npos) {
     size_t qi = vtext.find('"', ki + 5);

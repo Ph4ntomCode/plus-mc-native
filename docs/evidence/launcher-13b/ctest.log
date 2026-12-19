@@ -1,0 +1,184 @@
+UpdateCTestConfiguration  from :<workspace>/build-13b/DartConfiguration.tcl
+Parse Config file:<workspace>/build-13b/DartConfiguration.tcl
+Test project <workspace>/build-13b
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 3
+      Start   3: mod-package-install
+
+3: Test command: WORKSPACE/build-13b/plusmc-mod-package-install-test
+3: Working Directory: <workspace>/build-13b
+3: Test timeout computed to be: 30
+3: PASS: archive/cache replacement failures restore prior bytes and private data; failed rollback retains a named recoverable backup; retry succeeds; ZIP snapshot survives on-disk archive rewrite
+ 1/10 Test   #3: mod-package-install ..............   Passed    0.03 sec
+test 122
+      Start 122: world-mesh
+
+122: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/world_mesh_test.py" "<workspace>/build-13b/plusmc-client" "<workspace>/build-13b/src/plusmc"
+122: Working Directory: <workspace>/build-13b
+122: Test timeout computed to be: 1500
+122:   prepared 29 files into /tmp/plusmc-worldmesh-2m03_59e/cache
+122:   server listening on 56126
+122:   49 chunks, 1176 sections, 110524 quads, 138574 triangles, 442140 pixels at (-12.00,65.62,-16.00)
+122:   frame: 103680 terrain pixels, every one a cache texture x light x face shade; 114 colours
+122: world mesh: all checks passed
+ 2/10 Test #122: world-mesh .......................   Passed   10.80 sec
+test 174
+      Start 174: mods-advert
+
+174: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/mods_advert_test.py" "<workspace>/build-13b/plusmc-mod" "<workspace>/build-13b/greeter.so" "<workspace>/build-13b/src/plusmc"
+174: Working Directory: <workspace>/build-13b
+174: Test timeout computed to be: 300
+174:   OK accepted: manifest has the verified hash/size/host, session proceeds
+174:   OK optional pack: a declining and a silent client both join in vanilla fallback
+174:   OK an accept naming a different archive is not treated as consent
+174:   OK an accept with an extra archive is not treated as consent
+174:   OK required pack: silent and declining answers are refused with a reason
+174:   OK without --mods-url the server sends no probe and the client just joins
+174:   OK an ftp, credential-bearing or spaced download URL refuses to boot
+174:   OK required advertising without any package source fails before listening
+174:   OK --mods-required without --mods-url refuses to boot before listening
+174: mods advert: all checks passed
+ 3/10 Test #174: mods-advert ......................   Passed    3.87 sec
+test 175
+      Start 175: launcher-settings
+
+175: Test command: WORKSPACE/build-13b/plusmc-launcher-settings-test
+175: Working Directory: <workspace>/build-13b
+175: Test timeout computed to be: 1500
+175: launcher settings: all checks passed
+ 4/10 Test #175: launcher-settings ................   Passed    0.01 sec
+test 176
+      Start 176: launcher-servers
+
+176: Test command: WORKSPACE/build-13b/plusmc-launcher-servers-test
+176: Working Directory: <workspace>/build-13b
+176: Test timeout computed to be: 1500
+176: launcher servers: all checks passed
+ 5/10 Test #176: launcher-servers .................   Passed    0.01 sec
+test 177
+      Start 177: launcher
+
+177: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/launcher_test.py" "<workspace>/build-13b/plusmc-mod" "<workspace>/build-13b/greeter.so" "<workspace>/build-13b/src/plusmc" "<workspace>/build-13b/plusmc-launch" "<workspace>/build-13b/plusmc-client"
+177: Working Directory: <workspace>/build-13b
+177: Test timeout computed to be: 300
+177:   OK deterministic client-only exports preserve signed assets and reject server payloads
+177:   OK probe lists the pack and installs nothing without --accept
+177:   OK --accept downloads, verifies and installs into the per-server profile
+177:   OK a second run is a cache hit and downloads nothing
+177:   OK a cache revision with a stale digest marker is reverified
+177:   OK cache integrity repairs modified asset
+177:   OK cache integrity repairs missing asset
+177:   OK cache integrity repairs unexpected file
+177:   OK failure on the second archive leaves no selection or staged files
+177:   OK --accept downloads and activates every package from a {sha256} URL template
+177:   OK revocation of one cached member refuses the entire set without partial activation
+177:   OK a server serving different bytes is refused and leaves nothing behind
+177:   OK a required pack the probe declines is a readable disconnect
+177:   OK a server with no pack is reported, not installed
+177: launcher: all checks passed
+ 6/10 Test #177: launcher .........................   Passed    3.54 sec
+test 178
+      Start 178: launcher-flows
+
+178: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/launcher_flows_test.py" "<workspace>/build-13b/plusmc-mod" "<workspace>/build-13b/greeter.so" "<workspace>/build-13b/src/plusmc" "<workspace>/build-13b/plusmc-launch" "<workspace>/build-13b/plusmc-client"
+178: Working Directory: <workspace>/build-13b
+178: Test timeout computed to be: 300
+178:   OK clear-cache refuses parent traversal and preserves the cache's parent
+178:   OK relative cache paths clear only the selected directory
+178:   OK clear-cache refuses a final symlink and preserves its target
+178:   OK clear-cache refuses empty and filesystem-root paths
+178:   OK signed catalog pins publisher, archive and expiry and rejects tampering
+178:   OK repeated failed first launches and blocked marker replacement stay inactive
+178:   OK prompt installs, launches the selected revision and activates it
+178:   OK a vanilla session preserves the selected revision without loading it
+178:   OK prompt play-without-mods launches vanilla and downloads nothing
+178:   OK prompt cancel leaves no pack and makes no request
+178:   OK the launcher starts plusmc-client with the verified profile
+178:   OK rollback with one revision is a clear error
+178:   OK remove deletes the active revision
+178:   OK a failed launch leaves the previous revision active
+178:   OK a non-launch install activates the new revision
+178:   OK rollback and removal fall back to the previous revision
+178:   OK clear-cache removes the store and remove handles an empty cache
+178:   OK a required pack cannot be declined in the prompt
+178:   OK required profile runs signed HUD component, safe mode and revocation refuse
+178:   OK a second server has no HUD or selected pack and cannot remove the first
+178:   OK removal never selects a failed first launch as fallback
+178:   OK a server without a pack launches the vanilla profile
+178: launcher flows: all checks passed
+ 7/10 Test #178: launcher-flows ...................   Passed    7.23 sec
+test 179
+      Start 179: client-window
+
+179: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/client_window_test.py" "<workspace>/build-13b/plusmc-client"
+179: Working Directory: <workspace>/build-13b
+179: Test timeout computed to be: 180
+179:   OK one deterministic frame: sky gradient, ground and HUD actually drawn
+179:   OK two runs produce byte-identical images
+179:   OK the 26.3 title geometry, icon row and split row (vanilla)
+179:   OK 854x480 renders at GUI scale 2 with the same geometry
+179:   OK the title screen is byte-identical across runs
+179:   OK no assets: the menu refuses and writes no generated art
+179:   OK select-world draws its 26.3 footer grid, byte-identical across runs
+179:   OK multiplayer draws its 26.3 footer grid, byte-identical across runs
+179:   OK --window opens, presents two frames and exits
+179:   OK an unusable video driver fails with a message, not a crash
+179:   OK a malformed --size is rejected before rendering
+179: client window: all checks passed
+ 8/10 Test #179: client-window ....................   Passed    4.79 sec
+test 180
+      Start 180: launcher-ui
+
+180: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/launcher_ui_test.py" "<workspace>/build-13b/plusmc-launcher"
+180: Working Directory: <workspace>/build-13b
+180: Test timeout computed to be: 180
+180:   OK Settings renders at 1120x760 with the warm Default palette
+180:   OK Shallow Blue and the custom lilac accent reach the rendered pixels
+180:   OK two renders with the same settings are byte-identical
+180:   OK Content reflects the server policy and local key selection
+180:   OK --window opens, presents two frames, saves and exits
+180:   OK a window below the supported minimum is rejected before rendering
+180:   OK an unusable video driver fails with a message, not a crash
+180: launcher UI: all checks passed
+ 9/10 Test #180: launcher-ui ......................   Passed    1.35 sec
+test 181
+      Start 181: launcher-actions
+
+181: Test command: /Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14 "<workspace>/tests/launcher_actions_test.py" "<workspace>/build-13b/plusmc-mod" "<workspace>/build-13b/greeter.so" "<workspace>/build-13b/src/plusmc" "<workspace>/build-13b/plusmc-launch" "<workspace>/build-13b/plusmc-launcher-actions-test" "<workspace>/build-13b/plusmc-client"
+181: Working Directory: <workspace>/build-13b
+181: Test timeout computed to be: 180
+181: Play reported missing assets and preserved the profile.
+181: Desktop review, key selection callback, install, check, Play and removal passed.
+181: Pack: hi
+181: window: 640x360 via dummy, 2 frame(s), 0 distinct colours
+181: assets: vanilla (/tmp/plusmc-desktop-gt0jg9d2/assets/test-1 (version test-1, index 7))
+181: atlas:  256x256, 7 tiles, 4 mips from /tmp/plusmc-desktop-gt0jg9d2/assets/test-1
+181: world:  9 chunks, 216 sections, 27576 quads, 39562 triangles from 127.0.0.1:56257, 367531 pixels, 28.2944 ms to mesh, 52.0617 ms to draw, frames identical
+181:
+181:
+10/10 Test #181: launcher-actions .................   Passed    5.41 sec
+
+The following tests passed:
+	mod-package-install
+	world-mesh
+	mods-advert
+	launcher-settings
+	launcher-servers
+	launcher
+	launcher-flows
+	client-window
+	launcher-ui
+	launcher-actions
+
+100% tests passed, 0 tests failed out of 10
+
+Label Time Summary:
+native    =   0.03 sec*proc (1 test)
+static    =  37.05 sec*proc (10 tests)
+
+Total Test time (real) =  37.07 sec

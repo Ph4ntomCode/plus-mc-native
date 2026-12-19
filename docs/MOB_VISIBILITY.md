@@ -165,7 +165,13 @@ sync per entity and sends it on the entity's next due tick, which is vanilla's
 `ServerEntity` comparison against its last sent position written as state; the
 entry is dropped when a later move replaces it or the entity is removed, and it
 cannot outlive the entity by more than one interval. The unit test covers the
-keep/drain pair; the wire tests check the rate, not the resend.
+keep/drain pair, and `entity_relay_visibility_test.py` checks it end to end:
+two dirt drops fall from eight and ten blocks, each rest position reaches the
+client within one interval of that drop's last falling sync (the check allows
+0.5 s of scheduling slack), and the item line's `kept` count is at least one.
+The last check matters because a landed item's residual motion also produces
+fresh syncs; without the count, a filter-only relay could pass the timing test
+by accident.
 
 The values come from the vanilla source, not the 26.2 probe: `updateInterval` is
 `EntityType.Builder` code and the probe's `entity_types.tsv` has no column for
@@ -235,7 +241,7 @@ chunk-sharing line:
 
 ```
 shutdown: mob tracking: 13256 payloads built, 2063 client writes (0.16 per payload), 93 pairings, peak 4 viewers
-shutdown: item tracking: 112 payloads built, 133 client writes (1.19 per payload), 4 pairings, peak 2 viewers
+shutdown: item tracking: 35 payloads built, 38 client writes (1.09 per payload), 8 pairings, peak 2 viewers, 300 kept
 shutdown: orb tracking: 70 payloads built, 140 client writes (2.00 per payload), 0 pairings, peak 0 viewers
 shutdown: tnt tracking: ...
 shutdown: projectile tracking: ...
@@ -243,9 +249,16 @@ shutdown: potion tracking: ...
 shutdown: cloud tracking: ...
 ```
 
-(The last four plus `cloud` are printed only when that kind built a payload; the
-sample values above are the pre-slice arm of the relay test, where every payload
-reaches both players and no set is maintained.)
+(The last four plus `cloud` are printed only when that kind built a payload.
+The mob and item samples are the gated arm (four and two viewers, and the
+item's kept count is non-zero); the orb line is the pre-slice arm, where every
+payload reaches both players and no set is maintained.)
+
+The lines print after `server.shutdown()` has drained the sessions, so the
+payload and write counts are one snapshot of a stopped system. Reading them as
+two separate loads while a producer was still running could print a write count
+that belonged to a payload count not yet read; the relay test once printed 5
+payloads against 8 writes under the old ordering.
 
 * **payloads built** — packets constructed this process, plus pairing packets
   (each pairing burst counts as 2, + the baby word, + the villager words; an
@@ -255,6 +268,10 @@ reaches both players and no set is maintained.)
 * **peak viewers** — the largest viewer set any entity of that kind held. It is a
   running maximum over the process, so for a soak it includes the join window,
   when every client is still at spawn.
+* **kept** (item line only) — movement syncs the scheduler stored for a later
+  due tick: the kept-sync path itself. Zero on `PLUSMC_ENTITY_SYNC_RATES=0`.
+  The relay test's gated arm asserts at least one, because a landed item's
+  residual motion can also supply a fresh sync on a due tick.
 
 `writes / payloads` is the number the gate changes. One entity seen by one
 player is 1.0; a broadcast to *N* players is *N*. A ratio *below* one is also
@@ -317,13 +334,21 @@ same contract for the four later kinds, in two arms:
    stream contains neither id. The arrow's own window also pins its **type
    rate**: its `EntityType.updateInterval` is 20 ticks, so it carries at most
    one position sync for it — the pre-rate relay would have sent one per tick.
-4. `PLUSMC_ENTITY_VISIBILITY=0` runs the same scene and the far player must see
+4. Two blocks break above the floor (eight and ten blocks up) and their dirt
+   drops fall. Each drop's rest position (y = -60, on-ground) arrives within
+   one interval (plus 0.5 s of scheduling slack) of that drop's last falling
+   sync: the kept-sync path, not just the rate. The drops start a few ticks
+   apart and fall different heights, so
+   their landing ticks differ mod 20 by more than zero and less than 20; at
+   least one is the between-ticks case. The item line's `kept` count must be at
+   least one, which a filter-only relay cannot produce.
+5. `PLUSMC_ENTITY_VISIBILITY=0` runs the same scene and the far player must see
    all four spawns (and no view is ever removed from it).
 
-Both arms read the four shutdown lines: gated, each kind stays under 1.5 client
-writes per payload (the arrow measures 0.46 because it flies out of A's own
-48-block range and the sweep stops sending it); pre-slice, each is at or above
-1.8 with a peak of zero.
+Both arms read five shutdown lines (the four later kinds plus `item`): gated,
+each kind stays under 1.5 client writes per payload (the arrow measures 0.46
+because it flies out of A's own 48-block range and the sweep stops sending it);
+pre-slice, each is at or above 1.8 with a peak of zero.
 
 **Red check.** `PLUSMC_ENTITY_TRACKING_RANGE=1000` (or the `PLUSMC_MOB_…` alias)
 makes the gate inert without changing the arm; all three tests then fail on their

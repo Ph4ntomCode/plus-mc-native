@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "modapi/mod_policy.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <system_error>
+#include <unordered_map>
+#include <unordered_set>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+#include "json.hpp"
+
+namespace mc::modapi {
+namespace {
+
+namespace fs = std::filesystem;
+
+bool valid_digest(const std::string& value) {
+  return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+bool safe_id(const std::string& value) {
+  if (value.empty() || value.size() > 256)
+    return false;
+  for (const unsigned char c : value) {
+    if (c < 0x20 || c == 0x7f)
+      return false;
+  }
+  return true;
+}
+
+std::string json_quote(std::string_view value) {
+  std::string out = "\"";
+  for (const unsigned char ch : value) {
+    switch (ch) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (ch < 0x20)
+        out += ' ';
+      else
+        out += static_cast<char>(ch);
+    }
+  }
+  out += '"';
+  return out;
+}
+
+bool read_file(const fs::path& path, std::string* out, std::string* error) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  if (in.bad()) {
+    *error = "cannot finish reading " + path.string();
+    return false;
+  }
+  return true;
+}
+
+bool validate_state(const TrustPolicyState& state, std::string* error) {
+  std::unordered_map<std::string, const PolicyPackageFloor*> floors;
+  for (const PolicyPackageFloor& floor : state.floors) {
+    if (!safe_id(floor.id)) {
+      *error = "policy state has an invalid package id";
+      return false;
+    }
+    SemanticVersion parsed;
+    std::string why;
+    if (!parse_semantic_version(floor.version, &parsed, &why)) {
+      *error = "policy state has an invalid version for " + floor.id + ": " + why;
+      return false;
+    }
+    if (!valid_digest(floor.signer_sha256) || !valid_digest(floor.archive_sha256)) {
+      *error = "policy state has an invalid digest for " + floor.id;
+      return false;
+    }
+    if (!floors.emplace(floor.id, &floor).second) {
+      *error = "policy state has duplicate package id " + floor.id;
+      return false;
+    }
+  }
+  if (state.floors.empty() || state.members.empty()) {
+    *error = "policy state must contain at least one accepted package";
+    return false;
+  }
+  std::unordered_set<std::string> seen;
+  for (const std::string& id : state.members) {
+    if (!floors.count(id)) {
+      *error = "policy state member is missing a floor: " + id;
+      return false;
+    }
+    if (!seen.insert(id).second) {
+      *error = "policy state has duplicate member " + id;
+      return false;
+    }
+  }
+  return true;
+}
+
+void sync_directory(const fs::path& directory) {
+#if !defined(_WIN32)
+  const int fd = ::open(directory.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    (void)::fsync(fd);
+    ::close(fd);
+  }
+#else
+  (void)directory;
+#endif
+}
+
+bool copy_atomic(const fs::path& path, const std::string& text, std::string* error) {
+  std::error_code ec;
+  fs::create_directories(path.parent_path(), ec);
+  if (ec) {
+    *error = "cannot create " + path.parent_path().string() + ": " + ec.message();
+    return false;
+  }
+  const fs::file_status status = fs::symlink_status(path, ec);
+  if (ec != std::errc::no_such_file_or_directory && ec) {
+    *error = "cannot inspect " + path.string() + ": " + ec.message();
+    return false;
+  }
+  if (!ec && fs::exists(status) && (fs::is_symlink(status) || !fs::is_regular_file(status))) {
+    *error = "refusing non-regular policy state path " + path.string();
+    return false;
+  }
+  static std::atomic<std::uint64_t> sequence{0};
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path temporary =
+      path.parent_path() / (path.filename().string() + ".tmp-" + std::to_string(stamp) + "-" +
+                            std::to_string(sequence.fetch_add(1)));
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) {
+      *error = "cannot write " + temporary.string();
+      return false;
+    }
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.close();
+    if (!out) {
+      fs::remove(temporary, ec);
+      *error = "cannot finish writing " + temporary.string();
+      return false;
+    }
+  }
+#if defined(_WIN32)
+  if (!MoveFileExW(temporary.wstring().c_str(), path.wstring().c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    const DWORD code = GetLastError();
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    *error = "cannot replace " + path.string() + ": Win32 error " + std::to_string(code);
+    return false;
+  }
+#else
+  const int fd = ::open(temporary.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    const int code = errno;
+    fs::remove(temporary, ec);
+    *error = "cannot open " + temporary.string() + " for sync: " + std::strerror(code);
+    return false;
+  }
+  if (::fsync(fd) != 0) {
+    const int code = errno;
+    ::close(fd);
+    fs::remove(temporary, ec);
+    *error = "cannot sync " + temporary.string() + ": " + std::strerror(code);
+    return false;
+  }
+  ::close(fd);
+  fs::rename(temporary, path, ec);
+  if (ec) {
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    *error = "cannot replace " + path.string() + ": " + ec.message();
+    return false;
+  }
+  sync_directory(path.parent_path());
+#endif
+  return true;
+}
+
+bool get_floor(const pj::J& object, PolicyPackageFloor* out, std::string* error) {
+  if (!object.is_object() || object.object_items().size() != 4) {
+    *error = "policy floor must have exactly four fields";
+    return false;
+  }
+  const auto string_field = [&](const char* name, std::string* value) {
+    const pj::J* field = object.find(name);
+    if (field == nullptr || !field->is_string())
+      return false;
+    *value = field->as_string();
+    return true;
+  };
+  if (!string_field("id", &out->id) || !string_field("version", &out->version) ||
+      !string_field("signer", &out->signer_sha256) ||
+      !string_field("sha256", &out->archive_sha256)) {
+    *error = "policy floor has a missing or non-string field";
+    return false;
+  }
+  return true;
+}
+
+} // namespace
+
+bool parse_semantic_version(std::string_view text, SemanticVersion* out, std::string* error) {
+  return manifest_parse_version(text, out, false, error);
+}
+
+int compare_semantic_versions(const SemanticVersion& left, const SemanticVersion& right) {
+  return manifest_compare_versions(left, right);
+}
+
+bool policy_has_baseline(const TrustPolicyState& state) {
+  return !state.floors.empty() || !state.members.empty();
+}
+
+TrustPolicyState policy_state_from_reports(const std::vector<VerifyReport>& reports) {
+  TrustPolicyState state;
+  for (const VerifyReport& report : reports) {
+    PolicyPackageFloor floor;
+    floor.id = report.id;
+    floor.version = report.version;
+    floor.signer_sha256 = report.signer_sha256;
+    floor.archive_sha256 = report.archive_sha256;
+    state.floors.push_back(std::move(floor));
+    state.members.push_back(report.id);
+  }
+  std::sort(state.floors.begin(), state.floors.end(),
+            [](const PolicyPackageFloor& a, const PolicyPackageFloor& b) { return a.id < b.id; });
+  std::sort(state.members.begin(), state.members.end());
+  return state;
+}
+
+bool read_trust_policy(const fs::path& path, TrustPolicyState* state, bool* exists,
+                       std::string* error) {
+  if (state == nullptr || exists == nullptr) {
+    if (error != nullptr)
+      *error = "missing policy state destination";
+    return false;
+  }
+  *state = TrustPolicyState{};
+  *exists = false;
+  std::error_code ec;
+  const fs::file_status status = fs::symlink_status(path, ec);
+  if (ec == std::errc::no_such_file_or_directory)
+    return true;
+  if (ec) {
+    if (error != nullptr)
+      *error = "cannot inspect " + path.string() + ": " + ec.message();
+    return false;
+  }
+  if (fs::is_symlink(status) || !fs::is_regular_file(status)) {
+    if (error != nullptr)
+      *error = "policy state is not a regular file: " + path.string();
+    return false;
+  }
+  if (fs::file_size(path, ec) > 1024 * 1024 || ec) {
+    if (error != nullptr)
+      *error = "policy state is too large or unreadable";
+    return false;
+  }
+  std::string bytes;
+  if (!read_file(path, &bytes, error))
+    return false;
+  try {
+    const pj::J doc = pj::J::parse(bytes);
+    if (!doc.is_object() || doc.object_items().size() != 3 || doc.find("schema") == nullptr ||
+        !doc.find("schema")->is_number() || doc.find("schema")->as_number() != 1.0) {
+      if (error != nullptr)
+        *error = "invalid policy state schema";
+      return false;
+    }
+    const pj::J* floors = doc.find("floors");
+    const pj::J* members = doc.find("members");
+    if (floors == nullptr || !floors->is_array() || members == nullptr || !members->is_array()) {
+      if (error != nullptr)
+        *error = "invalid policy state fields";
+      return false;
+    }
+    TrustPolicyState loaded;
+    for (const pj::J& entry : floors->array_items()) {
+      PolicyPackageFloor floor;
+      std::string why;
+      if (!get_floor(entry, &floor, &why)) {
+        if (error != nullptr)
+          *error = why;
+        return false;
+      }
+      loaded.floors.push_back(std::move(floor));
+    }
+    for (const pj::J& member : members->array_items()) {
+      if (!member.is_string() || !safe_id(member.as_string())) {
+        if (error != nullptr)
+          *error = "invalid policy state member";
+        return false;
+      }
+      loaded.members.push_back(member.as_string());
+    }
+    std::string why;
+    if (!validate_state(loaded, &why)) {
+      if (error != nullptr)
+        *error = why;
+      return false;
+    }
+    *state = std::move(loaded);
+    *exists = true;
+    return true;
+  } catch (const std::exception& e) {
+    if (error != nullptr)
+      *error = std::string("invalid policy state JSON: ") + e.what();
+    return false;
+  }
+}
+
+bool write_trust_policy(const fs::path& path, const TrustPolicyState& state, std::string* error) {
+  std::string why;
+  if (!validate_state(state, &why)) {
+    if (error != nullptr)
+      *error = why;
+    return false;
+  }
+  std::string out = "{\"schema\":1,\"floors\":[";
+  for (std::size_t i = 0; i < state.floors.size(); ++i) {
+    if (i != 0)
+      out += ',';
+    const PolicyPackageFloor& floor = state.floors[i];
+    out += "{\"id\":" + json_quote(floor.id) + ",\"version\":" + json_quote(floor.version) +
+           ",\"signer\":" + json_quote(floor.signer_sha256) +
+           ",\"sha256\":" + json_quote(floor.archive_sha256) + "}";
+  }
+  out += "],\"members\":[";
+  for (std::size_t i = 0; i < state.members.size(); ++i) {
+    if (i != 0)
+      out += ',';
+    out += json_quote(state.members[i]);
+  }
+  out += "]}\n";
+  return copy_atomic(path, out, error);
+}
+
+bool write_atomic_file(const fs::path& path, const std::string& text, std::string* error) {
+  return copy_atomic(path, text, error);
+}
+
+PolicyTransition evaluate_policy_transition(const TrustPolicyState& current,
+                                            const std::vector<VerifyReport>& verified,
+                                            bool approve_identity,
+                                            const std::string& offered_revision,
+                                            const std::string& active_revision) {
+  PolicyTransition result;
+  const auto refuse = [&](const std::string& code, const std::string& reason) {
+    result.allowed = false;
+    result.approval_required = false;
+    result.code = code;
+    result.reason = reason;
+    return result;
+  };
+  if (verified.empty())
+    return refuse("invalid_policy_input", "no verified package was supplied");
+
+  // Locate each verified package by id. Duplicate ids are ambiguous.
+  std::unordered_map<std::string, const VerifyReport*> reports;
+  std::vector<std::string> offered_ids;
+  std::unordered_map<std::string, SemanticVersion> offered_versions;
+  for (const VerifyReport& report : verified) {
+    if (!report.ready || report.signature != "signed" || report.signer_sha256.empty())
+      return refuse("invalid_policy_input", "policy requires a verified signed package");
+    if (!safe_id(report.id) || !reports.emplace(report.id, &report).second)
+      return refuse("invalid_policy_input", "duplicate or invalid package id '" + report.id + "'");
+    SemanticVersion parsed;
+    std::string why;
+    if (!parse_semantic_version(report.version, &parsed, &why))
+      return refuse("invalid_version", "invalid package version '" + report.version + "': " + why);
+    offered_ids.push_back(report.id);
+    offered_versions.emplace(report.id, std::move(parsed));
+  }
+  std::sort(offered_ids.begin(), offered_ids.end());
+
+  // Re-launching the already active, previously approved revision is allowed
+  // even after an explicit rollback left the floor above it. The floor is
+  // preserved; it is not lowered.
+  if (!active_revision.empty() && offered_revision == active_revision &&
+      policy_has_baseline(current)) {
+    result.allowed = true;
+    result.next = current;
+    return result;
+  }
+
+  if (!policy_has_baseline(current)) {
+    result.allowed = true;
+    result.next = policy_state_from_reports(verified);
+    return result;
+  }
+
+  if (current.floors.empty() || current.members.empty())
+    return refuse("policy_corrupt", "saved trust policy is empty or corrupt");
+  std::unordered_map<std::string, PolicyPackageFloor> floors;
+  for (const PolicyPackageFloor& floor : current.floors)
+    floors.emplace(floor.id, floor);
+
+  std::string refusal_code;
+  std::string refusal_reason;
+  std::vector<std::string> approval_reasons;
+  TrustPolicyState next = current;
+  std::unordered_set<std::string> next_floor_ids;
+  for (const PolicyPackageFloor& floor : next.floors)
+    next_floor_ids.insert(floor.id);
+
+  for (const VerifyReport& report : verified) {
+    const auto floor_it = floors.find(report.id);
+    if (floor_it == floors.end()) {
+      approval_reasons.push_back("unexpected package id '" + report.id + "'");
+      PolicyPackageFloor added;
+      added.id = report.id;
+      added.version = report.version;
+      added.signer_sha256 = report.signer_sha256;
+      added.archive_sha256 = report.archive_sha256;
+      if (next_floor_ids.insert(report.id).second)
+        next.floors.push_back(std::move(added));
+      continue;
+    }
+    const PolicyPackageFloor& floor = floor_it->second;
+    SemanticVersion floor_version;
+    std::string why;
+    if (!parse_semantic_version(floor.version, &floor_version, &why)) {
+      refusal_code = "policy_corrupt";
+      refusal_reason = "saved version for package '" + report.id + "' is invalid: " + why;
+      break;
+    }
+    const int comparison = compare_semantic_versions(offered_versions.at(report.id), floor_version);
+    if (comparison < 0) {
+      refusal_code = "downgrade_blocked";
+      refusal_reason = "package '" + report.id + "' version " + report.version +
+                       " is lower than the accepted version " + floor.version;
+      break;
+    }
+    if (comparison == 0) {
+      if (report.signer_sha256 != floor.signer_sha256) {
+        approval_reasons.push_back("package '" + report.id + "' signer changed at version " +
+                                   report.version);
+      } else if (report.archive_sha256 != floor.archive_sha256) {
+        approval_reasons.push_back("package '" + report.id + "' content changed at version " +
+                                   report.version);
+      }
+    } else if (report.signer_sha256 != floor.signer_sha256) {
+      approval_reasons.push_back("package '" + report.id + "' signer changed for version " +
+                                 report.version);
+    }
+    if (comparison > 0 || report.signer_sha256 != floor.signer_sha256 ||
+        report.archive_sha256 != floor.archive_sha256) {
+      for (PolicyPackageFloor& entry : next.floors) {
+        if (entry.id != report.id)
+          continue;
+        entry.version = report.version;
+        entry.signer_sha256 = report.signer_sha256;
+        entry.archive_sha256 = report.archive_sha256;
+        break;
+      }
+    }
+  }
+
+  std::vector<std::string> current_members = current.members;
+  std::sort(current_members.begin(), current_members.end());
+  if (current_members != offered_ids)
+    approval_reasons.push_back("package set membership changed");
+  if (refusal_code.empty() && !approval_reasons.empty() && !approve_identity) {
+    result.allowed = false;
+    result.approval_required = true;
+    result.code = "identity_change_required";
+    result.reason.clear();
+    for (const std::string& reason : approval_reasons) {
+      if (!result.reason.empty())
+        result.reason += "; ";
+      result.reason += reason;
+    }
+    result.reason += ". Explicit approval is required.";
+    return result;
+  }
+  if (!refusal_code.empty())
+    return refuse(refusal_code, refusal_reason);
+  result.allowed = true;
+  result.next = std::move(next);
+  result.next.members = offered_ids;
+  std::sort(result.next.floors.begin(), result.next.floors.end(),
+            [](const PolicyPackageFloor& a, const PolicyPackageFloor& b) { return a.id < b.id; });
+  return result;
+}
+
+} // namespace mc::modapi

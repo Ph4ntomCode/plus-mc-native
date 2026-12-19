@@ -1,0 +1,8 @@
+Play reported missing assets and preserved the profile.
+Desktop review, key selection callback, install, check, Play and removal passed.
+Pack: hi
+window: 640x360 via dummy, 2 frame(s), 0 distinct colours
+assets: vanilla (<temporary>/assets/test-1 (version test-1, index 7))
+atlas:  256x256, 7 tiles, 4 mips from <temporary>/assets/test-1
+world:  9 chunks, 216 sections, 27576 quads, 39562 triangles from 127.0.0.1:56689, 367531 pixels, 26.8972 ms to mesh, 47.5477 ms to draw, frames identical
+entities: 1 spawned, 0 removed, 1 held [[154]], 0 position syncs, 1 data packets; nearest -1 (type -1) at 0 blocks after 0 ms; 1 billboard(s), 0 pixels

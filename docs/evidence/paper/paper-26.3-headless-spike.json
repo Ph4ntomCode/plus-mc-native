@@ -1,0 +1,67 @@
+{
+  "schema": "plusmc.paper-headless-spike.v1",
+  "recorded_at": "2026-12-12T14:15:00Z",
+  "host": {
+    "os": "Mac OS X 11.7.11 (x86_64)",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS (Temurin-25.0.2+10, build 25.0.2+10-LTS)"
+  },
+  "artifact": {
+    "project": "paper",
+    "version": "26.3",
+    "build": 273,
+    "channel": "STABLE",
+    "commit": "f9a9898347343ac23a52f51fa1ac31180b560177",
+    "file": "paper-26.3-273.jar",
+    "size_bytes": 55322066,
+    "sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "sha256_verified_against_fill": true,
+    "source": "https://fill.papermc.io/v3/projects/paper/versions/26.3/builds",
+    "download_url": "https://fill-data.papermc.io/v1/objects/2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364/paper-26.3-273.jar",
+    "bundled": false,
+    "cache": "temporary directory outside the repository; removed after the run"
+  },
+  "run": {
+    "command": "java -Xms512M -Xmx1G -jar paper-26.3-273.jar --nogui",
+    "working_directory": "temporary server directory with eula=true, online-mode=false, server-port=0, max-players=1, level-type=flat",
+    "first_boot": {
+      "wall_seconds": 122.53,
+      "paper_reported_done_seconds": 75.492,
+      "note": "First boot only: Paperclip extracts versions/26.3/paper-26.3.jar and libraries, creates the world, and -Xlog:class+load=info writes 29,765 class lines. Wall time is not comparable to a warm boot."
+    },
+    "warm_boot": {
+      "wall_seconds": 15.299,
+      "paper_reported_done_seconds": 13.744,
+      "note": "Second boot against the same server directory, no class log. This is the honest warm number on this host."
+    },
+    "class_count": 29765,
+    "class_count_method": "distinct class names in -Xlog:class+load=info output from the first boot",
+    "level_prepared": true,
+    "level_evidence": [
+      "Starting minecraft server version 26.3",
+      "Starting Minecraft server on *:0",
+      "Preparing level \"world\"",
+      "Done (75.492s)! For help, type \"help\"",
+      "Saving chunks for level 'ServerLevel[world]'/minecraft:overworld"
+    ],
+    "server_level_class_loaded": true,
+    "craft_server_class_loaded": true,
+    "listening_socket": true,
+    "plugin_count": 0,
+    "plugin_line": "[PluginInitializerManager] Initialized 0 plugins"
+  },
+  "shutdown": {
+    "requested_by": "runner",
+    "signal": "SIGTERM",
+    "exit_code": 143,
+    "clean": true,
+    "note": "Both runs saved all three levels and halted the chunk system before exit; no crash or watchdog message."
+  },
+  "verdict": "PROVEN: real Paper 26.3 build 273 loads the genuine Paper/CraftBukkit/NMS classes and completes a headless --nogui boot on this machine with JDK 25; ServerLevel constructs and all three levels are prepared and saved. Warm boot is 15.3 s wall (13.7 s by Paper's own timer), not the 2.5 s the plan targets. NOT PROVEN: a boot with no network listener (this run bound *:0 and opened a listening socket), an in-process boot inside the +MC bridge JVM (slice 2), and any plugin compatibility. The startup budget in docs/PAPER_100_PLAN.md must be re-baselined against this 15.3 s warm number.",
+  "known_limits": [
+    "server-port=0 made Paper log *:0; the process still created a listening socket.",
+    "The machine was shared with other build and test work during the run; wall time is indicative, not a quiet-machine benchmark.",
+    "The class count includes JDK and library classes, not only Paper classes.",
+    "The jar and server directory were deleted after the evidence was written; the hash is the only pin."
+  ]
+}

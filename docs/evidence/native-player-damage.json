@@ -1,0 +1,46 @@
+{
+  "status": "passed",
+  "server_sha256": "6c7aebfdb99cb0b2608de3f55f3bfb62b18b926cd2fb28c12645eee1230a0560",
+  "fixture_sha256": "762f7b828af6811b89a87ed7b3e49befcda64f2d549a81c24b8946ab8ae8d925",
+  "script_sha256": "b862559e593a3908a41b51131e4341c2776658f318d2132edad46b16955f3de4",
+  "compiler": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "assertions": [
+    "damage @s 4 generic / cancel",
+    "damage-probe hit / cancel-throw",
+    "damage @s 4 generic / throw",
+    "throwing mutator preserves payload and applies original amount",
+    "damage-probe hit / allow",
+    "lethal generic_kill veto leaves player alive",
+    "actual fall landing veto preserves health and suppresses hurt",
+    "player-fired arrow cancel with attacker/direct IDs",
+    "player-fired arrow allow with attacker/direct IDs",
+    "allowed lethal damage emits combat death"
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/player_damage_event_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-player-damage-pzslweia/plugins/damage-probe/damage-probe.dylib"
+  ],
+  "event_payloads": [
+    "player=DamageVictim victim=1 type=minecraft:generic amount=4.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:generic amount=4.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:generic amount=4.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:generic amount=4.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:generic_kill amount=340282346638528859811704183484516925440.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:fall amount=2.000 attacker=-1 direct=-1 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:arrow amount=10.000 attacker=2 direct=3 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:arrow amount=9.000 attacker=2 direct=4 cancelable=1 cancel=0",
+    "player=DamageVictim victim=1 type=minecraft:generic_kill amount=340282346638528859811704183484516925440.000 attacker=-1 direct=-1 cancelable=1 cancel=0"
+  ],
+  "server_exit": 0
+}

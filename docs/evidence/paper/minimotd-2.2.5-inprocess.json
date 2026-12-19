@@ -1,0 +1,52 @@
+{
+  "schema": "plusmc.paper-anchor-minimotd.v1",
+  "recorded_at": "2026-12-12T17:26:31Z",
+  "host": {
+    "platform": "darwin",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS"
+  },
+  "paper": {
+    "version": "26.3",
+    "build": 273,
+    "server_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_jar": "/tmp/plusmc-paper-runtime/versions/26.3/paper-26.3.jar"
+  },
+  "plugin": {
+    "name": "MiniMOTD",
+    "version": "2.2.5",
+    "file": "minimotd-paper-2.2.5.jar",
+    "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+    "unmodified": true
+  },
+  "boot_elapsed_ms": 27572,
+  "classes": 31122,
+  "listeners_total": 2,
+  "listeners_ping": 1,
+  "command_ok": true,
+  "command_sender": "custom",
+  "command_output": "[MiniMOTD] MiniMOTD command help| - /minimotd about: Show information about MiniMOTD| - /minimotd reload: Reload MiniMOTD configuration files| - /minimotd help: Show this help menu",
+  "ping_event": "com.destroystokyo.paper.event.server.PaperServerListPingEvent",
+  "motd_before": "SENTINEL-MOTD-plusmc",
+  "motd_after": "\u00a79Another \u00a7c\u00a7lMOTD\u00a7r\n\u00a7c\u00a7n\u00a7om\u00a7x\u00a7e\u00a77\u00a76\u00a7d\u00a75\u00a75\u00a7n\u00a7ou\u00a7x\u00a7c\u00a7e\u00a78\u00a76\u00a75\u00a75\u00a7n\u00a7oc\u00a7x\u00a7b\u00a76\u00a79\u00a7e\u00a75\u00a75\u00a7n\u00a7oh\u00a7x\u00a79\u00a7e\u00a7b\u00a76\u00a75\u00a75\u00a7n\u00a7o \u00a7x\u00a78\u00a76\u00a7c\u00a7e\u00a75\u00a75\u00a7n\u00a7ow\u00a7x\u00a76\u00a7d\u00a7e\u00a77\u00a75\u00a75\u00a7n\u00a7oo\u00a7a\u00a7n\u00a7ow",
+  "hold_ms": 15000,
+  "hold_observed_ms": 21707,
+  "shutdown_exit_ms": 6477,
+  "levels_saved": [
+    "minecraft:overworld",
+    "minecraft:the_nether",
+    "minecraft:the_end"
+  ],
+  "listener_bound": false,
+  "result": "PASS",
+  "verdict": "PROVEN: the unchanged MiniMOTD 2.2.5 Paper JAR loads through Paper's own plugin loader inside the in-process headless boot, enables, registers two listener entries (one on PaperServerListPingEvent), answers /minimotd through the real command map, and changes the ping MOTD when the event fires. The process still opened no TCP LISTEN socket and Paper saved all three levels. NOT PROVEN: a network client, MiniMOTD's optional MiniPlaceholders integration, or the native world/entity/player/packet bridges.",
+  "known_limits": [
+    "The boot is a standalone driver, not +MC's JvmHost/Bootstrap (slice 2b).",
+    "No network client connected; the ping event was fired directly from an asynchronous probe thread because Paper rejects a synchronous call of it.",
+    "MiniMOTD's optional MiniPlaceholders dependency and its bStats submission path were not exercised.",
+    "The ping MOTD is MiniMOTD's generated default configuration text, not a user-edited config.",
+    "Boot time is from a shared host and includes world creation; it is a ceiling check, not a quiet-machine benchmark.",
+    "The two Paper class rewrites are version-specific; a Paper update must re-pin both hashes and rerun this gate."
+  ]
+}

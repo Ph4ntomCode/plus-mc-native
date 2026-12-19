@@ -1,0 +1,63 @@
+{
+  "acceptance": "native PMC_EVENT_ITEM_USE from a real in-air snowball use",
+  "arm_reply": "(item-use-probe) arm rc=0",
+  "armed_inventory_reply": "(item-use-probe) slot rc=0 item=minecraft:snowball count=1",
+  "assertions": [
+    "native fixture loaded and enabled",
+    "registered PMC_EVENT_TICK callback ran",
+    "plugin inventory API equipped one snowball in slot 0",
+    "PMC_EVENT_ITEM_USE delivered player, item, non-cancelable flag, and null block",
+    "the use spawned a minecraft:snowball entity observed by the client",
+    "survival gameplay consumed the one-item snowball stack",
+    "PMC_EVENT_ITEM_USE_ON exposed exact player, item, clicked state, previous=null, coordinates, face, and block id",
+    "cancelling native item use left TNT in place and preserved flint-and-steel durability"
+  ],
+  "block_use_armed_status": "(item-use-probe) block status block_rc=0 block=minecraft:tnt[unstable=false] item_rc=0 item=minecraft:flint_and_steel count=1 damage=0",
+  "block_use_target": [
+    9,
+    99,
+    8
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/item_use_event_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-item-use-event-_hjv43a6/item-use-probe.dylib"
+  ],
+  "compiler": "/usr/bin/c++",
+  "compiler_version": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "consumed_inventory_reply": "(item-use-probe) slot rc=0 item= count=0",
+  "data_root": "/Users/zaid/other projects/plus-mc/data/vanilla",
+  "event_count": 1,
+  "event_log_line": "[info ] plugins: [item-use-probe] item-use-probe event player=PluginBot item=minecraft:snowball cancelable=0 block=<null>",
+  "fixture": "/Users/zaid/other projects/plus-mc/tests/fixtures/item_use_event_plugin.cpp",
+  "fixture_sha256": "c4fc642c13a4d7adf2a8f80edbc5c38327209f1ed0742dc1567b181cd60ef90f",
+  "item_use_on_after_cancel_status": "(item-use-probe) block status block_rc=0 block=minecraft:tnt[unstable=false] item_rc=0 item=minecraft:flint_and_steel count=1 damage=0",
+  "item_use_on_block_state_id": 3834,
+  "item_use_on_cancel_reply": "(item-use-probe) item use on cancelled",
+  "item_use_on_event_count": 1,
+  "item_use_on_event_log_line": "[info ] plugins: [item-use-probe] item-use-probe use-on type=30 player=PluginBot cancelable=1 cancel=0 item=minecraft:flint_and_steel block=minecraft:tnt[unstable=false] previous=<null> at=9,99,8 face=1 block_id=3834",
+  "manifest_sha256": "ad61d83c4a26ce22122695f85109112dcb36c35bb6dfc8d87e65756f00877458",
+  "module_sha256": "4dee4eef11ba3e8ea19d225dd7e4608c1d9bbd1ea468a160319584a1c9760fd3",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "server": "/Users/zaid/other projects/plus-mc/build-fresh/src/plusmc",
+  "server_exit_code": 0,
+  "server_log_sha256": "944d7099b3a92dbb91e119ebcd82b53bc16ec258d65f0f7d57b24b0317beee0e",
+  "server_log_tail": "[info ] advertising 26.3 (protocol 777, data version 5023) from /Users/zaid/other projects/plus-mc/data/vanilla/26.3\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] socket read timeout: 30s (keep-alive 1s + 4s reply window)\n[info ] plugins: loaded item-use-probe 1.0.0 (4 commands, 3 listeners) from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-item-use-event-_hjv43a6/plugins/item-use-probe/item-use-probe.dylib\n[info ] plugins: 1 loaded, 0 failed from /var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-item-use-event-_hjv43a6/plugins\n[info ] plugins: enabled item-use-probe\n[info ] listening on 127.0.0.1:63767\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] login: PluginBot (offline)\n[info ] plugins: [item-use-probe] item-use-probe tick callback\n[info ] PluginBot joined the game (entity 1)\n[info ] plugins: [item-use-probe] item-use-probe event player=PluginBot item=minecraft:snowball cancelable=0 block=<null>\n[info ] plugins: [item-use-probe] item-use-probe use-on type=30 player=PluginBot cancelable=1 cancel=0 item=minecraft:flint_and_steel block=minecraft:tnt[unstable=false] previous=<null> at=9,99,8 face=1 block_id=3834\n[info ] PluginBot disconnected\n[info ] plugins: unloaded item-use-probe\n[info ] shutting down\n[info ] shutdown: world saved\n[info ] shutdown: chunk sharing: 289 sends, 0 bodies reused (0.0%), 0 frames reused (0.0%)\n[info ] shutdown: projectile tracking: 7 payloads built, 7 client writes (1.00 per payload), 1 pairings, peak 1 viewers\n[info ] bye\n",
+  "server_sha256": "6c7aebfdb99cb0b2608de3f55f3bfb62b18b926cd2fb28c12645eee1230a0560",
+  "snowball_entity_ids": [
+    2
+  ],
+  "status": "passed",
+  "test_script": "/Users/zaid/other projects/plus-mc/tests/native_item_use_event_test.py",
+  "test_script_sha256": "182fd132cc6f11dc1c23abd765106fe6920691a54305df53f2ea8002e23a355e"
+}

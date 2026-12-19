@@ -1,0 +1,123 @@
+{
+  "artifacts": [
+    {
+      "artifact": "minimotd-paper-2.2.5.jar",
+      "expected_reason_contains": "requires unavailable Bukkit/Paper API",
+      "expected_state": "NOT_ENABLED",
+      "input_path": "/private/tmp/minimotd-paper-2.2.5.jar",
+      "plugin": "MiniMOTD",
+      "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+      "sha512": "8516f9c92cb549984110d68270ebafee389fc25598a88431fb483677b675bf382f71f17bbef45f601f741a2333861472c96a3e8801a9c6c1dcb4e27af5923c19",
+      "size_bytes": 758777,
+      "source": "https://modrinth.com/plugin/minimotd/version/Ch5nDFAs",
+      "version": "2.2.5"
+    }
+  ],
+  "compatibility_completion_claim": false,
+  "compatibility_observation": "upstream artifact refused as unsupported",
+  "criteria": {
+    "api_calls": "not_tested",
+    "commands_and_suggestions": "not_tested",
+    "configuration": "not_tested",
+    "dependency_resolution": "not_tested",
+    "event_dispatch_and_cancellation": "not_tested",
+    "event_registration": "not_tested",
+    "gameplay": "not_tested",
+    "lifecycle": "not_tested",
+    "multiple_plugins": "not_tested",
+    "permissions": "not_tested",
+    "persistence": "not_tested",
+    "scheduler_and_threading": "not_tested"
+  },
+  "observed": {
+    "listening": true,
+    "plugins": {
+      "MiniMOTD": {
+        "reason": "requires unavailable Bukkit/Paper API; static preflight only detected references: org/bukkit/plugin/java/JavaPlugin, org/bukkit/Bukkit, org/bukkit/Server, org/bukkit/plugin/PluginManager, org/bukkit/plugin/Plugin, org/bukkit/Material, org/bukkit/inventory/ItemStack",
+        "state": "NOT_ENABLED",
+        "static_api_references": [
+          "org/bukkit/plugin/java/JavaPlugin",
+          "org/bukkit/Bukkit",
+          "org/bukkit/Server",
+          "org/bukkit/plugin/PluginManager",
+          "org/bukkit/plugin/Plugin",
+          "org/bukkit/Material",
+          "org/bukkit/inventory/ItemStack"
+        ]
+      }
+    },
+    "port": 54598,
+    "shutdown": {
+      "exit_code": 0,
+      "requested_by_runner": true,
+      "signal": "SIGTERM"
+    }
+  },
+  "profile": {
+    "id": "modrinth-minimotd-paper-2.2.5-minecraft-26.3",
+    "plugins": [
+      {
+        "artifact": "minimotd-paper-2.2.5.jar",
+        "expected_reason_contains": "requires unavailable Bukkit/Paper API",
+        "expected_state": "NOT_ENABLED",
+        "name": "MiniMOTD",
+        "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+        "source": "https://modrinth.com/plugin/minimotd/version/Ch5nDFAs",
+        "version": "2.2.5"
+      }
+    ],
+    "required_checks": [],
+    "schema": "plusmc.paper-anchor-profile.v1",
+    "source": "https://modrinth.com/plugin/minimotd/version/Ch5nDFAs",
+    "target": {
+      "ecosystem": "Paper/Bukkit",
+      "minecraft_version": "26.3",
+      "paper_profile": "Paper 26.3 descriptor compatibility target; an actual Paper server was not run",
+      "runtime_kind": "PlusMC JVM bridge under test"
+    }
+  },
+  "recorded_at": "2026-12-11T16:52:27.797560+00:00",
+  "runner_assertion": "passed",
+  "runtime": {
+    "bridge_jar": "/Users/zaid/other projects/plus-mc/build-verify/src/plusmc-bridge.jar",
+    "bridge_jar_sha256": "150122102a66513510ac2f6bf4b3f6aa6a8fbad1b39d48798fc17070c4d21eef",
+    "command": [
+      "/Users/zaid/other projects/plus-mc/build-verify/src/plusmc",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "0",
+      "--protocol",
+      "777",
+      "--version-name",
+      "26.3-acceptance",
+      "--offline-mode",
+      "--worldgen",
+      "42",
+      "--data",
+      "/Users/zaid/other projects/plus-mc/data/vanilla/26.3",
+      "--config-dir",
+      "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-paper-acceptance-2bhccwj5/config",
+      "--accept-eula",
+      "--bridge-jvm",
+      "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+      "--bridge-classpath",
+      "/Users/zaid/other projects/plus-mc/build-verify/src/plusmc-bridge.jar",
+      "--bridge-plugins",
+      "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-paper-acceptance-2bhccwj5/config/plugins"
+    ],
+    "data": "/Users/zaid/other projects/plus-mc/data/vanilla/26.3",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS\nOpenJDK Runtime Environment Temurin-25.0.2+10 (build 25.0.2+10-LTS)\nOpenJDK 64-Bit Server VM Temurin-25.0.2+10 (build 25.0.2+10-LTS, mixed mode)",
+    "server": "/Users/zaid/other projects/plus-mc/build-verify/src/plusmc",
+    "server_sha256": "04c302a6fc85107cb93c0256daad4aa489d7c9677a031aaab0d10948d7640a85",
+    "target": {
+      "ecosystem": "Paper/Bukkit",
+      "minecraft_version": "26.3",
+      "paper_profile": "Paper 26.3 descriptor compatibility target; an actual Paper server was not run",
+      "runtime_kind": "PlusMC JVM bridge under test"
+    }
+  },
+  "schema": "plusmc.paper-plugin-acceptance.v1",
+  "server_log": "[warn ] no client config assets found under /Users/zaid/other projects/plus-mc/data/vanilla/26.3/clientconfig \u2014 clients will not be able to join (see docs/PHASE1.md)\n[warn ] no 1.21.11 client config under /Users/zaid/other projects/plus-mc/data/vanilla/26.3/1.21.11/clientconfig \u2014 T1 login/configuration will be refused\n[warn ] no 26.1 client config under /Users/zaid/other projects/plus-mc/data/vanilla/26.3/26.1*/clientconfig \u2014 26.1 login/configuration will be refused\n[warn ] no 26.2 client config under /Users/zaid/other projects/plus-mc/data/vanilla/26.3/26.2/clientconfig \u2014 26.2 login/configuration will be refused\n[info ] chunk budget: 4096 columns, no byte ceiling (PLUSMC_CHUNK_BUDGET_COLUMNS / PLUSMC_CHUNK_BUDGET_MB)\n[info ] worldgen: minecraft:overworld; seed 42; spawn -12,64,-16 (join game hashed seed -4111196313959201555)\n[info ] chunk generation: 3 thread(s) building columns ahead of the view (PLUSMC_GEN_THREADS=0 selects the inline path)\n[info ] socket read timeout: 30s (keep-alive 10s + 15s reply window)\n[info ] bridge: JVM ready (plusmc-bridge:server-start); bridge-only PluginEntrypoint lifecycle available\n[info ] bridge: 1 plugin(s) in load order: MiniMOTD\n[info ] bridge: MiniMOTD NOT_ENABLED: requires unavailable Bukkit/Paper API; static preflight only detected references: org/bukkit/plugin/java/JavaPlugin, org/bukkit/Bukkit, org/bukkit/Server, org/bukkit/plugin/PluginManager, org/bukkit/plugin/Plugin, org/bukkit/Material, org/bukkit/inventory/ItemStack\n[warn ] bridge: 1 plugin(s) received by the JVM; bridge-only lifecycle may run for PluginEntrypoint classes, but Bukkit/Paper API and ordinary Paper plugin compatibility are not implemented\n[info ] listening on 127.0.0.1:54598\n[info ] idle release: floor 64 columns every 10s with nobody connected (PLUSMC_CHUNK_FLOOR_COLUMNS)\n[info ] cell storage: buffers from 4 KiB up get a mapping of their own and are handed back whole when a column is released (PLUSMC_PAGE_ALLOC_MIN_KB, 0 = one page, above 16 = the shared heap)\n[info ] light storage: 2 KiB arrays in 4 KiB pages, 2 per page, unmapped when every slot is free (PLUSMC_LIGHT_ALLOC)\n[info ] shutting down\n[info ] chunk generation: 0 columns generated by 3 thread(s), 0 requested, 0 already stored, 0 dropped, 0 failed, 0 queued\n[info ] column builds: 1 generated (stored, evicted or lost to a race)\n[info ] biome memo: 897 hits, 2227 misses (28.7% hit rate), 1328 entr(ies) across 1 thread(s) (most 1328), 899 refill(s); threads 1328e@28.7%\n[info ] shutdown: world saved\n[info ] bridge: JVM stopped\n[info ] bye\n"
+}

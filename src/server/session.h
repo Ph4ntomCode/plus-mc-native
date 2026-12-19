@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +39,10 @@ struct ComponentNode;
 namespace mc::content {
 class ContentPack;
 }
+namespace mc::plugins {
+struct StackView;
+struct StackReceipt;
+}
 
 namespace mc::server {
 
@@ -49,6 +54,19 @@ struct SessionSettings {
   // e.g. Paper's server-list ping event. Empty keeps `motd`. It runs on the
   // connection thread; see server/status.h.
   StatusMotdProvider status_motd_provider;
+  // Optional extra command roots for the client command tree and `/help`,
+  // e.g. unmodified Paper plugin commands. Each root gets one greedy `args`
+  // argument that asks the client to request server suggestions; those are
+  // answered by `command_suggestion_provider`. Empty leaves the tree to the
+  // built-in, wasm and native registrations. Both hooks run on the session's
+  // connection thread; the suggestion hook gets the player name and the command
+  // text without its leading slash.
+  using PluginCommandNamesProvider = std::function<std::vector<std::string>()>;
+  using PluginCommandSuggestionProvider = std::function<bool(
+      const std::string& player, const std::string& input,
+      std::vector<std::string>* values)>;
+  PluginCommandNamesProvider plugin_command_names;
+  PluginCommandSuggestionProvider command_suggestion_provider;
   int max_players = 20;
   int compression_threshold = 256; // -1 disables (vanilla default is 256)
   int view_distance = 8;
@@ -119,6 +137,7 @@ struct SessionSettings {
   // launcher is allowed to join anyway. Empty manifest = no probe is sent.
   std::string mods_manifest;
   std::vector<std::string> mods_hashes;
+  std::string mods_pack_label;
   bool mods_required = false;
   // The single dimension this process serves. The generated Nether and End
   // modes set `minecraft:nether` / `minecraft:the_end`; a disk-backed world
@@ -269,6 +288,11 @@ struct PlayerSnapshot {
 // its snapshot. False when nobody of that name is connected. Thread-safe.
 bool lookup_player_snapshot(const std::string& name, PlayerSnapshot* out);
 
+// Resolve the actual session UUID, including while the joining session builds
+// its command tree before entering the player registry. Never derives a UUID
+// from a queried name; false means no currently connected identity is known.
+bool lookup_player_uuid(const std::string& name, std::string* out);
+
 // The outcome of a plugin's `world_set_block` (pluginapi/plugin.h's
 // `enum pmc_block_result`, but kept out of the plugin header's namespace so
 // the server does not depend on the ABI).
@@ -394,6 +418,11 @@ InventoryResult plugin_inventory_get(const std::string& player, int slot, Plugin
 // Thread-safe.
 InventoryResult plugin_inventory_set(const std::string& player, int slot, const std::string& item,
                                      int count);
+int plugin_inventory_stack_get(const std::string& player, int slot,
+                               mc::plugins::StackView* out);
+int plugin_inventory_stack_replace(const std::string& player, int slot,
+                                   const mc::plugins::StackView& stack,
+                                   const std::shared_ptr<mc::plugins::StackReceipt>& receipt);
 
 // Advances the overworld world clock by `delta_ticks` and broadcasts the new
 // time (SetTime 0x71) to every player in play. Called by the server tick loop
@@ -604,6 +633,10 @@ bool save_advancement_state(const std::filesystem::path& world_dir);
 // the whole store to and from disk. As with the advancement store, `load` must
 // run before the listener starts and `save` may run from the autosave and the
 // shutdown; both are thread-safe against sessions.
+// UUID-keyed full inventories in <world>/inventory.dat.
+bool load_inventory_state(const std::filesystem::path& world_dir);
+bool save_inventory_state(const std::filesystem::path& world_dir);
+
 bool load_stats_state(const std::filesystem::path& world_dir);
 bool save_stats_state(const std::filesystem::path& world_dir);
 

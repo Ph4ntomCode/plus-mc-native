@@ -1,0 +1,32 @@
+{
+  "status": "passed",
+  "checks": [
+    {
+      "case": "legacy",
+      "diagnostic": "plusmc-launch: server must advertise client-only packs (client-v1)",
+      "requests": [],
+      "advertised_bytes": 70345,
+      "activated": false
+    },
+    {
+      "case": "oversized",
+      "diagnostic": "plusmc-launch: download failed: Failure writing output to destination",
+      "requests": [
+        "/frost.pmcpack"
+      ],
+      "advertised_bytes": 790,
+      "activated": false
+    },
+    {
+      "case": "untrusted-tls",
+      "diagnostic": "plusmc-launch: download failed: SSL certificate problem: self signed certificate",
+      "requests": [],
+      "advertised_bytes": 790,
+      "activated": false
+    }
+  ],
+  "server_sha256": "ae5e317154152bfea44da2dc33b55f374e58e589130e06e46b9441ad3f973a8d",
+  "previous_server_sha256": "506e31cfca525bd8dbc1134d4d5347bc9b66afb7010551a2467879d6c8afcadd",
+  "launcher_sha256": "318f0f900e876d65261cae98bfd4f4c1bd583bda795253c9c782f969a81b0f2b",
+  "runner_sha256": "2eebc48c2700cab0b9f6bd1f99036b9357f9fcf56a7a2a15c51460f3487ee4c2"
+}

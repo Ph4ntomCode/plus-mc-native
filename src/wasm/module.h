@@ -119,6 +119,7 @@ struct PackageReport {
 // `path` may be a directory holding `+mc-wasm.toml` plus the module it names,
 // or a bare `.wasm` file (then the package fields are empty and the status is
 // decided from the module alone).
+std::string module_digest(const std::vector<std::uint8_t>& bytes);
 PackageReport inspect_wasm(const std::filesystem::path& path);
 
 std::string package_text(const PackageReport& report);

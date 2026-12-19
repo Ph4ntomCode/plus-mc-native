@@ -3,6 +3,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -30,13 +31,24 @@ jobs:
       # The seam benchmark is pinned to one recorded measurement rather than to
       # whatever record is newest, so re-recording the baseline is an explicit
       # edit here as well as a new file under bench/baseline/.
-      SEAM_BASELINE: bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json
+      SEAM_BASELINE: bench/baseline/2026-12-18-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Rust crates for offline tests
+        run: |
+          cargo fetch --locked --manifest-path sdk/rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/client-rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/rust-greeter/Cargo.toml
+
+      - name: Check project and archive paths for game resources
+        run: python tools/check_game_resources.py
 
       - name: Install Python test dependencies
         run: python -m pip install --disable-pip-version-check Pillow
@@ -45,7 +57,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       - name: Configure
         run: |
@@ -83,6 +99,26 @@ jobs:
       # them on every push was the bulk of this step's wall time.
       - name: "Test (ctest: smoke + fixture + integration where data is present)"
         run: ctest --test-dir build -j 4 --output-on-failure -LE soak
+
+      # These gates need no extracted vanilla profile. Require them by
+      # name and reject skips; the aggregate suite alone permits missing tests.
+      # A cross-compiler test is also required whenever CMake registers it.
+      - name: "Native loader, worker and C ABI must run and pass"
+        if: ${{ !cancelled() }}
+        run: python3 tools/native_ci_gate.py --build build --output build/native-ci-gate --expected-commit "$GITHUB_SHA"
+
+      - name: "Retain native platform gate evidence"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-acceptance-${{ matrix.name }}
+          path: |
+            build/native-ci-gate/
+            build/native-c-abi-evidence.json
+            build/native-cross-compiler-evidence.json
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn
 
       # A skip is not a pass. Each name below is a test whose inputs this job
       # provisions, so a skip means the comparison it exists for was never made
@@ -176,7 +212,7 @@ jobs:
     name: build (windows-mingw)
     runs-on: windows-latest
     env:
-      SEAM_BASELINE: bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json
+      SEAM_BASELINE: bench/baseline/2026-12-18-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
@@ -187,11 +223,21 @@ jobs:
       - name: Install Python test dependencies
         run: python -m pip install --disable-pip-version-check Pillow
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Rust crates for offline tests
+        run: |
+          cargo fetch --locked --manifest-path sdk/rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/client-rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/rust-greeter/Cargo.toml
+
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
+          path-type: inherit
           install: >-
+            git
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
@@ -218,6 +264,24 @@ jobs:
       - name: "Test (ctest: smoke + fixture + integration where data is present)"
         shell: msys2 {0}
         run: ctest --test-dir build-windows -j 4 --output-on-failure -LE soak --no-tests=error
+
+      - name: "Native loader, worker and C ABI must run and pass"
+        if: ${{ !cancelled() }}
+        shell: msys2 {0}
+        run: python tools/native_ci_gate.py --build build-windows --output build-windows/native-ci-gate --expected-commit "$GITHUB_SHA"
+
+      - name: "Retain native platform gate evidence"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-acceptance-windows-mingw
+          path: |
+            build-windows/native-ci-gate/
+            build-windows/native-c-abi-evidence.json
+            build-windows/native-cross-compiler-evidence.json
+            build-windows/Testing/Temporary/LastTest.log
+            build-windows/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn
 
       # A skip is not a pass, for the same reason the Linux/macOS job spells this
       # out: CTest exits 0 for a skipped test. This one gate has all its inputs
@@ -260,6 +324,107 @@ jobs:
           path: column-digest.json
           if-no-files-found: error
 
+  # Windows native mod toolchain gate. The ordinary windows job proves the
+  # server and client build, but without Rust targets and Zig the mod build
+  # tests skip. This job provisions both and requires the mod build CLI, the
+  # three-OS mod cross-build and the client mod loader tests to run and pass.
+  windows-mods:
+    name: mod build + client mods (windows-mingw)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu,x86_64-unknown-linux-gnu,x86_64-apple-darwin
+
+      - name: Install Zig 0.17.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'zig-0.17.1.zip'
+          Invoke-WebRequest -Uri 'https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip' -OutFile $zip
+          $expected = 'b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e'
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Zig archive checksum mismatch: $actual" }
+          $root = Join-Path $env:RUNNER_TEMP 'zig-0.17.1'
+          Expand-Archive -Path $zip -DestinationPath $root -Force
+          $zig = Get-ChildItem -Path $root -Recurse -Filter zig.exe | Select-Object -First 1
+          if (-not $zig) { throw 'zig.exe not found in the extracted archive' }
+          "PLUSMC_ZIG=$($zig.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Zig at $($zig.FullName)"
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          path-type: inherit
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-openssl
+
+      - name: Configure with Zig for the mod cross-build test
+        shell: msys2 {0}
+        run: |
+          zig="$(cygpath -m "$PLUSMC_ZIG")"
+          "$(cygpath -u "$PLUSMC_ZIG")" version
+          cmake --preset windows-mingw -DPLUSMC_ZIG_EXECUTABLE="$zig"
+
+      - name: Build mod build CLI, fake tool, client and client mod test targets
+        shell: msys2 {0}
+        run: >-
+          cmake --build build-windows --parallel 4 --target
+          plusmc-mod plusmc-mod-build-fake-tool plusmc-client plusmc-client-event-mod
+          plusmc-client-mods-test
+
+      - name: "Test (mod build and client mods; require no skips)"
+        shell: msys2 {0}
+        run: |
+          set -o pipefail
+          # The Rust toolchain action installs into the Windows user profile;
+          # expose cargo to the MSYS2 test shells, and pin CMake's child
+          # configures to Ninja with the MSYS2 compiler.
+          export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          export CC=gcc CXX=g++ CMAKE_GENERATOR=Ninja
+          for tool in cargo rustc cmake ninja g++; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::$tool is missing from PATH"
+              exit 1
+            fi
+          done
+          log=ci-windows-mods.log
+          ctest --test-dir build-windows -V --no-tests=error --output-on-failure \
+            -R '^(mod-build-cli|mod-build|client-mods|client-mod-events|mod-package-cache|mod-process-cancel|mod-watch-cli|mod-windows-platform)$' | tee "$log"
+          if grep -qF '***Skipped' "$log"; then
+            echo "::error::a Windows mod test was skipped"
+            exit 1
+          fi
+          if grep -qF 'combined Rust+C++ client mod check skipped' "$log"; then
+            echo "::error::the combined Rust+C++ client mod check was skipped"
+            exit 1
+          fi
+          if grep -qF 'SKIP: Windows platform checks require Windows' "$log"; then
+            echo "::error::Windows platform checks were skipped on Windows"
+            exit 1
+          fi
+
+      - name: Upload mod test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-mods-test-log
+          path: ci-windows-mods.log
+          if-no-files-found: warn
+
   # The cross-compiler worldgen check. Each build runner digests the same 75
   # decorated columns; this job downloads the four records (three Unix runners
   # plus the MinGW one) and compares them with each other and with the recorded
@@ -282,7 +447,7 @@ jobs:
       # The decorated columns are pinned the same way the light seam is:
       # re-recording is a new file under bench/baseline/ and an edit here, so a
       # reviewer sees the values move rather than discovering they drifted.
-      COLUMN_BASELINE: bench/baseline/2026-11-01-i5-4570-column-digest-3seeds-r2.json
+      COLUMN_BASELINE: bench/baseline/2026-12-18-i5-4570-column-digest-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
@@ -315,7 +480,11 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -338,7 +507,11 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       # ASan/UBSan instrumentation on the whole tree; the libFuzzer runtime is
       # added to the fuzz targets only (see fuzz/CMakeLists.txt).
@@ -393,6 +566,7 @@ jobs:
         run: |
           python3 tools/check_plugin_abi.py
           python3 tests/plugin_abi_test.py
+          python3 tests/native_ci_gate_test.py
 
   mutation-probe:
     name: mutation sweep's own tests

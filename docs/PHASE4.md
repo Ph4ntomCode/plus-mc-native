@@ -2543,7 +2543,7 @@ rather than asserted.
 
 The equipment mechanism is here and it works: `make_set_equipment`
 (`src/server/entity_packets.h`) has the 776 byte layout pinned by a unit test,
-`broadcast_equipment` diffs against a mirror exactly like `ServerEntity` does, and
+`diff_equipment` diffs against a mirror exactly like `ServerEntity` does, and
 `health_test.py` step 2 already proves the *armour* half on the wire. What it
 diffed was `sent_armor` — the four armour slots — and nothing else, so the two
 slots every other client draws a player's *hand* from were never sent. The
@@ -2569,19 +2569,19 @@ server it was invisible to everyone but the player who made it.
 
 - `PlayState` gains `sent_mainhand` and `sent_offhand`, the same kind of mirror
   `sent_armor` is.
-- `broadcast_equipment` now builds its entries in `EquipmentSlot.VALUES` order —
+- `diff_equipment` now builds its entries in `EquipmentSlot.VALUES` order —
   mainhand, offhand, then the four armour slots — through one `diff` lambda, so the
   hands and the armour are one diff against one set of mirrors instead of two
   mechanisms.
-- `push_armor_change` (the guard every item-moving path already calls) now asks
+- `publish_equipment_change` (the guard every item-moving path already calls) now asks
   the same question of the hands, and sends the attribute push only when the
   *armour* moved — a hand carries no attribute modifiers.
-- `handle_set_carried_item` calls `broadcast_equipment` directly, because a hotbar
+- `handle_set_carried_item` calls `publish_equipment_change` directly, because a hotbar
   switch moves no inventory and so fires no container path; in vanilla that is the
   tick whose `detectEquipmentUpdates` finds the main hand changed.
 
 One function change also fixes the *pairing* direction it already handled: the
-join path calls `broadcast_equipment` with zeroed mirrors, so a joining player's
+join path publishes a fresh diff with zeroed mirrors, so a joining player's
 non-empty hands now go out with the armour (vanilla's pairing skips empty slots,
 and an empty hand against an empty mirror is correctly not an entry).
 
@@ -2596,7 +2596,7 @@ item: (0, (999, 1))`.
 
 **Red checks**, one per load-bearing changed line, each restored afterwards:
 
-- With `broadcast_equipment(st)` removed from the carried-item handler, step 2b
+- With `publish_equipment_change(st)` removed from the carried-item handler, step 2b
   fails with `AssertionError: switching the held slot must tell the other player:
   []` — the viewer's stream is empty because nothing else can say it.
 - With only the `diff(kEquipmentMainHand, ...)` line removed (the push still in
@@ -3124,7 +3124,7 @@ first found by claiming a gap rather than by scanning for one.
 
 ### Defect 18 — the equipment of a player already in the world was published to nobody who arrived later (product)
 
-`Set Equipment` (0x66) had exactly one writer: `broadcast_equipment`, the *change*
+`Set Equipment` (0x66) had exactly one writer: `publish_equipment`, the *change*
 path. `LivingEntity.detectEquipmentUpdates` walks `EquipmentSlot.VALUES` every
 tick, `handleEquipmentChanges` sends the entries that moved to the tracking
 players, and `ServerEntity.sendPairingData` sends the same set to a **new**
@@ -3157,17 +3157,17 @@ told, so the join burst describes a player the way everyone else already sees
 - The join burst in `run_play` now writes it for every player already in the
   world, right after that player's tab entry, spawn and synched data — the four
   packets `placeNewPlayer` sends about each existing player, in order.
-- `broadcast_equipment` already diffed all six slots (session #10 added the
+- `diff_equipment` already diffed all six slots (session #10 added the
   hands); what changed is that its self-branch now **updates the registry mirror**
   instead of merely skipping the owner's own packet. `diff` writes the
   PlayState mirrors (`sent_mainhand`/`sent_offhand`/`sent_armor`) for every slot,
   changed or not, so copying them across is what keeps the registry's copy equal
   to the wire. Without that line the join burst reads stale slots (red check R2).
-- `push_armor_change` now asks whether the **hands** moved as well as the armour
+- `publish_equipment_change` now asks whether the **hands** moved as well as the armour
   and skips the packet when neither did — the four armour slots carry attribute
   modifiers, the hands do not, so a hand that moves must move the equipment
   packet without moving the numbers.
-- `handle_set_carried_item` calls `broadcast_equipment` explicitly: a hotbar
+- `handle_set_carried_item` calls `publish_equipment_change` explicitly: a hotbar
   switch moves no inventory stack, so the diff is the only thing that can tell
   anyone the held item changed.
 - `PlayState` gained `sent_mainhand`/`sent_offhand` beside `sent_armor` — the
@@ -3205,7 +3205,7 @@ tree):
   step **still passes** (`OK the other player sees the held item: (0, (999, 1))`),
   which is the whole point — the two sends are independent, and the new assertion
   fails on the pairing and only on the pairing.
-- **R2** — the registry-mirror update removed from `broadcast_equipment`'s
+- **R2** — the registry-mirror update removed from `publish_equipment`'s
   self-branch (the packet still goes out unchanged): the same `[]`, because the
   join burst reads a mirror that no longer moves.
 - **R3** — only the mainhand entry disabled inside `make_pairing_equipment`:
@@ -6282,6 +6282,43 @@ resolver comment that said the number was carried rather than applied.
   triggers`, with the trigger's `damage_event` asserted to name the *wearer* as
   the cause. That is the branch milestone G recorded as reachable by review only.
 
+### The wear's other client
+
+`LivingEntity.detectEquipmentUpdates` compares whole stacks, so a piece that was
+merely *worn* is a change every tracking client must see — not only the empty
+slot a break leaves. `diff_equipment`'s comparison used item identity and count,
+which a wear moves neither of, so a viewer kept the durability bar it was last
+sent. The comparison is now `same_item` and count (the engine's
+`ItemStack.matches`: the components it models, damage included), and
+`publish_equipment_change` runs after a wear as well as after a click. Its
+attribute resend stays identity-only on purpose: `AttributeMap` marks itself
+dirty when a modifier moves, and a wear moves none, so a per-hit attribute
+packet would be traffic vanilla does not send. The same whole-stack diff covers
+the hands, which is why the tool and flint-and-steel wear paths call the push
+too. Those two call sites are exercised by `ctest -R 'mobs|fire-wire'`, but
+neither test has a second client, so a hand's Set Equipment after a wear is not
+separately asserted; the armour path above is the wire proof of the shared
+publish.
+
+The diff and the send are now one seam: `diff_equipment` returns the changed
+entries and the identity answer, `publish_equipment` sends that one diff, and
+`publish_equipment_change` is the ordinary diff-then-publish call (attributes
+first when a slot identity moved). That removes the second, hand-written diff
+that let the guard and the packet builder disagree. `wear_armor_on_hit`
+publishes once after it walks the four slots, so a full set is one Set Equipment
+rather than four, and the packet reaches each canonical recipient through their
+outbound mailbox: the registry lock only copies mailboxes, like the chat queue,
+so a canonical peer that stopped reading cannot hold up the session that is
+mining. (The translated relay still writes its peers' sockets on its own path,
+as it did before.)
+
+`ctest -R health` pins the change-path half: after the armoured hit in step 3,
+the second client's Set Equipment for the chest slot carries the chestplate's
+new `minecraft:damage` value (the owner's own bar follows its slot update), and
+the assertion bites: with the diff put back to item-and-count the viewer
+receives no Set Equipment for the wear at all — its window holds only the
+health word and the damage event — and the step fails there.
+
 ### Unbreaking
 
 `ItemStack.hurtAndBreak` does not charge the raw amount: it runs
@@ -6338,16 +6375,6 @@ the calls were then restored.
 
 ### Honest limitations
 
-- **A *damaged* piece's new state is not republished to the other players.**
-  `push_armor_change`'s diff is the item's identity and count (the port's own
-  rule, written when no path could change a worn piece's damage), so another
-  client keeps drawing the durability bar it last saw until the piece *breaks* —
-  and that path now calls the push, because the slot really does go empty
-  (`ServerPlayer.onEquippedItemBroken`). Vanilla's
-  `LivingEntity.detectEquipmentUpdates` compares whole stacks, so it resends on
-  every wear; closing this means comparing the `minecraft:damage` component in
-  that diff too, which is a two-line change and a decision about packet volume
-  rather than about the rule above.
 - **`hurtHelmet`'s branch is not driven.** It runs for the three types in
   `#minecraft:damages_helmet` (`falling_anvil`, `falling_block`,
   `falling_stalactite`); this engine applies none of them, so nothing can reach

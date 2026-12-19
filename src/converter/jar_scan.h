@@ -21,6 +21,12 @@ struct PluginManifest {
   std::string name;
   std::string version;
   std::string main;
+  // The manifest file that supplied `main`/`bootstrapper`/`loader`. Paper's
+  // real loader prefers `paper-plugin.yml` when a JAR has both files, so the
+  // analyzer reports the same entry point the server would load.
+  std::string main_source;
+  std::string bootstrapper;
+  std::string loader;
   std::string api_version;
   std::string description;
   std::vector<std::string> authors;
@@ -77,9 +83,15 @@ struct Analysis {
 
 Analysis analyze_jar(const std::filesystem::path& path);
 
-// The manifest reader is exposed for its own negative tests: it accepts the
-// flat subset a plugin manifest uses and refuses a malformed line with its
-// number rather than guessing.
+// The manifest reader is exposed for its own negative tests. It accepts the
+// YAML subset a real `plugin.yml`/`paper-plugin.yml` uses: scalars, inline
+// lists, block lists (`- item`), nested `commands:`/`permissions:` maps,
+// `dependencies:` `server`/`bootstrap` maps and lists (with `required` and
+// `load`), and `|`/`>` scalars. It refuses a malformed line, a tab indent, an
+// anchor/alias/tag, a flow mapping or a second document with its line number
+// rather than guessing. `analyze_jar` prefers `paper-plugin.yml` over
+// `plugin.yml`, as Paper's loader does, and never falls back after a parse
+// error in the preferred file.
 bool parse_manifest(const std::string& text, PluginManifest* out, std::string* error);
 
 std::string score_name(Score score);

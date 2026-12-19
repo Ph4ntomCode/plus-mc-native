@@ -1,31 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Prepare the client asset tree from the player's own Minecraft copy.
-
-+MC is a server: it sends block states, not textures. This tool exists for the
-debug preview and the future companion client. Like Horizon's prepare step, it
-ships no Mojang files: it reads the player's client jar and asset store and
-writes a derived tree under the git-ignored ``data/vanilla/<version>/assets``.
-
-Two sources are combined:
-
-* ``assets/**`` in the client jar: block/item models, textures, fonts, shaders,
-  language files and the other resources embedded in the jar;
-* ``assets/indexes/<id>.json`` plus ``assets/objects``: the game's own asset
-  store, which is where sounds live (the client jar contains no ``.ogg`` files).
-
-The jar's ``version.json`` names the version. The asset-index id comes from the
-launcher's version JSON or from ``data/vanilla/_cache/<version>.meta.json``,
-which the vanilla-data tool already caches. Nothing is downloaded; a missing
-index is reported instead of guessing a different release's sounds.
-"""
+"""Audit an installed Minecraft game. Only a metadata report is saved."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import shutil
+import hashlib
 import sys
 import zipfile
 from datetime import datetime, timezone
@@ -52,25 +34,41 @@ def default_minecraft_dir() -> Path | None:
         xdg = os.environ.get("XDG_DATA_HOME")
         if xdg:
             candidates.append(Path(xdg) / "minecraft")
+    candidates.insert(0, home / ".dawn/cache/minecraft")
     for candidate in candidates:
-        if candidate.is_dir():
+        if (candidate / "versions").is_dir():
             return candidate
     return None
 
 
-def find_client_jar(repo: Path = REPO, version: str | None = None) -> Path | None:
-    """Find a cached client jar, preferring an explicit environment path."""
-    env = os.environ.get("PLUSMC_CLIENT_JAR")
-    if env:
-        path = Path(env).expanduser()
-        if path.is_file():
-            return path
-    cache = repo / "data" / "vanilla" / "_cache"
-    if version:
-        path = cache / f"client-{version}.jar"
-        return path if path.is_file() else None
-    candidates = sorted(cache.glob("client-*.jar"))
-    return candidates[-1] if candidates else None
+def installed_jar(path: Path) -> Path:
+    path = path.expanduser().resolve()
+    if not path.is_file() or path.suffix != ".jar" or path.parent.parent.name != "versions":
+        raise ValueError(f"Expected an installed jar under versions/<profile>/: {path}")
+    profile = _read_json(path.with_suffix(".json"))
+    try:
+        digest = profile["downloads"]["client"]["sha1"]
+        if digest != hashlib.sha1(path.read_bytes()).hexdigest():
+            raise ValueError(f"Client jar disagrees with installed profile: {path}")
+    except (TypeError, KeyError) as error:
+        raise ValueError(f"Missing or invalid installed profile: {path}") from error
+    return path
+
+
+def find_client_jar(repo: Path = REPO, version: str | None = None,
+                    root: Path | None = None) -> Path | None:
+    explicit = os.environ.get("PLUSMC_CLIENT_JAR")
+    if explicit and root is None:
+        jar = installed_jar(Path(explicit))
+        return jar if not version or jar.parent.name == version else None
+    root = root or default_minecraft_dir()
+    if not root:
+        return None
+    jars = (p for p in (root / "versions").glob("*/*.jar")
+            if not version or p.parent.name == version)
+    best = max(jars, key=lambda p: (p.parent.name == "26.3", p.parent.name.startswith("26."),
+                                    p.stat().st_mtime), default=None)
+    return installed_jar(best) if best else None
 
 
 def safe_asset_rel(name: str) -> str | None:
@@ -146,8 +144,6 @@ def discover_asset_index_id(
             minecraft_dir / "versions" / version / f"{version}.json",
             minecraft_dir / "versions" / version / "version.json",
         ])
-    if version != "unknown":
-        candidates.append(repo / "data" / "vanilla" / "_cache" / f"{version}.meta.json")
     for path in candidates:
         value = _index_id_from_doc(_read_json(path) or {})
         if value:
@@ -155,17 +151,7 @@ def discover_asset_index_id(
     return None
 
 
-def _copy_to(src, dest: Path) -> int:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.name + ".part")
-    with part.open("wb") as out:
-        shutil.copyfileobj(src, out, length=1024 * 1024)
-    size = part.stat().st_size
-    part.replace(dest)
-    return size
-
-
-def extract_assets(
+def audit_assets(
     *,
     client_jar: Path | None,
     assets_dir: Path | None,
@@ -175,20 +161,35 @@ def extract_assets(
     version: str | None = None,
     minecraft_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Extract jar assets and, when available, the matching asset store."""
-    jar = Path(client_jar) if client_jar else None
-    if jar is not None and not jar.is_file():
-        raise FileNotFoundError(jar)
-    version_doc = _jar_version(jar)
-    version = version or _infer_version(jar, version_doc)
-    if not index_id:
-        index_id = discover_asset_index_id(version, version_doc, minecraft_dir, repo)
-    index_path = (assets_dir / "indexes" / f"{index_id}.json"
-                  if assets_dir is not None and index_id else None)
-    index_doc = _read_json(index_path) if index_path is not None else None
-    if jar is None and index_doc is None:
-        raise FileNotFoundError("no client jar and no readable asset index")
-
+    """Verify jar assets and, when available, the matching asset store."""
+    if not client_jar:
+        raise ValueError("An installed client jar and launcher profile are required")
+    jar = installed_jar(client_jar)
+    game = jar.parents[2]
+    if minecraft_dir is not None and game != minecraft_dir.resolve():
+        raise ValueError("Client jar belongs to another installation")
+    if assets_dir is not None and assets_dir.resolve() != (game / "assets").resolve():
+        raise ValueError("Use this installation's own asset store")
+    profile = _read_json(jar.with_suffix(".json")) or {}
+    index = profile.get("assetIndex")
+    expected = _index_id_from_doc(profile)
+    if not expected or not isinstance(index, dict) or safe_asset_rel(expected) != expected or "/" in expected:
+        raise ValueError("Missing or invalid installed asset index id")
+    if index_id and index_id != expected:
+        raise ValueError("Requested index disagrees with the installed profile")
+    index_id = expected
+    version = version or _infer_version(jar, _jar_version(jar))
+    index_path = assets_dir / "indexes" / f"{index_id}.json" if assets_dir else None
+    index_doc = None
+    if index_path and index_path.exists():
+        data = index_path.read_bytes()
+        if hashlib.sha1(data).hexdigest() != index.get("sha1"):
+            raise ValueError("Installed asset index disagrees with the launcher profile")
+        index_doc = json.loads(data)
+    out = out.resolve()
+    report = out / "_manifest.json"
+    if out == game or game in out.parents or report.is_symlink() or (report.exists() and report.stat().st_nlink != 1):
+        raise ValueError("Choose a separate report directory outside the game installation")
     out.mkdir(parents=True, exist_ok=True)
     sizes: dict[str, int] = {}
     from_jar = 0
@@ -206,7 +207,7 @@ def extract_assets(
                     skipped.append(info.filename)
                     continue
                 with archive.open(info) as src:
-                    sizes[rel] = _copy_to(src, out / rel)
+                    sizes[rel] = len(src.read())
                 from_jar += 1
 
     if index_doc is not None:
@@ -240,7 +241,10 @@ def extract_assets(
                 missing.append(logical)
                 continue
             with obj.open("rb") as src:
-                sizes[rel] = _copy_to(src, out / rel)
+                if hashlib.sha1(src.read()).hexdigest() != digest:
+                    missing.append(logical)
+                    continue
+                sizes[rel] = obj.stat().st_size
             from_index += 1
 
     manifest: dict[str, Any] = {
@@ -266,51 +270,44 @@ def extract_assets(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Prepare Minecraft client assets from the player's own copy")
+        description="Check the installed game and write a metadata report")
     parser.add_argument("--minecraft-dir", type=Path,
                         help="Java Edition game directory (or PLUSMC_MINECRAFT_DIR)")
     parser.add_argument("--assets-dir", type=Path,
                         help="the game's assets/ directory (contains indexes/ and objects/)")
     parser.add_argument("--client-jar", type=Path,
-                        help="client jar (default: data/vanilla/_cache/client-*.jar)")
+                        help="installed client jar")
     parser.add_argument("--index", dest="index_id",
                         help="asset-index id (default: from the version metadata)")
     parser.add_argument("--version",
                         help="version id (default: the client jar's version.json)")
     parser.add_argument("--out", type=Path,
-                        help="destination (default: data/vanilla/<version>/assets)")
+                        help="report directory (default: ~/.plusmc/asset-audits/<version>)")
     parser.add_argument("--strict", action="store_true",
                         help="fail when the asset index or any indexed object is missing")
     parser.add_argument("--json", action="store_true",
                         help="print the manifest as JSON")
     args = parser.parse_args(argv)
 
-    minecraft_dir = (args.minecraft_dir.expanduser()
-                     if args.minecraft_dir is not None else default_minecraft_dir())
-    assets_dir = (args.assets_dir.expanduser()
-                  if args.assets_dir is not None else
-                  (minecraft_dir / "assets"
-                   if minecraft_dir is not None and (minecraft_dir / "assets").is_dir()
-                   else None))
-    jar = (args.client_jar.expanduser()
-           if args.client_jar is not None else find_client_jar(REPO, args.version))
-    if jar is not None and not jar.is_file():
-        parser.error(f"client jar not found: {jar}")
-    if jar is None and assets_dir is None:
-        parser.error("no client jar and no --minecraft-dir/--assets-dir")
+    root = args.minecraft_dir.expanduser() if args.minecraft_dir else None
+    jar = installed_jar(args.client_jar) if args.client_jar else find_client_jar(REPO, args.version, root)
+    if not jar:
+        parser.error("No installed client found. Set PLUSMC_MINECRAFT_DIR.")
+    minecraft_dir = root or jar.parents[2]
+    assets_dir = args.assets_dir.expanduser() if args.assets_dir else minecraft_dir / "assets"
     version_doc = _jar_version(jar)
     version = args.version or _infer_version(jar, version_doc)
     if version == "unknown" and args.out is None:
         parser.error("cannot infer the version; pass --version or --out")
-    if any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+    if version in (".", "..") or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
            for c in version):
         parser.error(f"version id has unsafe characters: {version!r}")
     index_id = args.index_id or discover_asset_index_id(
         version, version_doc, minecraft_dir, REPO)
     out = (args.out.expanduser()
-           if args.out is not None else REPO / "data" / "vanilla" / version / "assets")
+           if args.out is not None else Path.home() / ".plusmc" / "asset-audits" / version)
 
-    result = extract_assets(
+    result = audit_assets(
         client_jar=jar,
         assets_dir=assets_dir,
         index_id=index_id,
@@ -340,8 +337,8 @@ def main(argv: list[str] | None = None) -> int:
         if result["assetIndex"]:
             state = "available" if result["indexAvailable"] else "missing"
             print(f"asset index: {result['assetIndex']} ({state}; "
-                  f"{result['fromIndex']} objects copied)")
-        print(f"wrote:       {result['files']} files, "
+                  f"{result['fromIndex']} objects verified)")
+        print(f"checked:     {result['files']} files, "
               f"{result['bytes'] / 1_000_000:.1f} MB -> {out}")
 
     if args.strict and (result["missingCount"] or not result["indexAvailable"]):
@@ -350,4 +347,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, zipfile.BadZipFile) as error:
+        sys.exit(str(error))

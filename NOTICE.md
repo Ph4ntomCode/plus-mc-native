@@ -7,22 +7,20 @@ The code in this repository is licensed as described in `LICENSE` (GPL-3.0 for t
 
 ## Mojang data
 
-`tools/vanilla-data` downloads and extracts data from Mojang's official Minecraft version
-artifacts (server jars / piston-meta version metadata). That data — e.g. `version.json`,
-registries, recipes, loot tables, tags, advancements, worldgen JSON, server-side assets — is
-Mojang's and is subject to Mojang's terms (Minecraft EULA / brand & asset usage guidelines).
+Minecraft resources belong to their respective owners. PlusMC borrows them
+read-only from the user's own installed game or local server installation.
+This rule covers the launcher, client, server, tools, tests, mods and releases.
+Never download, copy, unpack to disk, commit or redistribute game code, jars,
+textures, fonts, models, languages, sounds, datapacks or other game resources.
+Read resources in place and decode in memory. Persist only references, integrity
+metadata and independently generated compatibility information. An existing
+extraction or cache is never a substitute for the installation.
 
-Conventions adopted in this project (same approach as PumpkinMC's `assets/NOTICE.md`):
+Use original artwork and synthetic test fixtures. Keep mod content in the
+mod's own namespace. See [the launcher guide](docs/LAUNCHER_UI.md) and
+[server metadata reader](tools/vanilla-data/README.md).
 
-- Extracted data lives under `data/vanilla/` and is **gitignored** — it is never committed to
-  this repository.
-- The client asset tree prepared by `tools/vanilla_assets.py` (models, textures, sounds, fonts,
-  shaders, language files) is read from the player's own installed client jar and asset store
-  and also stays under `data/vanilla/`; it is never committed or shipped by this repository.
-- If +MC ever *ships* extracted vanilla data in a release artifact, it ships with this
-  NOTICE file plus per-data attribution, and only to the extent Mojang's terms permit.
-- Engine code loads data files at runtime; nothing from Mojang's artifacts is copied into
-  source code. See `docs/PLAN.md` §2.3 (legal ground rules).
+The animal food, collision, entity tracking, mob and random tick generators that required decompiled sources are disabled. Keep the existing compatibility tables until read-only probes can replace those generators. Run `python3 tools/check_game_resources.py` to check the tree. Add `--version 26.3` to check for exact matches against that installed version.
 
 ## Other reference material
 

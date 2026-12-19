@@ -41,6 +41,14 @@ struct PluginStatus {
   std::string reason;
 };
 
+// One Paper plugin command's answer. `handled` is Paper's command-map result;
+// `output` holds the chat lines the plugin sent to the command sender, in the
+// order it sent them.
+struct PaperCommandReply {
+  bool handled = false;
+  std::vector<std::string> output;
+};
+
 // The runtime inputs for one Paper boot. `data_dir` is required and is passed
 // to Paper as `--universe`, so Paper's `world/`, `plugins/`, `logs/` and
 // `server.properties` never land in the host process's working directory.
@@ -104,6 +112,51 @@ class JvmHost {
                   const std::string& version, std::chrono::milliseconds timeout,
                   std::size_t max_outstanding,
                   std::string* motd_out, std::string* error);
+  // Fire Paper's real PlayerJoinEvent for a player +MC accepted. The bridge
+  // places a real Paper ServerPlayer (CraftPlayer) with this name and UUID in
+  // Paper's player list at the first world's spawn, so Paper's own online count
+  // and plugin APIs see the player. The event runs on Paper's server thread and
+  // `timeout` bounds the wait. On timeout the queued call still fires later;
+  // the caller only loses the answer, and a join event for a player who has
+  // already left can follow. Fails unless `boot_paper` succeeded and the bridge
+  // JAR carries the Paper join entry point.
+  bool paper_join(const std::string& name, const std::string& uuid,
+                  std::chrono::milliseconds timeout, std::string* status,
+                  std::string* error);
+  // Remove a left +MC session's real Paper player. Paper's PlayerList.remove
+  // fires its own PlayerQuitEvent and removes the player from the online list;
+  // `status` is the bridge's "paper:LEAVE removed=true|false" line. It runs on
+  // Paper's server thread and `timeout` bounds the wait. On timeout the queued
+  // call still runs later; the caller only loses the answer. Fails unless
+  // `boot_paper` succeeded and the bridge JAR carries the Paper quit entry
+  // point.
+  bool paper_leave(const std::string& name, const std::string& uuid,
+                   std::chrono::milliseconds timeout, std::string* status,
+                   std::string* error);
+  // Run an unmodified Paper plugin command for a +MC player on Paper's server
+  // thread. The sender is the session's real Paper CraftPlayer/ServerPlayer,
+  // and `reply` receives the chat lines the plugin sent back. Fails unless
+  // `boot_paper` succeeded and the bridge JAR carries the Paper command entry
+  // point. `timeout` bounds the queue wait and the execution; on timeout the
+  // queued call may still run and its answer is lost. The line is capped at
+  // 4096 bytes before it crosses the JNI boundary.
+  bool paper_command(const std::string& name, const std::string& uuid,
+                     const std::string& line, std::chrono::milliseconds timeout,
+                     PaperCommandReply* reply, std::string* error);
+  // List the plugin command root names registered in Paper's command map. Each
+  // name is lower-case and free of namespace aliases; vanilla wrapper commands
+  // are skipped. Fails unless `boot_paper` succeeded and the bridge JAR carries
+  // the Paper command-list entry point. `timeout` bounds the wait.
+  bool paper_commands(std::chrono::milliseconds timeout,
+                      std::vector<std::string>* names, std::string* error);
+  // Ask Paper's real command map for tab completions for a +MC player's line.
+  // The line has no leading slash and is capped at 4096 bytes. Paper runs the
+  // plugin's suggestion handler on its server thread as the session's real
+  // player. Fails unless `boot_paper` succeeded and the bridge JAR carries the
+  // Paper suggestion entry point. `timeout` bounds the wait.
+  bool paper_suggest(const std::string& name, const std::string& uuid,
+                     const std::string& line, std::chrono::milliseconds timeout,
+                     std::vector<std::string>* suggestions, std::string* error);
   void stop();
   // Reports Java shutdown exceptions or a failed DestroyJavaVM. After a Paper
   // boot the JVM is left alive (Paper's pools do not stop), so this reports the

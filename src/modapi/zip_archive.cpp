@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <unordered_set>
 
@@ -34,6 +33,74 @@ std::string fail(std::string* error, std::string message) {
   if (error != nullptr)
     *error = std::move(message);
   return {};
+}
+
+char ascii_lower_char(char c) {
+  const unsigned char u = static_cast<unsigned char>(c);
+  return static_cast<char>(u >= 'A' && u <= 'Z' ? u - 'A' + 'a' : u);
+}
+
+std::string ascii_lower(std::string value) {
+  for (char& c : value)
+    c = ascii_lower_char(c);
+  return value;
+}
+
+bool valid_utf8(const std::string& text) {
+  const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
+  std::size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = bytes[i];
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    std::size_t need = 0;
+    uint32_t cp = 0;
+    if ((c & 0xe0) == 0xc0) {
+      need = 1;
+      cp = c & 0x1f;
+    } else if ((c & 0xf0) == 0xe0) {
+      need = 2;
+      cp = c & 0x0f;
+    } else if ((c & 0xf8) == 0xf0) {
+      need = 3;
+      cp = c & 0x07;
+    } else {
+      return false;
+    }
+    if (i + need >= text.size())
+      return false;
+    for (std::size_t k = 1; k <= need; ++k) {
+      if ((bytes[i + k] & 0xc0) != 0x80)
+        return false;
+      cp = (cp << 6) | (bytes[i + k] & 0x3f);
+    }
+    if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
+        (need == 3 && cp < 0x10000) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+      return false;
+    i += need + 1;
+  }
+  return true;
+}
+
+bool windows_reserved_name(const std::string& segment) {
+  std::string base = segment;
+  const std::size_t dot = base.find('.');
+  if (dot != std::string::npos)
+    base.resize(dot);
+  while (!base.empty() && (base.back() == ' ' || base.back() == '.'))
+    base.pop_back();
+  base = ascii_lower(base);
+  static const char* const kReserved[] = {"con", "prn", "aux", "nul", "clock$",
+                                          "conin$", "conout$"};
+  for (const char* name : kReserved)
+    if (base == name)
+      return true;
+  if (base.size() == 4 && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) &&
+      base[3] >= '1' && base[3] <= '9')
+    return true;
+  return false;
 }
 
 bool local_data_range(const std::vector<uint8_t>& data, const ZipEntry& entry, std::size_t* start,
@@ -65,35 +132,74 @@ bool safe_archive_path(const std::string& name, std::string* error) {
     *error = "zip: absolute entry path '" + name + "'";
     return false;
   }
-  if (name.size() >= 2 && std::isalpha(static_cast<unsigned char>(name[0])) != 0 &&
-      name[1] == ':') {
-    *error = "zip: drive-qualified entry path '" + name + "'";
+  if (name.find('\\') != std::string::npos) {
+    *error = "zip: backslash in entry path '" + name + "'";
     return false;
   }
-  std::size_t segment_start = 0;
-  for (std::size_t i = 0; i <= name.size(); ++i) {
-    if (i == name.size() || name[i] == '/') {
-      const std::string segment = name.substr(segment_start, i - segment_start);
-      if (segment == "..") {
-        *error = "zip: path traversal in '" + name + "'";
-        return false;
-      }
-      if (segment == ".") {
-        *error = "zip: '.' segment in '" + name + "'";
-        return false;
-      }
-      segment_start = i + 1;
-    }
+  if (name.find(':') != std::string::npos) {
+    *error = "zip: colon or alternate data stream in entry path '" + name + "'";
+    return false;
+  }
+  if (!valid_utf8(name)) {
+    *error = "zip: entry path is not valid UTF-8 '" + name + "'";
+    return false;
   }
   for (const unsigned char c : name) {
-    if (c == '\\') {
-      *error = "zip: backslash in entry path '" + name + "'";
-      return false;
-    }
     if (c == 0 || c < 0x20 || c == 0x7f) {
       *error = "zip: control character in entry path '" + name + "'";
       return false;
     }
+  }
+  for (std::size_t i = 0; i + 2 < name.size(); ++i) {
+    if (name[i] == '%' && std::isxdigit(static_cast<unsigned char>(name[i + 1])) != 0 &&
+        std::isxdigit(static_cast<unsigned char>(name[i + 2])) != 0) {
+      *error = "zip: percent-encoded entry path '" + name + "'";
+      return false;
+    }
+  }
+  const std::string without_trailing_slash =
+      name.size() > 1 && name.back() == '/' ? name.substr(0, name.size() - 1) : name;
+  if (without_trailing_slash.find("//") != std::string::npos) {
+    *error = "zip: empty path segment in '" + name + "'";
+    return false;
+  }
+  std::size_t segment_start = 0;
+  while (segment_start <= without_trailing_slash.size()) {
+    const std::size_t slash = without_trailing_slash.find('/', segment_start);
+    const std::string segment = without_trailing_slash.substr(
+        segment_start, slash == std::string::npos ? std::string::npos : slash - segment_start);
+    if (segment.empty()) {
+      *error = "zip: empty path segment in '" + name + "'";
+      return false;
+    }
+    if (segment == "..") {
+      *error = "zip: path traversal in '" + name + "'";
+      return false;
+    }
+    if (segment == ".") {
+      *error = "zip: '.' segment in '" + name + "'";
+      return false;
+    }
+    if (segment.size() > 255) {
+      *error = "zip: path segment is too long in '" + name + "'";
+      return false;
+    }
+    if (segment.back() == '.' || segment.back() == ' ') {
+      *error = "zip: trailing dot or space in entry path '" + name + "'";
+      return false;
+    }
+    if (windows_reserved_name(segment)) {
+      *error = "zip: Windows reserved device name in entry path '" + name + "'";
+      return false;
+    }
+    const std::string lower = ascii_lower(segment);
+    if (lower == ".plusmc" || lower.rfind(".plusmc-", 0) == 0) {
+      *error = "zip: reserved plusmc metadata path '" + name + "'";
+      return false;
+    }
+    if (slash == std::string::npos)
+      break;
+    segment_start = slash + 1;
   }
   return true;
 }
@@ -113,7 +219,16 @@ bool ZipArchive::open(const std::filesystem::path& path, std::string* error) {
     return false;
   }
   in.seekg(0, std::ios::beg);
-  data_.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  // Read only the bounded length inspected above. Reading to EOF would let
+  // a concurrently growing file bypass the allocation limit. A size change
+  // during the snapshot is refused instead of accepting a partial archive.
+  data_.resize(static_cast<std::size_t>(length));
+  in.read(reinterpret_cast<char*>(data_.data()), static_cast<std::streamsize>(length));
+  if (!in || in.peek() != std::char_traits<char>::eof() || in.bad()) {
+    fail(error, "archive changed or could not be read completely");
+    data_.clear();
+    return false;
+  }
   if (data_.size() < 22) {
     fail(error, "archive is too short");
     return false;

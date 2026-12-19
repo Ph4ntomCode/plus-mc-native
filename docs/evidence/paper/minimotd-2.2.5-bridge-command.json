@@ -1,0 +1,401 @@
+{
+  "schema": "plusmc.paper-bridge-command.v1",
+  "recorded_at": "2026-12-17T16:26:07Z",
+  "host": {
+    "platform": "darwin",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home"
+  },
+  "paper": {
+    "version": "26.3",
+    "build": 273,
+    "paperclip_sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+    "server_sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8"
+  },
+  "plugins": {
+    "minimotd": {
+      "name": "MiniMOTD",
+      "version": "2.2.5",
+      "file": "minimotd-paper-2.2.5.jar",
+      "sha256": "a1f5bff3abf4c9c90bd4417ce26612e621c83a1564f3fc7aa39848996cbea6c6",
+      "unmodified": true
+    },
+    "essentials": {
+      "name": "Essentials",
+      "version": "2.22.0",
+      "file": "EssentialsX-2.22.0.jar",
+      "sha256": "bda4685105977fca2e209820a9f0ad24275bd103390a03236f38e59bfdac58e6",
+      "size": 4861125,
+      "source": "https://github.com/EssentialsX/Essentials/releases/download/2.22.0/EssentialsX-2.22.0.jar",
+      "unmodified": true
+    },
+    "player_commands": {
+      "name": "PlayerCommands",
+      "version": "1.0.0",
+      "source": "tests/fixtures/paper/player-commands",
+      "fixture": true
+    },
+    "async_commands": {
+      "name": "AsyncCommands",
+      "version": "1.0.0",
+      "source": "tests/fixtures/paper/async-commands",
+      "fixture": true,
+      "suggestion_delay_ms": 150,
+      "slow_suggestion_delay_ms": 8000,
+      "heartbeat": "plugins/AsyncCommands/heartbeat.txt"
+    }
+  },
+  "join": {
+    "name": "CommandBot"
+  },
+  "commands": [
+    {
+      "command": "time query daytime",
+      "plugin": "+MC native",
+      "needles": [
+        "daytime is"
+      ],
+      "elapsed_ms": 422,
+      "reply": "\n\b\u0000\u0004text\u0000\u000edaytime is 338\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0001T\u0001\u0000\ufffd\u0002\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "minimotd",
+      "plugin": "MiniMOTD 2.2.5",
+      "needles": [
+        "[MiniMOTD]",
+        "MiniMOTD command help"
+      ],
+      "elapsed_ms": 1002,
+      "reply": "\n\b\u0000\u0004text\u0000 [MiniMOTD] MiniMOTD command help\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u00003 - /minimotd about: Show information about MiniMOTD\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u00008 - /minimotd reload: Reload MiniMOTD configuration files\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000& - /minimotd help: Show this help menu\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0001h\u0001\u0000\ufffd\u0002\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "help",
+      "plugin": "+MC native",
+      "needles": [
+        "minimotd",
+        "plusmc-async-tab",
+        "plusmc-slow-tab",
+        "essentials"
+      ],
+      "elapsed_ms": 352,
+      "reply": "m, mail, me, mem, memo, memory, method, minimotd, mob, mobkill, mobs, mobspawner, money, more, motd, msg, msgtoggle, mute, near, nearby, news, nick, nickname, night, nuke, offlinetp, online, otp, pardon, pardonip, pay, payconfirm, payconfirmoff, payconfirmon, payconfirmtoggle, payoff, payon, paytoggle, ping, playerlist, playerskull, playertime, playerweather, playtime, plist, plugins, plusmc-async, plusmc-async-tab, plusmc-command-list-test, plusmc-move, plusmc-player, plusmc-slow-tab, plusmc-throw, pm, pong, position, potion, powertool, powertoollist, powertooltoggle, preview, price, pt, ptime, ptlist, ptt, pttoggle, pweather, r, r",
+      "matched": true
+    },
+    {
+      "command": "essentials",
+      "plugin": "EssentialsX 2.22.0",
+      "needles": [
+        "Reloads essentials"
+      ],
+      "elapsed_ms": 980,
+      "reply": "\n\b\u0000\u0004text\u0000\u0019Command Help: /essentials\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000 Description: Reloads essentials.\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000\tUsage(s);\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000//essentials reload - Reloads Essentials' config\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000D/essentials version - Gives information about the Essentials version\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000U/essentials commands - Gives information about what commands Essentials is forwarding\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u00004/essentials debug - Toggles Essentials' \"debug mode\"\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000?/essentials reset <player> - Resets the given player's userdata\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000,/essentials cleanup - Cleans up old userdata\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000&/essentials homes - Manages user homes\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000o/essentials dump [all] [config] [discord] [kits] [log] - Generates a server dump with the requested information\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0001\ufffd\u0001\u0000\ufffd\u0003\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "plusmc-player",
+      "plugin": "PlayerCommands fixture",
+      "needles": [
+        "plusmc fixture sees player",
+        "CommandBot"
+      ],
+      "elapsed_ms": 866,
+      "reply": "\u0000\u0000\u0000\u0000\u0000\u0000\u0001\ufffd\u0001\u0000\ufffd\u0003\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000\n\n\b\u0000\u0004text\u0000%plusmc fixture sees player CommandBot\b\u0000\u0005color\u0000\u0004gray\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "sethome",
+      "plugin": "EssentialsX 2.22.0",
+      "needles": [
+        "Home set to current location"
+      ],
+      "elapsed_ms": 877,
+      "reply": "\u0000\u0000\u0000\u0000\u0000\u0000\u0002\b\u0001\u0000\ufffd\u0004\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000\n\n\b\u0000\u0004text\u0000\u001dHome set to current location.\b\u0000\u0005color\u0000\u0004gray\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "home",
+      "plugin": "EssentialsX 2.22.0",
+      "needles": [
+        "position returned to the saved home"
+      ],
+      "elapsed_ms": 899,
+      "reply": "initial={'x': 0.0, 'y': -60.0, 'z': 0.0} after={'x': 0.5, 'y': -60.0, 'z': 0.5}",
+      "matched": true
+    },
+    {
+      "command": "plusmc-async",
+      "plugin": "PlayerCommands fixture",
+      "needles": [
+        "async reply scheduled",
+        "async reply from plusmc fixture"
+      ],
+      "elapsed_ms": 1001,
+      "reply": "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0003\n\n\b\u0000\u0004text\u0000\u0015async reply scheduled\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000\u001fasync reply from plusmc fixture\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0002l\u0001\u0000\ufffd\u0004\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "plusmc-throw",
+      "plugin": "PlayerCommands fixture",
+      "needles": [
+        "Paper command failed",
+        "plusmc fixture boom"
+      ],
+      "elapsed_ms": 355,
+      "reply": "\n\b\u0000\u0004text\u0002\ufffdPaper command failed: bridge Bootstrap.commandPaper: java.lang.IllegalStateException: Paper command failed: org.bukkit.command.CommandException: Unhandled exception executing command 'plusmc-throw' in plugin PlayerCommands v1.0.0 <- java.lang.IllegalStateException: plusmc fixture boom | plusmc-paper-runtime//org.bukkit.command.PluginCommand.execute(PluginCommand.java:53) | plusmc-paper-runtime//io.papermc.paper.command.brigadier.bukkit.BukkitCommandNode$BukkitBrigCommand.run(BukkitCommandNode.java:83) | plusmc-paper-runtime//com.mojang.brigadier.context.ContextChain.runExecutable(ContextChain.",
+      "matched": true
+    },
+    {
+      "command": "minimotd (after throw)",
+      "plugin": "MiniMOTD 2.2.5",
+      "needles": [
+        "[MiniMOTD]",
+        "MiniMOTD command help"
+      ],
+      "elapsed_ms": 860,
+      "reply": "\u0000\u0000\u0000\u0000\u0000\u0000\u0002\ufffd\u0001\u0000\ufffd\u0005\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000\n\n\b\u0000\u0004text\u0000 [MiniMOTD] MiniMOTD command help\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u00003 - /minimotd about: Show information about MiniMOTD\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u00008 - /minimotd reload: Reload MiniMOTD configuration files\b\u0000\u0005color\u0000\u0004gray\u0000\u0000\n\n\b\u0000\u0004text\u0000& - /minimotd help: Show this help menu\b\u0000\u0005color\u0000\u0004gray\u0000\u0000",
+      "matched": true
+    },
+    {
+      "command": "not-a-command",
+      "needles": [
+        "Unknown command"
+      ],
+      "elapsed_ms": 857,
+      "reply": "\u0000\u0000\u0000\u0000\u0000\u0000\u0002\ufffd\u0001\u0000\ufffd\u0005\u0000\u0000\u0000\u0000?\ufffd\u0000\u0000\n\n\b\u0000\u0004text\u0000 Unknown command '/not-a-command'\b\u0000\u0005color\u0000\u0004gray\u0000\u0000",
+      "matched": true
+    }
+  ],
+  "result": "PASS",
+  "paper_command_cache": {
+    "ttl_seconds": 5.0,
+    "warm_refresh_roots": 701,
+    "warm_refresh_attempts": 1,
+    "warm_refresh_count": 2,
+    "observed_cache_hit_log": "bridge: Paper command root cache hit",
+    "hit_window": {
+      "queries": [
+        "help",
+        "help",
+        "minim"
+      ],
+      "refresh_count_before": 2,
+      "refresh_count_after": 2,
+      "elapsed_ms": 1272,
+      "within_ttl": true,
+      "cache_hits": 3,
+      "cache_hit_log_lines": 3,
+      "minimotd_completed": true,
+      "help_elapsed_ms": [
+        355,
+        662
+      ]
+    },
+    "stale_fallback": {
+      "armed_by": "plusmc-command-list-test fail",
+      "failed_refresh_warning": "[warn ] bridge: Paper command list failed: bridge Bootstrap.commandsPaper: java.lang.IllegalStateException: test hook: Paper command-list refresh failure requested",
+      "stale_fallback_warning": "[warn ] bridge: Paper command roots stale; using cached 701 roots after refresh failure",
+      "refresh_count_after_failure": 2,
+      "failure_warning_count": 1,
+      "stale_warning_count": 1,
+      "cache_hits_after_failure": 1,
+      "help_roots_present": [
+        "minimotd",
+        "plusmc-async-tab",
+        "plusmc-slow-tab",
+        "essentials"
+      ],
+      "minimotd_completed": true,
+      "no_retry_inside_ttl": true,
+      "help_elapsed_ms": 358
+    },
+    "recovered": {
+      "cleared_by": "plusmc-command-list-test ok",
+      "refresh_count": 3,
+      "roots": 701,
+      "help_elapsed_ms": 384
+    }
+  },
+  "command_tree": {
+    "packet_id": "0x10",
+    "advertised_paper_roots": [
+      "minimotd",
+      "plusmc-async-tab",
+      "plusmc-slow-tab",
+      "essentials"
+    ],
+    "wire_nodes": 1648,
+    "root_literal_count": 712,
+    "advertised_paper_roots_parsed": true,
+    "server_suggestion_argument": true,
+    "minimotd_args": {
+      "node_type": "argument",
+      "name": "args",
+      "flags": "0x16",
+      "parser_id": 5,
+      "parser": "minecraft:string",
+      "greedy_kind": 2,
+      "suggestion_provider": "minecraft:ask_server",
+      "server_suggestions": true,
+      "executable": true
+    },
+    "structural_parse": "clientbound Commands nodes parsed byte-for-byte; no substring checks",
+    "built_from": "SessionSettings::plugin_command_names -> 5 s native cache -> JvmHost::paper_commands -> Bootstrap.commandsPaper -> EmbeddedPaper.commands -> Paper plugin command map"
+  },
+  "suggestions": {
+    "entry": "serverbound Command Suggestion (0x0F) -> session handle_tab_complete -> command_suggestion_provider -> JvmHost::paper_suggest -> Bootstrap.suggestPaper -> EmbeddedPaper.suggest -> Paper server Brigadier dispatcher (MinecraftServer.getCommands().getDispatcher()) getCompletionSuggestions -> suggestion future awaited off Paper's server thread (1.5 s bound)",
+    "requests": [
+      {
+        "input": "minim",
+        "start": 0,
+        "length": 5,
+        "values": [
+          "minimotd"
+        ],
+        "needles": [
+          "minimotd"
+        ],
+        "matched": true
+      },
+      {
+        "input": "/minim",
+        "start": 1,
+        "length": 5,
+        "values": [
+          "minimotd"
+        ],
+        "needles": [
+          "minimotd"
+        ],
+        "matched": true
+      },
+      {
+        "input": "minimotd ",
+        "start": 9,
+        "length": 0,
+        "values": [
+          "about",
+          "help",
+          "reload"
+        ],
+        "needles": [
+          "about",
+          "reload",
+          "help"
+        ],
+        "matched": true
+      },
+      {
+        "input": "/minimotd re",
+        "start": 10,
+        "length": 2,
+        "values": [
+          "reload"
+        ],
+        "needles": [
+          "reload"
+        ],
+        "matched": true
+      },
+      {
+        "input": "plusmc-async-tab ",
+        "start": 17,
+        "length": 0,
+        "values": [
+          "async-alpha",
+          "async-beta"
+        ],
+        "needles": [
+          "async-alpha",
+          "async-beta"
+        ],
+        "elapsed_ms": 454,
+        "provider_delay_ms": 150,
+        "awaited_async_future": true,
+        "matched": true
+      },
+      {
+        "input": "plusmc-async-tab async-a",
+        "start": 17,
+        "length": 7,
+        "values": [
+          "async-alpha"
+        ],
+        "needles": [
+          "async-alpha"
+        ],
+        "elapsed_ms": 406,
+        "provider_delay_ms": 150,
+        "awaited_async_future": true,
+        "matched": true
+      },
+      {
+        "input": "essentials ",
+        "start": 11,
+        "length": 0,
+        "values": [
+          "cleanup",
+          "cmd",
+          "commands",
+          "debug",
+          "dump",
+          "homes",
+          "reload",
+          "usermap",
+          "ver",
+          "verbose",
+          "version"
+        ],
+        "truncated": false,
+        "matched": true
+      }
+    ],
+    "slow_provider": {
+      "input": "plusmc-slow-tab ",
+      "provider_delay_ms": 8000,
+      "await_limit_ms": 1500,
+      "elapsed_ms": 1597,
+      "empty_suggestions": true,
+      "warning": "[warn ] bridge: Paper command suggestion for CommandBot failed: bridge Bootstrap.suggestPaper: java.lang.IllegalStateException: Paper suggestion future did not complete within 1500 ms",
+      "paper_ticks_during_wait": 32,
+      "max_paper_tick_gap_ms": 57,
+      "paper_command_after_wait": {
+        "command": "minimotd",
+        "elapsed_ms": 860,
+        "after_slow_start_ms": 2712,
+        "slow_future_still_pending": true
+      }
+    }
+  },
+  "bridge": {
+    "entry": "session handle_command -> fire_player_command -> JvmHost::paper_command -> Bootstrap.commandPaper -> EmbeddedPaper.command -> Paper dispatchCommand",
+    "player_view": "the join and the command share one real org.bukkit.craftbukkit.entity.CraftPlayer backed by a Paper ServerPlayer with the session's name and offline UUID; Paper's player list contains it",
+    "join": "PlayerList.placeNewPlayer fires Paper's PlayerJoinEvent",
+    "connection": "an embedded, loopback-only Netty channel carries the player's chat; it is not a TCP socket",
+    "dispatch": "MinecraftServer.execute(Runnable) on Paper's server thread",
+    "reply": "ClientboundSystemChatPacket replies are drained from the embedded connection; the 500 ms post-command window collects a next-tick reply"
+  },
+  "player": {
+    "name": "CommandBot",
+    "uuid": "61dc63c5-e8d0-31a6-a7eb-68effb9ea578",
+    "sender_class": "org.bukkit.craftbukkit.entity.CraftPlayer",
+    "record": "player sender=org.bukkit.craftbukkit.entity.CraftPlayer isPlayer=true op=true name=CommandBot uuid=61dc63c5-e8d0-31a6-a7eb-68effb9ea578 world=world x=0.00 y=-60.00 z=0.00",
+    "initial_position": {
+      "x": 0.0,
+      "y": -60.0,
+      "z": 0.0
+    }
+  },
+  "timings": {
+    "boot_ms": 35198
+  },
+  "known_limits": [
+    "The Paper player has an embedded connection that never binds a TCP socket. Chat replies are captured, but client-side effects such as a teleport are not sent to the +MC client.",
+    "A plugin reply sent more than 500 ms after the command returns is dropped. The 500 ms capture window is part of the native 5 s command budget, so a command that runs close to 5 s can time out before its reply is returned.",
+    "The Paper player is op because +MC has already accepted the session's command and the console sender was op; the op is persisted in Paper's ops.json. Per-session op levels and Bukkit permission attachments are not projected.",
+    "MiniMOTD, EssentialsX when present, the repository PlayerCommands fixture and the repository AsyncCommands fixture are the only plugins in this run; other anchors remain separate gates.",
+    "Paper plugin command roots are advertised with one greedy `args` argument; their subcommand grammar is not projected into the client tree. The bridge caches those roots in native memory for 5 seconds; the gate checks cache hits inside the TTL, the stale fallback after a fixture-armed refresh failure with no retry per query, and recovery after the next successful refresh. Suggestions come from Paper's server Brigadier dispatcher on demand. Each request starts completion on Paper's server thread and awaits the suggestion future on the bridge worker thread for up to 1.5 s inside the native 2 s suggestion budget; a future still pending at that bound fails the request and the client gets no suggestions. The AsyncCommands slow fixture's 8 s future checks this path: the request returns empty at the bound, the fixture's per-tick heartbeat shows Paper kept ticking during the wait, and /minimotd still answers before the slow future finishes.",
+    "The command-line suggestion path is limited to 128 values and 4096 input bytes; values over 256 chars are dropped. Per-session permissions are not applied to the advertised roots or suggestions beyond Paper running them as the session's op player.",
+    "The two Paper class rewrites are version-specific; a Paper update must re-pin both hashes and rerun this gate."
+  ]
+}

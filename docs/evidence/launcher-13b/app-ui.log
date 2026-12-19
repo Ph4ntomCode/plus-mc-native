@@ -1,0 +1,8 @@
+  OK Settings renders at 1120x760 with the warm Default palette
+  OK Shallow Blue and the custom lilac accent reach the rendered pixels
+  OK two renders with the same settings are byte-identical
+  OK Content reflects the server policy and local key selection
+  OK --window opens, presents two frames, saves and exits
+  OK a window below the supported minimum is rejected before rendering
+  OK an unusable video driver fails with a message, not a crash
+launcher UI: all checks passed

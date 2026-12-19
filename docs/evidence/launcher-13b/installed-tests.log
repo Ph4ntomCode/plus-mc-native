@@ -1,0 +1,73 @@
+Test project <repo>/build-13b
+      Start   3: mod-package-install
+ 1/31 Test   #3: mod-package-install ..............   Passed    0.03 sec
+      Start 114: vanilla-data-guard
+ 2/31 Test #114: vanilla-data-guard ...............   Passed    0.08 sec
+      Start 116: vanilla-data-smoke
+ 3/31 Test #116: vanilla-data-smoke ...............   Passed    0.15 sec
+      Start 119: block-texture-parity
+ 4/31 Test #119: block-texture-parity .............   Passed    8.70 sec
+      Start 120: block-texture-parity-26.2
+ 5/31 Test #120: block-texture-parity-26.2 ........   Passed    8.40 sec
+      Start 121: block-geometry
+ 6/31 Test #121: block-geometry ...................   Passed    0.55 sec
+      Start 122: item-texture-parity
+ 7/31 Test #122: item-texture-parity ..............   Passed    4.75 sec
+      Start 123: item-texture-parity-26.2
+ 8/31 Test #123: item-texture-parity-26.2 .........   Passed    4.32 sec
+      Start 124: vanilla-assets
+ 9/31 Test #124: vanilla-assets ...................   Passed    0.99 sec
+      Start 125: asset-cache
+10/31 Test #125: asset-cache ......................   Passed    0.62 sec
+      Start 126: asset-atlas
+11/31 Test #126: asset-atlas ......................   Passed    0.44 sec
+      Start 127: world-mesh
+12/31 Test #127: world-mesh .......................   Passed    9.63 sec
+      Start 128: world-stream
+13/31 Test #128: world-stream .....................   Passed    3.58 sec
+      Start 129: position-reconcile
+14/31 Test #129: position-reconcile ...............   Passed    6.69 sec
+      Start 130: block-shapes
+15/31 Test #130: block-shapes .....................   Passed    5.41 sec
+      Start 131: world-interact
+16/31 Test #131: world-interact ...................   Passed    3.25 sec
+      Start 132: entity-stream
+17/31 Test #132: entity-stream ....................   Passed    9.25 sec
+      Start 133: inventory-stream
+18/31 Test #133: inventory-stream .................   Passed    2.70 sec
+      Start 134: container-stream
+19/31 Test #134: container-stream .................   Passed    4.88 sec
+      Start 135: texture-source
+20/31 Test #135: texture-source ...................   Passed    0.20 sec
+      Start 174: mod-package
+21/31 Test #174: mod-package ......................   Passed    5.09 sec
+      Start 175: mod-package-persistence
+22/31 Test #175: mod-package-persistence ..........   Passed    6.42 sec
+      Start 177: mods-advert
+23/31 Test #177: mods-advert ......................   Passed    3.84 sec
+      Start 178: launcher-settings
+24/31 Test #178: launcher-settings ................   Passed    0.01 sec
+      Start 179: launcher-servers
+25/31 Test #179: launcher-servers .................   Passed    0.01 sec
+      Start 180: launcher
+26/31 Test #180: launcher .........................   Passed    3.68 sec
+      Start 181: launcher-flows
+27/31 Test #181: launcher-flows ...................   Passed    6.84 sec
+      Start 182: client-window
+28/31 Test #182: client-window ....................   Passed    0.78 sec
+      Start 183: launcher-ui
+29/31 Test #183: launcher-ui ......................   Passed    2.24 sec
+      Start 184: launcher-actions
+30/31 Test #184: launcher-actions .................   Passed    5.65 sec
+      Start 221: tier-coverage
+31/31 Test #221: tier-coverage ....................   Passed    0.35 sec
+
+100% tests passed, 0 tests failed out of 31
+
+Label Time Summary:
+integration    =   6.42 sec*proc (1 test)
+native         =   6.45 sec*proc (2 tests)
+plugin         =   6.42 sec*proc (1 test)
+static         = 102.61 sec*proc (28 tests)
+
+Total Test time (real) = 109.57 sec

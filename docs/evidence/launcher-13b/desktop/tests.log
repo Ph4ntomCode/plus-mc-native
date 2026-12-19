@@ -1,0 +1,78 @@
+Test project build-13b
+      Start   3: mod-package-install
+ 1/16 Test   #3: mod-package-install ..............   Passed    0.72 sec
+      Start 114: vanilla-data-guard
+ 2/16 Test #114: vanilla-data-guard ...............   Passed    1.28 sec
+      Start 116: vanilla-data-smoke
+ 3/16 Test #116: vanilla-data-smoke ...............   Passed    1.02 sec
+      Start 124: vanilla-assets
+ 4/16 Test #124: vanilla-assets ...................   Passed    3.67 sec
+      Start 125: asset-cache
+ 5/16 Test #125: asset-cache ......................   Passed    2.39 sec
+      Start 126: asset-atlas
+ 6/16 Test #126: asset-atlas ......................   Passed    1.95 sec
+      Start 174: mod-package
+ 7/16 Test #174: mod-package ......................   Passed   48.78 sec
+      Start 175: mod-package-persistence
+ 8/16 Test #175: mod-package-persistence ..........   Passed   13.08 sec
+      Start 178: launcher-account
+ 9/16 Test #178: launcher-account .................   Passed    0.03 sec
+      Start 179: launcher-settings
+10/16 Test #179: launcher-settings ................   Passed    0.02 sec
+      Start 180: launcher-servers
+11/16 Test #180: launcher-servers .................   Passed    0.05 sec
+      Start 181: launcher
+12/16 Test #181: launcher .........................   Passed    6.26 sec
+      Start 182: launcher-flows
+13/16 Test #182: launcher-flows ...................   Passed   12.03 sec
+      Start 183: client-window
+14/16 Test #183: client-window ....................   Passed    3.51 sec
+      Start 184: launcher-ui
+15/16 Test #184: launcher-ui ......................   Passed    3.13 sec
+      Start 185: launcher-actions
+16/16 Test #185: launcher-actions .................   Passed   15.74 sec
+
+100% tests passed, 0 tests failed out of 16
+
+Label Time Summary:
+integration    =  13.08 sec*proc (1 test)
+native         =  13.80 sec*proc (2 tests)
+plugin         =  13.08 sec*proc (1 test)
+static         =  99.56 sec*proc (14 tests)
+
+Total Test time (real) = 114.02 sec
+running 6 tests
+test lobby::tests::live_events ... ok
+test lobby::tests::party_invite_permissions ... ok
+test native::tests::dispatch ... ok
+test native::tests::identity ... ok
+test lobby::integration::hosted_protocol_on_loopback ... ok
+test update::tests::release_policy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+window: 960x540 via cocoa, 5 frame(s), 0 distinct colours
+assets: vanilla (~/.dawn/cache/minecraft/versions/26.3/26.3.jar (version 26.3, index 34))
+atlas:  not built: this run draws no blocks
+
+window: 960x540 via cocoa, 5 frame(s), 0 distinct colours
+assets: vanilla (~/.dawn/cache/minecraft/versions/26.3/26.3.jar (version 26.3, index 34))
+atlas:  not built: this run draws no blocks
+
+Title and Multiplayer exited successfully
+  OK Home renders at 1120x760 with the warm Default palette
+  OK Shallow Blue and the custom lilac accent reach the rendered pixels
+  OK two renders with the same settings are byte-identical
+  OK Content reflects the server policy and local key selection
+  OK --window opens, presents two frames, saves and exits
+  OK a window below the supported minimum is rejected before rendering
+  OK an unusable video driver fails with a message, not a crash
+launcher UI: all checks passed
+Play reported missing assets and preserved the profile.
+Desktop review, key selection callback, install, check, Play and removal passed.
+Pack: hi
+window: 640x360 via dummy, 2 frame(s), 0 distinct colours
+assets: vanilla (<tmp>/plusmc-desktop-2v1rrgcn/install/versions/test-1/test-1.jar (version test-1, index 7))
+atlas:  256x256, 7 tiles, 4 mips from <tmp>/plusmc-desktop-2v1rrgcn/assets/test-1
+world:  9 chunks, 216 sections, 27576 quads, 39562 triangles from 127.0.0.1:56694, 367531 pixels, 43.1065 ms to mesh, 63.2956 ms to draw, frames identical
+entities: 1 spawned, 0 removed, 1 held [[154]], 0 position syncs, 1 data packets; nearest -1 (type -1) at 0 blocks after 0 ms; 1 billboard(s), 0 pixels

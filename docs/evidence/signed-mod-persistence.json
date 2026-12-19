@@ -1,0 +1,39 @@
+{
+  "acceptance": "signed .pmcmod executes live gameplay and preserves plugin data across restart",
+  "status": "passed",
+  "server_sha256": "6c7aebfdb99cb0b2608de3f55f3bfb62b18b926cd2fb28c12645eee1230a0560",
+  "fixture_sha256": "8428a1e13115d3a9b48d1e37a9e571449402f96da5494e6f67a4f4f06b2db624",
+  "platform": "macOS-11.7.11-x86_64-i386-64bit-Mach-O",
+  "compiler": [
+    "Apple clang version 13.0.0 (clang-1300.0.29.30)",
+    "Target: x86_64-apple-darwin20.6.0"
+  ],
+  "runs": [
+    {
+      "phase": "write",
+      "assertion": "signed package loaded and wrote private data"
+    },
+    {
+      "phase": "restart",
+      "assertion": "same signed package retained and read data after restart"
+    }
+  ],
+  "compile_command": [
+    "/usr/bin/c++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-I",
+    "/Users/zaid/other projects/plus-mc/src",
+    "/Users/zaid/other projects/plus-mc/tests/fixtures/data_persistence_plugin.cpp",
+    "-dynamiclib",
+    "-o",
+    "/var/folders/bk/4cdrwmzx13j3c_hd10crp4vr0000gn/T/plusmc-signed-mod-persist-3pojj87i/data-persistence.dylib"
+  ],
+  "package_sha256": "3cbf32f906ace132f02697f82415c6401384a21fef691420cd07d788ac2a426d",
+  "persisted_data_sha256": "06cf7f8d0f445fce50e6dc499609cf48be5d9ae347297f8f10ded31a8059424d",
+  "known_limits": [
+    "One signed package and one local host are exercised.",
+    "This does not establish independent publisher or cross-platform acceptance."
+  ]
+}

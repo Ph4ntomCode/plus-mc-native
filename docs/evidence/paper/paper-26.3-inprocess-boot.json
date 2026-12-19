@@ -1,0 +1,106 @@
+{
+  "schema": "plusmc.paper-inprocess-boot.v1",
+  "recorded_at": "2026-12-12T16:57:00Z",
+  "host": {
+    "os": "Mac OS X 11.7.11 (x86_64)",
+    "java_home": "/Library/Java/JavaVirtualMachines/temurin-25.jdk/Contents/Home",
+    "java_version": "openjdk version \"25.0.2\" 2026-01-20 LTS (Temurin-25.0.2+10, build 25.0.2+10-LTS)"
+  },
+  "artifact": {
+    "project": "paper",
+    "version": "26.3",
+    "build": 273,
+    "channel": "STABLE",
+    "commit": "f9a9898347343ac23a52f51fa1ac31180b560177",
+    "paperclip": {
+      "file": "paper-26.3-273.jar",
+      "sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364",
+      "size_bytes": 55322066,
+      "pinned_by": "Paper artifact gate (not part of this commit); tests/paper_motd_live_test.py carries the same Paper hashes"
+    },
+    "server_jar": {
+      "file": "versions/26.3/paper-26.3.jar",
+      "sha256": "8f7a7e5bcf7c0554866b8786aa91255355f4e2f51c7b37dfb04c28a4b6488de8",
+      "size_bytes": 30989860,
+      "derivation": "extracted and patched by paperclip from the pinned artifact above; deterministic for this build",
+      "bundled": false
+    },
+    "libraries": "104 jars under libraries/, extracted by the same paperclip run"
+  },
+  "patches": {
+    "tool": "java/bridge/src/org/plusmc/bridge/paper/PaperClassPatch.java",
+    "api": "JDK 25 java.lang.classfile (no ByteBuddy, no agent)",
+    "changes": [
+      {
+        "class": "net/minecraft/server/network/ServerConnectionListener",
+        "method": "startTcpServerListener(Ljava/net/SocketAddress;)V",
+        "change": "method body replaced with return; no TCP listener is bound"
+      },
+      {
+        "class": "net/minecraft/server/dedicated/DedicatedServer",
+        "method": "onServerExit()V",
+        "change": "System.exit call replaced by a pop of its status argument; save, chunk-system drain and hasFullyShutdown still run, the host owns process lifetime"
+      }
+    ],
+    "load_check": "HeadlessBoot resolves both classes through the bridge loader and refuses to boot unless their code source is the patch directory, so a stale or missing patch cannot report a false listener=false",
+    "fail_closed": "a missing class or method aborts the patch; pointing the tool at the paperclip jar fails with 'class not in Paper jar'"
+  },
+  "run": {
+    "gate": "bridge-headless-boot (driver not part of this commit)",
+    "command": "bridge-headless-boot gate (driver not part of this commit)",
+    "environment": {
+      "runtime_dir": "/tmp/plusmc-paper-runtime",
+      "working_directory": "fresh temporary server directory (eula=true, server-port=0, online-mode=false, level-type=flat, max-players=1)",
+      "options": ["--nogui"],
+      "hold_ms": 8000,
+      "hold_observed_ms": 10038
+    },
+    "boot": {
+      "wall_seconds": 45.734,
+      "elapsed_ms": 45734,
+      "ceiling_ms": 90000,
+      "observations_ms": [16788, 22826, 35943, 45734],
+      "note": "four gate runs on the same shared host; each used a fresh data directory, so world creation is included every time and the Paper class files were warm in the OS cache; the spread is host load plus world creation, not a bridge cost",
+      "loaded_classes": 29304,
+      "loaded_classes_method": "ManagementFactory.getClassLoadingMXBean().getLoadedClassCount() at ready; whole JVM, not Paper only",
+      "plugins": 0,
+      "levels": 3,
+      "listener": false,
+      "listener_check": "lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN returned no rows during the ready hold (8000 ms requested, 10038 ms observed); ps confirmed the process was alive",
+      "done_line": true
+    },
+    "shutdown": {
+      "requested_by": "gate driver through Bukkit.shutdown()",
+      "fully_shutdown": true,
+      "exit_ms": 2024,
+      "levels_saved": ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
+      "exit_code": 0,
+      "note": "after Paper reached hasFullyShutdown=true, the disposable gate driver called System.exit(0) so a lingering non-daemon pool could not hang the gate; an embedded +MC host would keep running instead"
+    },
+    "result": "PASS",
+    "gate_output": [
+      "PASS pinned Paper 26.3 build 273 server jar sha256=8f7a7e5bcf7c0554… (paperclip 2279e4e07120679c…)",
+      "PASS class patch: paper-class-patch: listener_patches=1 exit_patches=1",
+      "PASS headless boot: HEADLESS-READY pid=26019 plugins=0 levels=3 listener=false classes=29304 elapsed_ms=45734",
+      "PASS no TCP LISTEN socket in pid 26019 (lsof)",
+      "PASS ready hold: 10038 ms (requested 8000 ms)",
+      "PASS clean stop: fully=true exit_ms=2024 saved 3 levels, exit=0",
+      "PASS boot timing: elapsed_ms=45734 classes=29304 budget_ms=90000"
+    ]
+  },
+  "verdict": "PROVEN: the genuine Paper 26.3 build 273 server classes (CraftBukkit, NMS and the Paper API) boot headless inside one JVM process, load the real plugin manager with zero plugins, prepare all three levels, open no TCP listening socket, and shut down through Paper's own save path with the host process still alive. The two class rewrites are version-specific, their loaded code source is checked, and the patch tool fails closed. NOT PROVEN: a plugin loads or runs, the world/entity/player/packet bridges, a client connection, or integration into +MC's JvmHost/Bootstrap startup path. The boot cost is 16.8–45.7 s on this shared host, not the withdrawn 2.5 s target.",
+  "known_limits": [
+    "This gate uses a standalone driver class, not +MC's JvmHost/Bootstrap; wiring the boot into the server startup is the next step (slice 2b).",
+    "The lsof check covers TCP LISTEN sockets only; the patched method is the sole caller of the server bind, so no other listener is expected, but a future Paper change could add another path. The patch tool fails closed on the two named methods, not on every socket API.",
+    "Two per-version class rewrites are required; a Paper update must re-pin both hashes and re-run this gate.",
+    "The runtime directory is produced by one paperclip run and is not bundled or committed; the gate prints SKIP and exits 77 when it is absent.",
+    "The measured boot time is from a shared machine (other builds were running). It is a ceiling check, not a quiet-machine benchmark; four runs measured 16.8 s, 22.8 s, 35.9 s and 45.7 s.",
+    "The class count is the whole JVM's loaded classes, so it is comparable to the 29,765 from the standalone spike but is not a count of Paper classes alone.",
+    "No plugins directory content and no compatibility claim: this is M0 evidence only."
+  ],
+  "next": [
+    "Call the same boot from the bridge JVM host (slice 2b), replacing the bootstrap-only BridgeRuntime.start on the --bridge-jvm path, and keep this gate green.",
+    "Then slice 3: handle table plus the projection cache for block get/set and time/weather.",
+    "Add the gate to CMake as bridge-headless-boot with SKIP_RETURN_CODE 77, and document the paperclip runtime preparation command."
+  ]
+}

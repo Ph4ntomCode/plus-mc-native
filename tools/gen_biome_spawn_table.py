@@ -1,42 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Generates src/world/biome_spawn_table.h from the vanilla 26.2 worldgen biome
-# data pack (`data/vanilla/26.2/data/minecraft/worldgen/biome/*.json`): every
-# biome's `spawners` list and its `spawn_costs`, which are the two things
-# `NaturalSpawner` reads out of a biome (Phase 4 milestone C).
-#
-#   * `spawners` is `MobCategory -> [SpawnerData]`, and `SpawnerData` is
-#     `{type, weight, minCount, maxCount}`. All eight categories are emitted, in
-#     `MobCategory.values()` order, including the ones this engine has no mob for
-#     (`NaturalSpawner.SPAWNING_CATEGORIES` is every category but `MISC`); the
-#     *runtime* picks from the entries whose type the mob table knows, because a
-#     spawn list is renormalized over what can actually be created.
-#   * `spawn_costs` is `MobSpawnSettings.MobSpawnCost` (`charge`,
-#     `energy_budget`), read by `PotentialCalculator`. Only two biomes in 26.2
-#     set one (soul_sand_valley and warped_forest, both Nether), and both are
-#     emitted here anyway: a biome with no cost is absent, which is exactly how
-#     `getMobSpawnCost` answers null.
-#
-# Every entity name is cross-checked against the protocol's entity-type id list
-# in the decompiled `EntityTypeIds.java` (so a typo or a rename is a data
-# mismatch that fails the generation) and *reported* against the mob table
-# (src/world/mob_table.h): the mobile set this engine can create is a handful of
-# hand-written rows, so the header prints how many of the table's entries are
-# reachable today. That number is the honest denominator for what natural
-# spawning can produce, and it moves on its own as mobs are added to the table.
-#
-# Regenerate with:
-#   python3 tools/gen_biome_spawn_table.py
-#
-# Usage: gen_biome_spawn_table.py [--biomes DIR] [--ids FILE] [--mobs FILE]
-#                                 [--tsv FILE] [--header FILE]
+"""Build spawn tables from the installed 26.2 datapack and local entity metadata."""
 
 import argparse
 import json
 import pathlib
 import re
 import sys
+
+from installed_pack import installed_pack
 
 # `MobCategory.values()` order. The generated enum is this list, and
 # `SPAWNING_CATEGORIES` (MISC excluded) is derived from it at runtime.
@@ -55,20 +27,11 @@ def enum_name(category: str) -> str:
     return "kSpawn" + "".join(part.capitalize() for part in category.split("_"))
 
 
-def entity_registry(ids_java: pathlib.Path) -> set:
-    """Every `minecraft:entity_type` name vanilla registers.
-
-    `EntityTypeIds.java` is where the protocol names live (one
-    `create("zombie")` per type, in registration order, which is also the id
-    order the wire uses), so a name in the biome data pack that is not in this
-    set is a typo or a rename — the same provenance check the other generators
-    run against their registries.
-    """
-    text = ids_java.read_text(encoding="utf-8")
-    names = set(re.findall(r'EntityTypeIds\.create\("([a-z0-9_]+)"\)', text))
-    if len(names) < 100:
-        raise SystemExit(f"only {len(names)} entity type ids found in {ids_java}")
-    return {"minecraft:" + name for name in names}
+def entity_registry(path: pathlib.Path) -> set:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or not lines[0].startswith("id\tname\t"):
+        raise SystemExit(f"Expected entity type metadata in {path}")
+    return {line.split("\t")[1] for line in lines[1:] if line}
 
 
 def mob_table_names(path: pathlib.Path) -> set:
@@ -212,14 +175,9 @@ def write_header(path: pathlib.Path, rows, costs, known_mobs: set, reachable_row
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--biomes", type=pathlib.Path,
-                        default=pathlib.Path(
-                            "data/vanilla/26.2/data/minecraft/worldgen/biome"),
-                        help="the worldgen biome data pack directory")
     parser.add_argument("--ids", type=pathlib.Path,
-                        default=pathlib.Path(
-                            "build/_decomp/net/minecraft/world/entity/EntityTypeIds.java"),
-                        help="the decompiled entity-type id list")
+                        default=pathlib.Path("data/vanilla/26.2/entity_types.tsv"),
+                        help="entity type compatibility table")
     parser.add_argument("--mobs", type=pathlib.Path,
                         default=pathlib.Path("src/world/mob_table.h"),
                         help="the hand-written mob stat table")
@@ -229,9 +187,8 @@ def main():
                         default=pathlib.Path("src/world/biome_spawn_table.h"))
     args = parser.parse_args()
 
-    if not args.biomes.is_dir():
-        raise SystemExit(f"no biome data pack at {args.biomes}")
-    rows, costs = build(args.biomes)
+    biomes_dir = installed_pack() / "worldgen/biome"
+    rows, costs = build(biomes_dir)
     if not rows:
         raise SystemExit("no spawner entries found: is the data pack present?")
 
@@ -244,7 +201,7 @@ def main():
     known = mob_table_names(args.mobs)
     reachable = [row for row in rows if row[2] in known]
     reachable_biomes = len({row[0] for row in reachable})
-    biomes = len(list(args.biomes.glob("*.json")))
+    biomes = len(list(biomes_dir.glob("*.json")))
 
     write_tsv(args.tsv, rows, costs)
     write_header(args.header, rows, costs, known, len(reachable), reachable_biomes, biomes)

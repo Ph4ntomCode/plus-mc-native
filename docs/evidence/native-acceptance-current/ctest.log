@@ -1,0 +1,123 @@
+Test project /Users/zaid/other projects/plus-mc/build-13b
+      Start 269: plugin-load
+      Start 171: mod-package
+      Start 152: plugin-loader
+ 1/55 Test #152: plugin-loader .........................   Passed    2.97 sec
+      Start  85: native-acceptance-report
+ 2/55 Test  #85: native-acceptance-report ..............   Passed    0.62 sec
+      Start 107: plugin-dispatch-benchmark
+ 3/55 Test #107: plugin-dispatch-benchmark .............   Passed    1.28 sec
+      Start  84: plugin-abi
+ 4/55 Test  #84: plugin-abi ............................   Passed    0.72 sec
+      Start 178: launcher-flows
+ 5/55 Test #171: mod-package ...........................   Passed    5.63 sec
+      Start 101: plugin-config-roundtrip
+ 6/55 Test #101: plugin-config-roundtrip ...............   Passed    0.26 sec
+      Start 102: plugin-config-retirement
+ 7/55 Test #102: plugin-config-retirement ..............   Passed    0.19 sec
+      Start 200: wasm-component-run
+ 8/55 Test #200: wasm-component-run ....................   Passed    0.88 sec
+      Start  86: native-ci-gate-report
+ 9/55 Test  #86: native-ci-gate-report .................   Passed    0.45 sec
+      Start 174: mods-advert
+10/55 Test #174: mods-advert ...........................   Passed    3.91 sec
+      Start 177: launcher
+11/55 Test #178: launcher-flows ........................   Passed    7.63 sec
+      Start 153: plugin-registration-lifecycle
+12/55 Test #153: plugin-registration-lifecycle .........   Passed    0.03 sec
+      Start  94: plugin-permission
+13/55 Test  #94: plugin-permission .....................   Passed    0.29 sec
+      Start  98: plugin-async-unload-isolation
+14/55 Test  #98: plugin-async-unload-isolation .........   Passed    0.19 sec
+      Start 170: plugin-seeds
+15/55 Test #170: plugin-seeds ..........................   Passed    0.26 sec
+      Start 154: plugin-inflight-lifecycle
+16/55 Test #154: plugin-inflight-lifecycle .............   Passed    0.02 sec
+      Start  87: native-toolchain
+17/55 Test  #87: native-toolchain ......................   Passed    0.12 sec
+      Start 103: plugin-manifest-api
+18/55 Test #103: plugin-manifest-api ...................   Passed    0.05 sec
+      Start  91: inventory-save
+19/55 Test  #91: inventory-save ........................   Passed    0.04 sec
+      Start 106: plugin-lifecycle-dependency-recheck
+20/55 Test #106: plugin-lifecycle-dependency-recheck ...   Passed    0.03 sec
+      Start 105: plugin-enable-failure
+21/55 Test #105: plugin-enable-failure .................   Passed    0.02 sec
+      Start  97: plugin-scheduler-ownership
+22/55 Test  #97: plugin-scheduler-ownership ............   Passed    0.02 sec
+      Start 100: plugin-scheduler-command
+23/55 Test #100: plugin-scheduler-command ..............   Passed    0.01 sec
+      Start  95: plugin-async-context
+24/55 Test  #95: plugin-async-context ..................   Passed    0.02 sec
+      Start  96: plugin-scheduler-cancel
+25/55 Test  #96: plugin-scheduler-cancel ...............   Passed    0.01 sec
+      Start  99: plugin-event-envelope
+26/55 Test  #99: plugin-event-envelope .................   Passed    0.02 sec
+      Start  92: plugin-command-tree
+27/55 Test  #92: plugin-command-tree ...................   Passed    0.01 sec
+      Start 104: plugin-entity-visitor-contract
+28/55 Test #104: plugin-entity-visitor-contract ........   Passed    0.01 sec
+      Start  93: plugin-stack
+29/55 Test  #93: plugin-stack ..........................   Passed    0.06 sec
+      Start   1: plugin-api-contract
+30/55 Test   #1: plugin-api-contract ...................   Passed    0.01 sec
+      Start  90: config-document
+31/55 Test  #90: config-document .......................   Passed    0.01 sec
+      Start   2: plugin-write-contract
+32/55 Test   #2: plugin-write-contract .................   Passed    0.01 sec
+      Start  13: item-stack-read
+33/55 Test  #13: item-stack-read .......................   Passed    0.01 sec
+      Start   3: mod-package-install
+34/55 Test   #3: mod-package-install ...................   Passed    0.02 sec
+      Start  89: native-sdk
+35/55 Test  #89: native-sdk ............................   Passed    0.00 sec
+      Start  88: native-sdk-docs
+36/55 Test  #88: native-sdk-docs .......................   Passed    0.27 sec
+37/55 Test #177: launcher ..............................   Passed    3.90 sec
+38/55 Test #269: plugin-load ...........................   Passed  154.69 sec
+      Start 166: plugin-native-permissions-live
+39/55 Test #166: plugin-native-permissions-live ........   Passed   95.41 sec
+      Start 173: native-frost
+40/55 Test #173: native-frost ..........................   Passed   45.02 sec
+      Start 164: plugin-native-reload-preflight
+41/55 Test #164: plugin-native-reload-preflight ........   Passed   25.38 sec
+      Start 157: plugin-native-player-damage
+42/55 Test #157: plugin-native-player-damage ...........   Passed   22.13 sec
+      Start 156: plugin-native-command-tree
+43/55 Test #156: plugin-native-command-tree ............   Passed   21.10 sec
+      Start 158: native-stack
+44/55 Test #158: native-stack ..........................   Passed   17.58 sec
+      Start 162: plugin-native-worker
+45/55 Test #162: plugin-native-worker ..................   Passed   10.74 sec
+      Start 159: native-sdk-install
+46/55 Test #159: native-sdk-install ....................   Passed    7.29 sec
+      Start 163: plugin-native-multi
+47/55 Test #163: plugin-native-multi ...................   Passed    7.79 sec
+      Start 168: plugin-native-item-use
+48/55 Test #168: plugin-native-item-use ................   Passed    6.95 sec
+      Start 161: plugin-native-worker-smoke
+49/55 Test #161: plugin-native-worker-smoke ............   Passed    6.69 sec
+      Start 165: plugin-native-data-persistence
+50/55 Test #165: plugin-native-data-persistence ........   Passed    6.19 sec
+      Start 172: mod-package-persistence
+51/55 Test #172: mod-package-persistence ...............   Passed    6.35 sec
+      Start 167: plugin-native-player-op-level-live
+52/55 Test #167: plugin-native-player-op-level-live ....   Passed    5.78 sec
+      Start 160: plugin-native-cross-compiler
+53/55 Test #160: plugin-native-cross-compiler ..........   Passed    4.12 sec
+      Start 169: plugin-native-consumable-use
+54/55 Test #169: plugin-native-consumable-use ..........   Passed    4.10 sec
+      Start 155: plugin-c-abi
+55/55 Test #155: plugin-c-abi ..........................   Passed    0.41 sec
+
+100% tests passed, 0 tests failed out of 55
+
+Label Time Summary:
+abi            =   4.53 sec*proc (2 tests)
+benchmark      =   1.28 sec*proc (1 test)
+integration    = 292.60 sec*proc (16 tests)
+native         = 294.58 sec*proc (39 tests)
+plugin         = 225.51 sec*proc (25 tests)
+static         =  26.94 sec*proc (34 tests)
+
+Total Test time (real) = 447.73 sec
