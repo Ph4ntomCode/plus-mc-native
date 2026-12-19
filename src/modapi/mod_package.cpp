@@ -69,12 +69,11 @@ bool ends_with(const std::string& text, const std::string& suffix) {
 }
 
 bool read_file(const fs::path& path, std::vector<uint8_t>* out, std::string* error) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
+  std::error_code ec;
+  if (!detail::portable_read_file(path, out, ec)) {
     *error = "cannot read " + path.string();
     return false;
   }
-  out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   return true;
 }
 
@@ -534,46 +533,37 @@ std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& re
 bool preserve_plugin_data(const fs::path& destination, const fs::path& temporary,
                           std::string* error) {
   std::error_code ec;
-  const fs::file_status destination_status = fs::symlink_status(destination, ec);
-  if (ec == std::errc::no_such_file_or_directory) {
-    ec.clear();
-    return true;
-  }
-  if (ec) {
+  detail::PortablePathStatus destination_status;
+  if (!detail::portable_path_status(destination, &destination_status, ec)) {
     *error = "cannot inspect existing package data: " + ec.message();
     return false;
   }
+  if (!destination_status.exists)
+    return true;
   // A cache entry should be an ordinary directory. Do not follow a replacement
   // target symlink while reading mutable state from it.
-  if (fs::is_symlink(destination_status) || !fs::is_directory(destination_status))
+  if (destination_status.symlink || !destination_status.directory)
     return true;
 
   const fs::path source_data = destination / "data";
-  const fs::file_status source_status = fs::symlink_status(source_data, ec);
-  if (ec == std::errc::no_such_file_or_directory) {
-    ec.clear();
-    return true;
-  }
-  if (ec) {
+  detail::PortablePathStatus source_status;
+  if (!detail::portable_path_status(source_data, &source_status, ec)) {
     *error = "cannot inspect existing plugin data: " + ec.message();
     return false;
   }
-  if (!fs::exists(source_status))
+  if (!source_status.exists)
     return true;
-  if (fs::is_symlink(source_status) || !fs::is_directory(source_status)) {
+  if (source_status.symlink || !source_status.directory) {
     *error = "existing plugin data path is not a regular directory: " + source_data.string();
     return false;
   }
 
   const fs::path staged_data = temporary / "data";
-  fs::remove_all(staged_data, ec);
-  if (ec) {
+  if (!detail::portable_remove_all(staged_data, ec)) {
     *error = "cannot replace staged plugin data: " + ec.message();
     return false;
   }
-  fs::copy(source_data, staged_data,
-           fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
-  if (ec) {
+  if (!detail::portable_copy_tree(source_data, staged_data, ec)) {
     *error = "cannot preserve plugin data: " + ec.message();
     return false;
   }
@@ -721,12 +711,14 @@ bool expected_marker_for_report(const VerifyReport& report, VerifiedPackageMarke
 bool marker_file_matches(const fs::path& root, const VerifyReport& report, std::string* error) {
   std::error_code ec;
   const fs::path marker_path = root / kVerifiedMarkerName;
-  const fs::file_status status = fs::symlink_status(marker_path, ec);
-  if (ec || !fs::is_regular_file(status) || fs::is_symlink(status)) {
+  detail::PortablePathStatus status;
+  if (!detail::portable_path_status(marker_path, &status, ec) || ec || !status.regular ||
+      status.symlink) {
     *error = "sealed package marker is missing or not a regular file";
     return false;
   }
-  if (fs::file_size(marker_path, ec) > 4096 || ec) {
+  uint64_t marker_size = 0;
+  if (!detail::portable_file_size(marker_path, &marker_size, ec) || ec || marker_size > 4096) {
     *error = "sealed package marker is too large or unreadable";
     return false;
   }
@@ -756,8 +748,9 @@ bool is_mutable_data_path(const std::string& name) {
 bool tree_matches_snapshot(const fs::path& root, const ZipArchive& zip, const VerifyReport& report,
                            bool ignore_data, std::string* error) {
   std::error_code ec;
-  const fs::file_status root_status = fs::symlink_status(root, ec);
-  if (ec || !fs::is_directory(root_status) || fs::is_symlink(root_status)) {
+  detail::PortablePathStatus root_status;
+  if (!detail::portable_path_status(root, &root_status, ec) || ec || !root_status.directory ||
+      root_status.symlink) {
     *error = "cache destination is not a regular directory";
     return false;
   }
@@ -777,8 +770,9 @@ bool tree_matches_snapshot(const fs::path& root, const ZipArchive& zip, const Ve
       return false;
     }
     const fs::path path = (root / fs::path(entry.name)).lexically_normal();
-    const fs::file_status status = fs::symlink_status(path, ec);
-    if (ec || !fs::is_regular_file(status) || fs::is_symlink(status)) {
+    detail::PortablePathStatus status;
+    if (!detail::portable_path_status(path, &status, ec) || ec || !status.regular ||
+        status.symlink) {
       *error = "cached file is missing or not a regular file: " + entry.name;
       return false;
     }
@@ -791,6 +785,39 @@ bool tree_matches_snapshot(const fs::path& root, const ZipArchive& zip, const Ve
     }
     expected_files.insert(path);
   }
+#if defined(_WIN32)
+  const std::function<bool(const fs::path&, const std::string&)> scan_tree =
+      [&](const fs::path& directory, const std::string& relative_directory) -> bool {
+    std::vector<detail::PortableDirectoryEntry> entries;
+    std::error_code scan_ec;
+    if (!detail::portable_list_directory(directory, &entries, scan_ec)) {
+      *error = "cannot scan cache destination: " + scan_ec.message();
+      return false;
+    }
+    for (const detail::PortableDirectoryEntry& entry : entries) {
+      const std::string relative =
+          relative_directory.empty() ? entry.name : relative_directory + "/" + entry.name;
+      if (ignore_data && is_mutable_data_path(relative))
+        continue;
+      const fs::path path = (root / fs::path(relative)).lexically_normal();
+      if (entry.symlink) {
+        *error = "cache destination contains a symlink";
+        return false;
+      }
+      if (entry.directory) {
+        if (!scan_tree(entry.path, relative))
+          return false;
+        continue;
+      }
+      if (expected_files.count(path) == 0) {
+        *error = "cache destination has an unexpected entry: " + relative;
+        return false;
+      }
+    }
+    return true;
+  };
+  return scan_tree(root, "");
+#else
   fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
   if (ec) {
     *error = "cannot scan cache destination: " + ec.message();
@@ -825,6 +852,7 @@ bool tree_matches_snapshot(const fs::path& root, const ZipArchive& zip, const Ve
     }
   }
   return true;
+#endif
 }
 
 bool write_marker_file(const fs::path& root, const VerifyReport& report, std::string* error) {
@@ -836,23 +864,15 @@ bool write_marker_file(const fs::path& root, const VerifyReport& report, std::st
     return false;
   }
   const fs::path temporary = root / ".plusmc-verified.tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      *error = "cannot write sealed package marker";
-      return false;
-    }
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    if (!out) {
-      *error = "cannot finish writing sealed package marker";
-      return false;
-    }
-  }
   std::error_code ec;
+  if (!detail::portable_write_file(temporary, bytes.data(), bytes.size(), ec)) {
+    *error = "cannot write sealed package marker: " + ec.message();
+    return false;
+  }
   detail::rename_package_path(temporary, root / kVerifiedMarkerName, ec);
   if (ec) {
-    fs::remove(temporary, ec);
+    std::error_code ignore;
+    detail::portable_remove(temporary, ignore);
     *error = "cannot publish sealed package marker: " + ec.message();
     return false;
   }
@@ -864,8 +884,11 @@ void remove_stale_extract_staging(const fs::path& destination) {
   const fs::path parent = destination.parent_path().empty() ? fs::path(".")
                                                             : destination.parent_path();
   const std::string prefix = destination.filename().string() + ".extract-tmp-";
-  for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
-    const std::string name = it->path().filename().string();
+  std::vector<detail::PortableDirectoryEntry> entries;
+  if (!detail::portable_list_directory(parent, &entries, ec))
+    return;
+  for (const detail::PortableDirectoryEntry& entry : entries) {
+    const std::string& name = entry.name;
     if (name.rfind(prefix, 0) != 0)
       continue;
     const std::string suffix = name.substr(prefix.size());
@@ -886,9 +909,10 @@ void remove_stale_extract_staging(const fs::path& destination) {
     }
     if (!valid || digits == 0)
       continue;
-    std::error_code status_ec;
-    if (it->is_directory(status_ec) && !it->is_symlink(status_ec))
-      fs::remove_all(it->path(), status_ec);
+    if (entry.directory && !entry.symlink) {
+      std::error_code status_ec;
+      detail::portable_remove_all(entry.path, status_ec);
+    }
   }
 }
 
@@ -1684,10 +1708,6 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
     report.error = "destination must be a non-root directory";
     return report;
   }
-#if defined(_WIN32)
-  normalized_destination = detail::windows_extended_path(normalized_destination);
-#endif
-
   detail::PackageDestinationLock lock;
   if (!lock.acquire(normalized_destination, &report.error)) {
     return report;
@@ -1698,12 +1718,12 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
   remove_stale_extract_staging(normalized_destination);
 
   std::error_code ec;
-  const fs::file_status existing_status = fs::symlink_status(normalized_destination, ec);
-  if (ec && ec != std::errc::no_such_file_or_directory) {
+  detail::PortablePathStatus existing_status;
+  if (!detail::portable_path_status(normalized_destination, &existing_status, ec)) {
     report.error = "cannot inspect extraction destination: " + ec.message();
     return report;
   }
-  const bool destination_exists = fs::exists(existing_status);
+  const bool destination_exists = existing_status.exists;
   if (destination_exists && !options.replace) {
     report.error = "destination already exists: " + normalized_destination.string();
     return report;
@@ -1711,17 +1731,16 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
   // Preserved plugin data must be a regular directory (or absent). Check
   // before cache reuse as well, so a non-directory `data` path is reported as
   // a refresh failure rather than silently accepted as a cache hit.
-  if (options.preserve_data && destination_exists && fs::is_directory(existing_status) &&
-      !fs::is_symlink(existing_status)) {
+  if (options.preserve_data && destination_exists && existing_status.directory &&
+      !existing_status.symlink) {
     std::error_code data_ec;
     const fs::path source_data = normalized_destination / "data";
-    const fs::file_status data_status = fs::symlink_status(source_data, data_ec);
-    if (data_ec && data_ec != std::errc::no_such_file_or_directory) {
+    detail::PortablePathStatus data_status;
+    if (!detail::portable_path_status(source_data, &data_status, data_ec)) {
       report.error = "cannot inspect existing plugin data: " + data_ec.message();
       return report;
     }
-    if (!data_ec && fs::exists(data_status) &&
-        (fs::is_symlink(data_status) || !fs::is_directory(data_status))) {
+    if (data_status.exists && (data_status.symlink || !data_status.directory)) {
       report.error =
           "existing plugin data path is not a regular directory: " + source_data.string();
       return report;
@@ -1749,9 +1768,9 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
     for (const ZipEntry& entry : zip.entries()) {
       const fs::path target = temporary / fs::path(entry.name);
       if (!entry.name.empty() && entry.name.back() == '/') {
-        if (!fs::create_directories(target, ec) && ec) {
+        if (!detail::portable_create_directories(target, ec) && ec) {
           report.error = "cannot create " + target.string() + ": " + ec.message();
-          fs::remove_all(temporary, ec);
+          detail::portable_remove_all(temporary, ec);
           return report;
         }
         continue;
@@ -1759,34 +1778,25 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
       std::vector<uint8_t> bytes;
       if (!zip.read(entry, &bytes, &zip_error)) {
         report.error = zip_error;
-        fs::remove_all(temporary, ec);
+        detail::portable_remove_all(temporary, ec);
         return report;
       }
-      if (!target.parent_path().empty() && !fs::create_directories(target.parent_path(), ec) &&
-          ec) {
+      if (!target.parent_path().empty() &&
+          !detail::portable_create_directories(target.parent_path(), ec) && ec) {
         report.error = "cannot create " + target.parent_path().string() + ": " + ec.message();
-        fs::remove_all(temporary, ec);
+        detail::portable_remove_all(temporary, ec);
         return report;
       }
-      std::ofstream out(target, std::ios::binary | std::ios::trunc);
-      if (!out) {
-        report.error = "cannot write " + target.string();
-        fs::remove_all(temporary, ec);
-        return report;
-      }
-      out.write(reinterpret_cast<const char*>(bytes.data()),
-                static_cast<std::streamsize>(bytes.size()));
-      out.close();
-      if (!out) {
-        report.error = "write failed: " + target.string();
-        fs::remove_all(temporary, ec);
+      if (!detail::portable_write_file(target, bytes.data(), bytes.size(), ec)) {
+        report.error = "cannot write " + target.string() + ": " + ec.message();
+        detail::portable_remove_all(temporary, ec);
         return report;
       }
     }
 
     if (options.test_hook == "extract") {
       report.error = "injected extraction failure";
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
 
@@ -1794,34 +1804,34 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
       std::string preserve_error;
       if (!preserve_plugin_data(normalized_destination, temporary, &preserve_error)) {
         report.error = preserve_error;
-        fs::remove_all(temporary, ec);
+        detail::portable_remove_all(temporary, ec);
         return report;
       }
     }
 
     if (!write_marker_file(temporary, report.verification, &report.error)) {
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
     if (options.test_hook == "marker") {
       report.error = "injected marker failure";
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
     std::string staged_error;
     if (!tree_matches_snapshot(temporary, zip, report.verification, true, &staged_error)) {
       report.error = "staged extraction failed verification: " + staged_error;
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
     if (options.test_hook == "publish") {
       report.error = "injected publish failure";
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
     if (!detail::install_package_path(temporary, normalized_destination, options.replace,
                                       &report.error)) {
-      fs::remove_all(temporary, ec);
+      detail::portable_remove_all(temporary, ec);
       return report;
     }
     report.extracted = true;
@@ -1829,7 +1839,7 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
   } catch (const std::exception& e) {
     if (!temporary.empty()) {
       std::error_code cleanup;
-      fs::remove_all(temporary, cleanup);
+      detail::portable_remove_all(temporary, cleanup);
     }
     report.error = std::string("extraction failed: ") + e.what();
     return report;
