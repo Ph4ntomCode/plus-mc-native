@@ -35,6 +35,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <accctrl.h>
 #include <aclapi.h>
 #else
 #include <cerrno>

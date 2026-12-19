@@ -56,6 +56,7 @@ static void enable(void*) {
 static void spawn_child() {
 #ifdef _WIN32
   std::string command = std::string("\"") + CHILD_EXE + "\" \"" + CHILD_PID_FILE + "\"";
+  for (char& c : command) if (c == '/') c = '\\';
   STARTUPINFOA si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
@@ -161,6 +162,10 @@ def pid_alive(pid):
         import ctypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return False
@@ -212,6 +217,10 @@ def kill_pid(pid):
         import ctypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         handle = kernel32.OpenProcess(0x0001, False, pid)  # PROCESS_TERMINATE
         if handle:
             try:
@@ -295,7 +304,10 @@ def main():
     hooks = flag == "--hooks"
     if smoke or hooks:
         server = Path(sys.argv[1]).resolve()
-        compiler = Path(sys.argv[3]).resolve()
+        # Do not resolve the compiler path: `/usr/bin/clang++` can be a symlink
+        # to `clang`, and clang only links libstdc++ when argv[0] keeps the
+        # `++` driver name. Resolving it breaks standalone C++ child builds.
+        compiler = Path(sys.argv[3]).absolute()
         data = None
     else:
         server, data, compiler = (Path(x).resolve() for x in sys.argv[1:])

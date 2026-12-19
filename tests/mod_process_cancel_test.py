@@ -25,6 +25,10 @@ def pid_alive(pid: int) -> bool:
         import ctypes
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         process_query_limited_information = 0x1000
         still_active = 259
         handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
@@ -63,6 +67,21 @@ def wait_dead(pid: int, timeout=3.0) -> bool:
 
 def read_pids(path: Path):
     return [int(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def wait_for_pids(paths, timeout=10.0):
+    """Wait until every pid file is non-empty and fully written."""
+    deadline = time.time() + timeout
+    last_error = None
+    while time.time() < deadline:
+        try:
+            groups = [read_pids(path) for path in paths]
+            if all(groups):
+                return groups
+        except (OSError, ValueError) as error:
+            last_error = error
+        time.sleep(0.02)
+    raise AssertionError(f"pid files were not written in time: {paths}: {last_error}")
 
 
 def main_posix(cli, repo):
@@ -217,11 +236,7 @@ def main_windows(cli, repo):
         proc = subprocess.Popen(base_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=env,
                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-        deadline = time.time() + 10
-        while (not cancel_child.exists() or not cancel_direct.exists()) and time.time() < deadline:
-            time.sleep(0.05)
-        assert cancel_child.exists() and cancel_direct.exists(), "fake compiler never started"
-        pids = read_pids(cancel_child) + read_pids(cancel_direct)
+        pids = wait_for_pids([cancel_child, cancel_direct])
         proc.send_signal(signal.CTRL_BREAK_EVENT)
         try:
             stdout, stderr = proc.communicate(timeout=10)
@@ -233,7 +248,7 @@ def main_windows(cli, repo):
         assert proc.returncode != 0, output
         assert "command cancelled" in output, output
         assert "plusmc fake cmake partial output" in output, output
-        for pid in pids:
+        for pid in pids[0] + pids[1]:
             assert wait_dead(pid), f"cancelled Windows process {pid} survived"
         print("PASS Windows CTRL_BREAK cancels job tree")
 

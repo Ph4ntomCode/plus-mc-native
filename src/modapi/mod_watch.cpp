@@ -56,9 +56,7 @@ bool ProjectWatchState::scan(ProjectWatchStats* stats, std::string* error) {
       const fs::path relative = path.lexically_relative(item);
       if (relative.empty())
         continue;
-      const std::string native = relative.native();
-      const std::string parent = std::string("..") + fs::path::preferred_separator;
-      if (native != ".." && native.rfind(parent, 0) != 0)
+      if (*relative.begin() != fs::path(".."))
         return true;
     }
     const fs::path relative = path.lexically_relative(root_);

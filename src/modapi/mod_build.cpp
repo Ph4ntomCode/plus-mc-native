@@ -344,7 +344,7 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
     SetEnvironmentVariableW(wide_name.c_str(), widen(value).c_str());
   }
   PROCESS_INFORMATION process{};
-  DWORD creation_flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
+  DWORD creation_flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED;
   if (attribute_list_ready)
     creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
   const BOOL created = CreateProcessW(
@@ -423,6 +423,10 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
     drain_available();
     if (!exited && WaitForSingleObject(process.hProcess, 20) == WAIT_OBJECT_0) {
       exited = true;
+      // CTRL_BREAK can terminate the direct child at the same moment the host
+      // records cancellation; keep the cancellation classification.
+      if (g_build_cancel_requested != 0)
+        result->cancelled = true;
       // A descendant inside the job may flush output just after the direct
       // child exits. Drain for a short quiet window, then terminate the whole
       // job so no descendant survives and drain once more.
@@ -468,12 +472,12 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
   result->output = std::move(output);
   result->exit_code = static_cast<int>(exit_code);
   if (result->timed_out) {
-    *error = "command timed out after " + std::to_string(timeout_ms) + " ms:\\n" +
+    *error = "command timed out after " + std::to_string(timeout_ms) + " ms:\n" +
              tail_of(result->output, kProcessOutputTail);
     return false;
   }
   if (result->cancelled) {
-    *error = "command cancelled:\\n" + tail_of(result->output, kProcessOutputTail);
+    *error = "command cancelled:\n" + tail_of(result->output, kProcessOutputTail);
     return false;
   }
   return true;

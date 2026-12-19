@@ -14,6 +14,8 @@
 #include <thread>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <process.h>
 #include <windows.h>
 #else
@@ -111,6 +113,11 @@ void spawn_child(const char* executable, int level) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+  // Emit exact hex-decoded bytes instead of CRT text-mode CRLF translation.
+  _setmode(_fileno(stdout), _O_BINARY);
+  _setmode(_fileno(stderr), _O_BINARY);
+#endif
   const bool child = argc > 1 && std::strcmp(argv[1], "--child") == 0;
   const int level = child && argc > 2 ? std::atoi(argv[2]) : 0;
   const long chain_depth = env_long("PLUSMC_FAKE_TOOL_CHAIN_DEPTH", 0);

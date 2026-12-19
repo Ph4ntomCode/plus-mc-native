@@ -109,7 +109,8 @@ def extended(path: Path) -> Path:
 
 
 def leftovers(destination: Path):
-    parent = destination.parent
+    # The extended prefix is required when the destination path exceeds MAX_PATH.
+    parent = extended(destination).parent
     found = []
     if not parent.exists():
         return found
@@ -209,6 +210,9 @@ def main():
         assert info["id"] == "org.test.win.new", info
         assert (long_ext / "data" / "state.bin").read_bytes() == b"runtime-state"
         assert not leftovers(long_destination), leftovers(long_destination)
+        # Remove the >MAX_PATH subtree through its extended path so the short-path
+        # TemporaryDirectory cleanup does not have to walk it.
+        shutil.rmtree(extended(root / ("long_" + "a" * 70)))
         print("PASS Windows long-path extraction and replace")
 
         # A loaded DLL inside the cache locks the directory on Windows: replacing
