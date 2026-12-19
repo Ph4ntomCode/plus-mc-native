@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdint>
@@ -480,11 +481,21 @@ private:
 #if defined(_WIN32)
     auto* bytes = static_cast<std::uint8_t*>(dst);
     std::size_t done = 0;
+    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (event == nullptr)
+      return false;
+    struct EventGuard {
+      HANDLE handle;
+      ~EventGuard() {
+        CloseHandle(handle);
+      }
+    } guard{event};
     while (done < size) {
       const std::uint64_t position = offset + done;
       if (position > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         return false;
       OVERLAPPED overlapped{};
+      overlapped.hEvent = event;
       overlapped.Offset = static_cast<DWORD>(position & 0xFFFFFFFFull);
       overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
       const DWORD want = static_cast<DWORD>(
