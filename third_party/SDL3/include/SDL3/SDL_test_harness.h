@@ -48,31 +48,32 @@ extern "C" {
 #define TEST_DISABLED 0
 
 /* ! Definition of all the possible test return values of the test case method */
-#define TEST_ABORTED        -1
-#define TEST_STARTED         0
-#define TEST_COMPLETED       1
-#define TEST_SKIPPED         2
+#define TEST_ABORTED   -1
+#define TEST_STARTED   0
+#define TEST_COMPLETED 1
+#define TEST_SKIPPED   2
 
 /* ! Definition of all the possible test results for the harness */
-#define TEST_RESULT_PASSED              0
-#define TEST_RESULT_FAILED              1
-#define TEST_RESULT_NO_ASSERT           2
-#define TEST_RESULT_SKIPPED             3
-#define TEST_RESULT_SETUP_FAILURE       4
+#define TEST_RESULT_PASSED        0
+#define TEST_RESULT_FAILED        1
+#define TEST_RESULT_NO_ASSERT     2
+#define TEST_RESULT_SKIPPED       3
+#define TEST_RESULT_SETUP_FAILURE 4
 
 /* !< Function pointer to a test case setup function (run before every test) */
-typedef void (SDLCALL *SDLTest_TestCaseSetUpFp)(void **arg);
+typedef void(SDLCALL *SDLTest_TestCaseSetUpFp)(void **arg);
 
 /* !< Function pointer to a test case function */
-typedef int (SDLCALL *SDLTest_TestCaseFp)(void *arg);
+typedef int(SDLCALL *SDLTest_TestCaseFp)(void *arg);
 
 /* !< Function pointer to a test case teardown function (run after every test) */
-typedef void  (SDLCALL *SDLTest_TestCaseTearDownFp)(void *arg);
+typedef void(SDLCALL *SDLTest_TestCaseTearDownFp)(void *arg);
 
 /*
  * Holds information about a single test case.
  */
-typedef struct SDLTest_TestCaseReference {
+typedef struct SDLTest_TestCaseReference
+{
     /* !< Func2Stress */
     SDLTest_TestCaseFp testCase;
     /* !< Short name (or function name) "Func2Stress" */
@@ -86,7 +87,8 @@ typedef struct SDLTest_TestCaseReference {
 /*
  * Holds information about a test suite (multiple test cases).
  */
-typedef struct SDLTest_TestSuiteReference {
+typedef struct SDLTest_TestSuiteReference
+{
     /* !< "PlatformSuite" */
     const char *name;
     /* !< The function that is run before each test. NULL skips. */
@@ -97,7 +99,6 @@ typedef struct SDLTest_TestSuiteReference {
     SDLTest_TestCaseTearDownFp testTearDown;
 } SDLTest_TestSuiteReference;
 
-
 /*
  * Generates a random run seed string for the harness. The generated seed
  * will contain alphanumeric characters (0-9A-Z).
@@ -107,7 +108,7 @@ typedef struct SDLTest_TestSuiteReference {
  *
  * \returns A null-terminated seed string and equal to the in put buffer on success, NULL on failure
  */
-char * SDLCALL SDLTest_GenerateRunSeed(char *buffer, int length);
+char *SDLCALL SDLTest_GenerateRunSeed(char *buffer, int length);
 
 /*
  * Holds information about the execution of test suites.
@@ -123,7 +124,7 @@ typedef struct SDLTest_TestSuiteRunner SDLTest_TestSuiteRunner;
  *
  * \returns the test run result: 0 when all tests passed, 1 if any tests failed.
  */
-SDLTest_TestSuiteRunner * SDLCALL SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *state, SDLTest_TestSuiteReference *testSuites[]);
+SDLTest_TestSuiteRunner *SDLCALL SDLTest_CreateTestSuiteRunner(SDLTest_CommonState *state, SDLTest_TestSuiteReference *testSuites[]);
 
 /*
  * Destroy a test suite runner.

@@ -11,16 +11,102 @@ import sys
 import tempfile
 from pathlib import Path
 
-from launcher_test import client_pack, CountingHandler, HOST, serve, start_server, stop_server, wait_listening
+from launcher_test import client_pack, CountingHandler, DATA, HOST, serve, start_server, stop_server, wait_listening
 from mod_package_test import host_target, make_key, run, verify
 from launcher_flows_test import package_for
 from world_mesh_test import make_install, run_client
+import wire_client as wire
+
+
+BIOMES = """minecraft:badlands
+minecraft:bamboo_jungle
+minecraft:basalt_deltas
+minecraft:beach
+minecraft:birch_forest
+minecraft:cherry_grove
+minecraft:cold_ocean
+minecraft:crimson_forest
+minecraft:dappled_forest
+minecraft:dark_forest
+minecraft:deep_cold_ocean
+minecraft:deep_dark
+minecraft:deep_frozen_ocean
+minecraft:deep_lukewarm_ocean
+minecraft:deep_ocean
+minecraft:desert
+minecraft:dripstone_caves
+minecraft:end_barrens
+minecraft:end_highlands
+minecraft:end_midlands
+minecraft:eroded_badlands
+minecraft:flower_forest
+minecraft:forest
+minecraft:frozen_ocean
+minecraft:frozen_peaks
+minecraft:frozen_river
+minecraft:grove
+minecraft:ice_spikes
+minecraft:jagged_peaks
+minecraft:jungle
+minecraft:lukewarm_ocean
+minecraft:lush_caves
+minecraft:mangrove_swamp
+minecraft:meadow
+minecraft:mushroom_fields
+minecraft:nether_wastes
+minecraft:ocean
+minecraft:old_growth_birch_forest
+minecraft:old_growth_pine_taiga
+minecraft:old_growth_spruce_taiga
+minecraft:pale_garden
+minecraft:plains
+minecraft:river
+minecraft:savanna
+minecraft:savanna_plateau
+minecraft:small_end_islands
+minecraft:snowy_beach
+minecraft:snowy_plains
+minecraft:snowy_slopes
+minecraft:snowy_taiga
+minecraft:soul_sand_valley
+minecraft:sparse_jungle
+minecraft:stony_peaks
+minecraft:stony_shore
+minecraft:sulfur_caves
+minecraft:sunflower_plains
+minecraft:swamp
+minecraft:taiga
+minecraft:the_end
+minecraft:the_void
+minecraft:warm_ocean
+minecraft:warped_forest
+minecraft:windswept_forest
+minecraft:windswept_gravelly_hills
+minecraft:windswept_hills
+minecraft:windswept_savanna
+minecraft:wooded_badlands
+"""
+
+
+def minimal_data_root(root: Path) -> Path:
+    data = root / "vanilla"
+    version = data / "26.3"
+    registries = version / "clientconfig" / "registries"
+    registries.mkdir(parents=True)
+    (registries / "worldgen_biome.txt").write_text(BIOMES)
+    (version / "version.json").write_text(json.dumps({
+        "id": "26.3", "name": "26.3", "world_version": 1,
+        "protocol_version": 777, "stable": True,
+    }) + "\n")
+    return data
+
 
 
 def main():
     cli, greeter, server, engine, driver, client = (Path(arg).resolve() for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="plusmc-desktop-") as folder:
         root = Path(folder)
+        data_root = DATA if wire.vanilla_data_ready(DATA) else minimal_data_root(root)
         target = host_target(cli)
         private, public = make_key(cli, root, "author")
         key = root / "player's trusted key.pem"
@@ -79,18 +165,20 @@ def main():
         write_catalog(revoked_catalog, revoked_authors=[author])
         try:
             proc, log = start_server(server, root / "config", mods, public, "--mods-required",
-                                     "--mods-url", f"http://{HOST}:{http_port}/addon.pmcmod")
+                                     "--mods-url", f"http://{HOST}:{http_port}/addon.pmcmod",
+                                     data=data_root)
             try:
                 port = wait_listening(proc, log)
                 optional, optional_log = start_server(
                     server, root / "optional", mods, public, "--mods-url",
-                    f"http://{HOST}:{http_port}/addon.pmcmod")
+                    f"http://{HOST}:{http_port}/addon.pmcmod", data=data_root)
                 changed_proc = changed_log = None
                 try:
                     optional_port = wait_listening(optional, optional_log)
                     changed_proc, changed_log = start_server(
                         server, root / "changed-config", changed_mods, public, "--mods-required",
-                        "--mods-url", f"http://{HOST}:{changed_http_port}/changed.pmcmod")
+                        "--mods-url", f"http://{HOST}:{changed_http_port}/changed.pmcmod",
+                        data=data_root)
                     changed_port = wait_listening(changed_proc, changed_log)
                     changed_profile = root / "player's cache" / f"{HOST}_{changed_port}"
                     changed_profile.mkdir(parents=True, exist_ok=True)
@@ -128,4 +216,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

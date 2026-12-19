@@ -293,10 +293,36 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
   result->started = true;
   std::string output;
   char buffer[4096];
-  DWORD read = 0;
-  while (ReadFile(read_handle, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
-    if (output.size() + read <= kMaxCommandOutput)
-      output.append(buffer, read);
+  // Do not block on pipe EOF: a grandchild can inherit the write handle and
+  // outlive the command (for example a persistent linker helper). Pump the
+  // available bytes while the child runs, then stop once the child exits.
+  auto drain_available = [&]() {
+    bool read_any = false;
+    for (;;) {
+      DWORD available = 0;
+      if (!PeekNamedPipe(read_handle, nullptr, 0, nullptr, &available, nullptr) || available == 0)
+        return read_any;
+      const DWORD request = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer)));
+      DWORD read = 0;
+      if (!ReadFile(read_handle, buffer, request, &read, nullptr) || read == 0)
+        return read_any;
+      if (output.size() < kMaxCommandOutput) {
+        const std::size_t room = kMaxCommandOutput - output.size();
+        output.append(buffer, std::min<std::size_t>(read, room));
+      }
+      read_any = true;
+    }
+  };
+  for (;;) {
+    if (drain_available())
+      continue;
+    const DWORD wait = WaitForSingleObject(process.hProcess, 20);
+    if (wait == WAIT_OBJECT_0) {
+      drain_available();
+      break;
+    }
+    if (wait == WAIT_FAILED)
+      break;
   }
   CloseHandle(read_handle);
   WaitForSingleObject(process.hProcess, INFINITE);
@@ -1280,11 +1306,13 @@ bool build_rust_target(BuildContext& context, const TargetInfo& target, const fs
                        BuildResult* result, std::string* error) {
   const fs::path manifest_path = context.project.root / "Cargo.toml";
   std::map<std::string, std::string> environment;
-  // A Windows host building the windows-gnu Rust target may have only an MSVC
-  // Rust toolchain; when Zig is available, route its linker through the same
-  // wrapper used for cross targets. Without Zig, keep the native linker path.
-  const bool host_windows_zig =
-      target.os == "windows" && host_os_name() == "windows" && !context.zig.empty();
+  // A Windows host building the windows-gnu Rust target needs Zig as its
+  // linker only when no native GNU linker is on PATH (for example a host with
+  // only an MSVC Rust toolchain). Prefer the native linker for host builds so
+  // Cargo build scripts use the same proven path as builds without Zig.
+  const bool host_windows_zig = target.os == "windows" && host_os_name() == "windows" &&
+                                !context.zig.empty() && find_in_path("gcc").empty() &&
+                                find_in_path("x86_64-w64-mingw32-gcc").empty();
   if (target.name != context.host_target || host_windows_zig) {
     fs::path wrapper;
     if (!make_zig_linker_wrapper(context, target, &wrapper, error))

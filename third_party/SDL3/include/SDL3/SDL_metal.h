@@ -100,9 +100,9 @@ extern SDL_DECLSPEC void SDLCALL SDL_Metal_DestroyView(SDL_MetalView view);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC void * SDLCALL SDL_Metal_GetLayer(SDL_MetalView view);
+extern SDL_DECLSPEC void *SDLCALL SDL_Metal_GetLayer(SDL_MetalView view);
 
-/* @} *//* Metal support functions */
+/* @} */ /* Metal support functions */
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

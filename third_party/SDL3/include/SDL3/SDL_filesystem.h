@@ -44,8 +44,8 @@
 #ifndef SDL_filesystem_h_
 #define SDL_filesystem_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 
@@ -98,7 +98,7 @@ extern "C" {
  *
  * \sa SDL_GetPrefPath
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetBasePath(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetBasePath(void);
 
 /**
  * Get the user-and-app-specific path where files can be written.
@@ -161,7 +161,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetBasePath(void);
  *
  * \sa SDL_GetBasePath
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_GetPrefPath(const char *org, const char *app);
+extern SDL_DECLSPEC char *SDLCALL SDL_GetPrefPath(const char *org, const char *app);
 
 /**
  * The type of the OS-provided default folder for a specific purpose.
@@ -233,8 +233,7 @@ typedef enum SDL_Folder
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetUserFolder(SDL_Folder folder);
-
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetUserFolder(SDL_Folder folder);
 
 /* Abstract filesystem interface */
 
@@ -266,11 +265,11 @@ typedef enum SDL_PathType
  */
 typedef struct SDL_PathInfo
 {
-    SDL_PathType type;      /**< the path type */
-    Uint64 size;            /**< the file size in bytes */
-    SDL_Time create_time;   /**< the time when the path was created */
-    SDL_Time modify_time;   /**< the last time the path was modified */
-    SDL_Time access_time;   /**< the last time the path was read */
+    SDL_PathType type;    /**< the path type */
+    Uint64 size;          /**< the file size in bytes */
+    SDL_Time create_time; /**< the time when the path was created */
+    SDL_Time modify_time; /**< the last time the path was modified */
+    SDL_Time access_time; /**< the last time the path was read */
 } SDL_PathInfo;
 
 /**
@@ -312,9 +311,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_CreateDirectory(const char *path);
  */
 typedef enum SDL_EnumerationResult
 {
-    SDL_ENUM_CONTINUE,   /**< Value that requests that enumeration continue. */
-    SDL_ENUM_SUCCESS,    /**< Value that requests that enumeration stop, successfully. */
-    SDL_ENUM_FAILURE     /**< Value that requests that enumeration stop, as a failure. */
+    SDL_ENUM_CONTINUE, /**< Value that requests that enumeration continue. */
+    SDL_ENUM_SUCCESS,  /**< Value that requests that enumeration stop, successfully. */
+    SDL_ENUM_FAILURE   /**< Value that requests that enumeration stop, as a failure. */
 } SDL_EnumerationResult;
 
 /**
@@ -341,7 +340,7 @@ typedef enum SDL_EnumerationResult
  *
  * \sa SDL_EnumerateDirectory
  */
-typedef SDL_EnumerationResult (SDLCALL *SDL_EnumerateDirectoryCallback)(void *userdata, const char *dirname, const char *fname);
+typedef SDL_EnumerationResult(SDLCALL *SDL_EnumerateDirectoryCallback)(void *userdata, const char *dirname, const char *fname);
 
 /**
  * Enumerate a directory through a callback function.
@@ -503,7 +502,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetPathInfo(const char *path, SDL_PathInfo 
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char ** SDLCALL SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count);
+extern SDL_DECLSPEC char **SDLCALL SDL_GlobDirectory(const char *path, const char *pattern, SDL_GlobFlags flags, int *count);
 
 /**
  * Get what the system believes is the "current working directory."
@@ -526,7 +525,7 @@ extern SDL_DECLSPEC char ** SDLCALL SDL_GlobDirectory(const char *path, const ch
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC char * SDLCALL SDL_GetCurrentDirectory(void);
+extern SDL_DECLSPEC char *SDLCALL SDL_GetCurrentDirectory(void);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

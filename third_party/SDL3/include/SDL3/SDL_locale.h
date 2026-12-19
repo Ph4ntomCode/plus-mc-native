@@ -34,8 +34,8 @@
 #ifndef SDL_locale_h
 #define SDL_locale_h
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -59,7 +59,7 @@ extern "C" {
  */
 typedef struct SDL_Locale
 {
-    const char *language;  /**< A language name, like "en" for English. */
+    const char *language; /**< A language name, like "en" for English. */
     const char *country;  /**< A country, like "US" for America. Can be NULL. */
 } SDL_Locale;
 
@@ -106,7 +106,7 @@ typedef struct SDL_Locale
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC SDL_Locale ** SDLCALL SDL_GetPreferredLocales(int *count);
+extern SDL_DECLSPEC SDL_Locale **SDLCALL SDL_GetPreferredLocales(int *count);
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

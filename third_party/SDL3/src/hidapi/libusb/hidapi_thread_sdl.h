@@ -176,7 +176,7 @@ static void hidapi_thread_barrier_wait(hidapi_thread_state *state)
 
 typedef struct
 {
-    void *(*func)(void*);
+    void *(*func)(void *);
     void *func_arg;
 
 } RunInputThreadParam;
@@ -184,14 +184,14 @@ typedef struct
 static int RunInputThread(void *param)
 {
     RunInputThreadParam *data = (RunInputThreadParam *)param;
-    void *(*func)(void*) = data->func;
+    void *(*func)(void *) = data->func;
     void *func_arg = data->func_arg;
     SDL_free(data);
     func(func_arg);
     return 0;
 }
 
-static void hidapi_thread_create(hidapi_thread_state *state, void *(*func)(void*), void *func_arg)
+static void hidapi_thread_create(hidapi_thread_state *state, void *(*func)(void *), void *func_arg)
 {
     RunInputThreadParam *param = (RunInputThreadParam *)malloc(sizeof(*param));
     /* Note that the hidapi code didn't check for thread creation failure.

@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import plugin_test
@@ -77,4 +78,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

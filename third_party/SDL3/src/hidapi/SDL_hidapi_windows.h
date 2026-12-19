@@ -49,22 +49,22 @@
 #undef wcsstr
 #undef wcstol
 
-#define calloc      SDL_calloc
-#define free        SDL_free
-#define malloc      SDL_malloc
-#define memcmp      SDL_memcmp
-#define swprintf    SDL_swprintf
-#define towupper    (wchar_t)SDL_toupper
-#define wcscmp      SDL_wcscmp
-#define _wcsdup     SDL_wcsdup
-#define wcslen      SDL_wcslen
-#define wcsncpy     SDL_wcslcpy
-#define wcsstr      SDL_wcsstr
-#define wcstol      SDL_wcstol
+#define calloc   SDL_calloc
+#define free     SDL_free
+#define malloc   SDL_malloc
+#define memcmp   SDL_memcmp
+#define swprintf SDL_swprintf
+#define towupper (wchar_t) SDL_toupper
+#define wcscmp   SDL_wcscmp
+#define _wcsdup  SDL_wcsdup
+#define wcslen   SDL_wcslen
+#define wcsncpy  SDL_wcslcpy
+#define wcsstr   SDL_wcsstr
+#define wcstol   SDL_wcstol
 
 // These functions conflict when linking both SDL and hidapi statically
 #define hid_winapi_descriptor_reconstruct_pp_data SDL_hid_winapi_descriptor_reconstruct_pp_data
-#define hid_winapi_get_container_id SDL_hid_winapi_get_container_id
+#define hid_winapi_get_container_id               SDL_hid_winapi_get_container_id
 
 #undef HIDAPI_H__
 #include "windows/hid.c"

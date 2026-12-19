@@ -600,6 +600,9 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: wasm_server_test.py <plusmc>")
     binary = Path(sys.argv[1]).resolve()
+    data_root = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+    if not wire.require_vanilla_data(data_root):
+        return 77
 
     with tempfile.TemporaryDirectory(prefix="plusmc-wasm-server-") as temporary:
         root = Path(temporary)
@@ -1213,4 +1216,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

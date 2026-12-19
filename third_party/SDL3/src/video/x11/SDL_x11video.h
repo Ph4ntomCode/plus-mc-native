@@ -24,6 +24,7 @@
 #define SDL_x11video_h_
 
 #include "../SDL_sysvideo.h"
+
 #include "../../events/SDL_keymap_c.h"
 
 #include "../../core/linux/SDL_dbus.h"
@@ -39,8 +40,8 @@
 #include "SDL_x11opengl.h"
 #include "SDL_x11settings.h"
 #include "SDL_x11window.h"
-#include "SDL_x11vulkan.h"
 
+#include "SDL_x11vulkan.h"
 // Private display data
 
 struct SDL_VideoData
@@ -67,7 +68,8 @@ struct SDL_VideoData
     bool net_wm;
 
     // Useful atoms
-    struct {
+    struct
+    {
         Atom WM_PROTOCOLS;
         Atom WM_DELETE_WINDOW;
         Atom WM_NAME;

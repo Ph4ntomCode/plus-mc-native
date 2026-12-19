@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wire_client as wire  # noqa: E402
 from protocol_robustness_test import say, system_chats, CHAT_COMMAND  # noqa: E402
 from wasm_server_test import LiveBot  # noqa: E402
 
@@ -99,6 +100,8 @@ def main() -> int:
 
     binary = Path(args.binary).resolve()
     data = Path(args.data).resolve()
+    if not wire.require_vanilla_data(data):
+        return 77
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp)
         proc, log = start(binary, data, config)

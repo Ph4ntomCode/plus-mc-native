@@ -78,7 +78,7 @@
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_DECLSPEC __attribute__ ((visibility("default")))
+#define SDL_DECLSPEC __attribute__((visibility("default")))
 
 /**
  * A macro to set a function's calling conventions.
@@ -163,7 +163,6 @@
  * \since This macro is available since SDL 3.2.0.
  */
 #define SDL_ANALYZER_NORETURN __attribute__((analyzer_noreturn))
-
 
 /**
  * A macro to signal that a case statement without a `break` is intentional.
@@ -327,13 +326,13 @@
 
 /* `restrict` is from C99, but __restrict works with both Visual Studio and GCC. */
 #ifndef SDL_RESTRICT
-#  if defined(restrict) || ((defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)))
-#    define SDL_RESTRICT restrict
-#  elif defined(_MSC_VER) || defined(__GNUC__) || defined(__clang__)
-#    define SDL_RESTRICT __restrict
-#  else
-#    define SDL_RESTRICT
-#  endif
+#if defined(restrict) || ((defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)))
+#define SDL_RESTRICT restrict
+#elif defined(_MSC_VER) || defined(__GNUC__) || defined(__clang__)
+#define SDL_RESTRICT __restrict
+#else
+#define SDL_RESTRICT
+#endif
 #endif
 
 #ifndef SDL_HAS_BUILTIN
@@ -345,38 +344,38 @@
 #endif
 
 #ifndef SDL_DEPRECATED
-#  if defined(__GNUC__) && (__GNUC__ >= 4)  /* technically, this arrived in gcc 3.1, but oh well. */
-#    define SDL_DEPRECATED __attribute__((deprecated))
-#  elif defined(_MSC_VER)
-#    define SDL_DEPRECATED __declspec(deprecated)
-#  else
-#    define SDL_DEPRECATED
-#  endif
+#if defined(__GNUC__) && (__GNUC__ >= 4) /* technically, this arrived in gcc 3.1, but oh well. */
+#define SDL_DEPRECATED __attribute__((deprecated))
+#elif defined(_MSC_VER)
+#define SDL_DEPRECATED __declspec(deprecated)
+#else
+#define SDL_DEPRECATED
+#endif
 #endif
 
 #ifndef SDL_UNUSED
-#  ifdef __GNUC__
-#    define SDL_UNUSED __attribute__((unused))
-#  else
-#    define SDL_UNUSED
-#  endif
+#ifdef __GNUC__
+#define SDL_UNUSED __attribute__((unused))
+#else
+#define SDL_UNUSED
+#endif
 #endif
 
 /* Some compilers use a special export keyword */
 #ifndef SDL_DECLSPEC
-# if defined(SDL_PLATFORM_WINDOWS)
-#  ifdef DLL_EXPORT
-#   define SDL_DECLSPEC __declspec(dllexport)
-#  else
-#   define SDL_DECLSPEC
-#  endif
-# else
-#  if defined(__GNUC__) && __GNUC__ >= 4
-#   define SDL_DECLSPEC __attribute__ ((visibility("default")))
-#  else
-#   define SDL_DECLSPEC
-#  endif
-# endif
+#if defined(SDL_PLATFORM_WINDOWS)
+#ifdef DLL_EXPORT
+#define SDL_DECLSPEC __declspec(dllexport)
+#else
+#define SDL_DECLSPEC
+#endif
+#else
+#if defined(__GNUC__) && __GNUC__ >= 4
+#define SDL_DECLSPEC __attribute__((visibility("default")))
+#else
+#define SDL_DECLSPEC
+#endif
+#endif
 #endif
 
 /* By default SDL uses the C calling convention */
@@ -395,7 +394,7 @@
  */
 #if defined(_MSC_VER) || defined(__MWERKS__) || defined(__BORLANDC__)
 #ifdef _MSC_VER
-#pragma warning(disable: 4103)
+#pragma warning(disable : 4103)
 #endif
 #ifdef __clang__
 #pragma clang diagnostic ignored "-Wpragma-pack"
@@ -405,9 +404,9 @@
 #endif
 #ifdef _WIN64
 /* Use 8-byte alignment on 64-bit architectures, so pointers are aligned */
-#pragma pack(push,8)
+#pragma pack(push, 8)
 #else
-#pragma pack(push,4)
+#pragma pack(push, 4)
 #endif
 #endif /* Compiler needs structure packing set */
 
@@ -415,9 +414,9 @@
 #ifdef __GNUC__
 #define SDL_INLINE __inline__
 #elif defined(_MSC_VER) || defined(__BORLANDC__) || \
-      defined(__DMC__) || defined(__SC__) || \
-      defined(__WATCOMC__) || defined(__LCC__) || \
-      defined(__DECC) || defined(__CC_ARM)
+    defined(__DMC__) || defined(__SC__) ||          \
+    defined(__WATCOMC__) || defined(__LCC__) ||     \
+    defined(__DECC) || defined(__CC_ARM)
 #define SDL_INLINE __inline
 #ifndef __inline__
 #define __inline__ __inline
@@ -433,7 +432,7 @@
 #ifndef SDL_FORCE_INLINE
 #if defined(_MSC_VER) && (_MSC_VER >= 1200)
 #define SDL_FORCE_INLINE __forceinline
-#elif ( (defined(__GNUC__) && (__GNUC__ >= 4)) || defined(__clang__) )
+#elif ((defined(__GNUC__) && (__GNUC__ >= 4)) || defined(__clang__))
 #define SDL_FORCE_INLINE __attribute__((always_inline)) static __inline__
 #else
 #define SDL_FORCE_INLINE static SDL_INLINE
@@ -481,12 +480,14 @@
 #else
 #define SDL_HAS_FALLTHROUGH 0
 #endif /* __has_attribute */
-#if SDL_HAS_FALLTHROUGH && \
-   ((defined(__GNUC__) && __GNUC__ >= 7) || \
-    (defined(__clang_major__) && __clang_major__ >= 10))
+#if SDL_HAS_FALLTHROUGH &&                   \
+    ((defined(__GNUC__) && __GNUC__ >= 7) || \
+     (defined(__clang_major__) && __clang_major__ >= 10))
 #define SDL_FALLTHROUGH __attribute__((__fallthrough__))
 #else
-#define SDL_FALLTHROUGH do {} while (0) /* fallthrough */
+#define SDL_FALLTHROUGH \
+    do {                \
+    } while (0) /* fallthrough */
 #endif /* SDL_HAS_FALLTHROUGH */
 #undef SDL_HAS_FALLTHROUGH
 #endif /* C++17 or C2x */
@@ -496,7 +497,7 @@
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define SDL_NODISCARD [[nodiscard]]
-#elif ( (defined(__GNUC__) && (__GNUC__ >= 4)) || defined(__clang__) )
+#elif ((defined(__GNUC__) && (__GNUC__ >= 4)) || defined(__clang__))
 #define SDL_NODISCARD __attribute__((warn_unused_result))
 #elif defined(_MSC_VER) && (_MSC_VER >= 1700)
 #define SDL_NODISCARD _Check_return_
@@ -550,4 +551,3 @@
 #define SDL_ALIGNED(x) PLEASE_DEFINE_SDL_ALIGNED
 #endif
 #endif /* SDL_ALIGNED not defined */
-

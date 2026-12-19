@@ -153,12 +153,12 @@ int SDL_GetAndroidSDKVersion(void);
 bool SDL_IsAndroidTablet(void);
 bool SDL_IsAndroidTV(void);
 
-char *SDL_GetAndroidPackageName(void);  // this is a SDL_malloc'd string the caller will own.
+char *SDL_GetAndroidPackageName(void); // this is a SDL_malloc'd string the caller will own.
 
 // File Dialogs
 bool Android_JNI_OpenFileDialog(SDL_DialogFileCallback callback, void *userdata,
-    const SDL_DialogFileFilter *filters, int nfilters, bool forwrite,
-    bool multiple);
+                                const SDL_DialogFileFilter *filters, int nfilters, bool forwrite,
+                                bool multiple);
 
 // Ends C function definitions when using C++
 #ifdef __cplusplus

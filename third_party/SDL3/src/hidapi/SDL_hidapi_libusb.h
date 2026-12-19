@@ -59,34 +59,33 @@
 #undef wcsdup
 #undef wcsncpy
 
-#define calloc          SDL_calloc
-#define malloc          SDL_malloc
-#define realloc         SDL_realloc
-#define free            SDL_free
-#define iconv_t         SDL_iconv_t
+#define calloc  SDL_calloc
+#define malloc  SDL_malloc
+#define realloc SDL_realloc
+#define free    SDL_free
+#define iconv_t SDL_iconv_t
 #ifndef ICONV_CONST
 #define ICONV_CONST
 #define UNDEF_ICONV_CONST
 #endif
-#define iconv(a,b,c,d,e) SDL_iconv(a, (const char **)b, c, d, e)
-#define iconv_open      SDL_iconv_open
-#define iconv_close     SDL_iconv_close
-#define setlocale(X, Y) NULL
-#define snprintf        SDL_snprintf
-#define strcmp          SDL_strcmp
-#define strdup          SDL_strdup
-#define strncpy         SDL_strlcpy
-#define tolower         SDL_tolower
-#define wcscmp          SDL_wcscmp
-#define wcsdup          SDL_wcsdup
-#define wcsncpy         SDL_wcslcpy
-
+#define iconv(a, b, c, d, e) SDL_iconv(a, (const char **)b, c, d, e)
+#define iconv_open           SDL_iconv_open
+#define iconv_close          SDL_iconv_close
+#define setlocale(X, Y)      NULL
+#define snprintf             SDL_snprintf
+#define strcmp               SDL_strcmp
+#define strdup               SDL_strdup
+#define strncpy              SDL_strlcpy
+#define tolower              SDL_tolower
+#define wcscmp               SDL_wcscmp
+#define wcsdup               SDL_wcsdup
+#define wcsncpy              SDL_wcslcpy
 
 /* this is awkwardly inlined, so we need to re-implement it here
  * so we can override the libusb_control_transfer call */
 static int SDL_libusb_get_string_descriptor(libusb_device_handle *dev,
-                                 uint8_t descriptor_index, uint16_t lang_id,
-                                 unsigned char *data, int length)
+                                            uint8_t descriptor_index, uint16_t lang_id,
+                                            unsigned char *data, int length)
 {
     return libusb_control_transfer(dev, LIBUSB_ENDPOINT_IN | 0x0, LIBUSB_REQUEST_GET_DESCRIPTOR, (LIBUSB_DT_STRING << 8) | descriptor_index, lang_id,
                                    data, (uint16_t)length, 1000); /* Endpoint 0 IN */
@@ -95,18 +94,18 @@ static int SDL_libusb_get_string_descriptor(libusb_device_handle *dev,
 
 /* this is inlined, except on FreeBSD, so we need to re-implement it here */
 static void SDL_libusb_fill_interrupt_transfer(
-	struct libusb_transfer *transfer, libusb_device_handle *dev_handle,
-	unsigned char endpoint, unsigned char *buffer, int length,
-	libusb_transfer_cb_fn callback, void *user_data, unsigned int timeout)
+    struct libusb_transfer *transfer, libusb_device_handle *dev_handle,
+    unsigned char endpoint, unsigned char *buffer, int length,
+    libusb_transfer_cb_fn callback, void *user_data, unsigned int timeout)
 {
-	transfer->dev_handle = dev_handle;
-	transfer->endpoint = endpoint;
-	transfer->type = LIBUSB_TRANSFER_TYPE_INTERRUPT;
-	transfer->timeout = timeout;
-	transfer->buffer = buffer;
-	transfer->length = length;
-	transfer->user_data = user_data;
-	transfer->callback = callback;
+    transfer->dev_handle = dev_handle;
+    transfer->endpoint = endpoint;
+    transfer->type = LIBUSB_TRANSFER_TYPE_INTERRUPT;
+    transfer->timeout = timeout;
+    transfer->buffer = buffer;
+    transfer->length = length;
+    transfer->user_data = user_data;
+    transfer->callback = callback;
 }
 #define libusb_fill_interrupt_transfer SDL_libusb_fill_interrupt_transfer
 

@@ -519,16 +519,26 @@ bool generate_client_abi_header(const fs::path& source, std::string* output, std
     out << "typedef struct " << definition.name << " " << definition.name << ";\n";
   out << "\n";
   for (const TypedefDef& definition : typedefs) {
-    out << "typedef " << definition.return_type << " (*" << definition.name << ")(";
-    if (definition.arguments.empty())
-      out << "void";
-    else
-      for (std::size_t i = 0; i < definition.arguments.size(); ++i) {
-        if (i != 0)
-          out << ", ";
-        out << definition.arguments[i];
+    const std::string prefix = "typedef " + definition.return_type + " (*" + definition.name + ")(";
+    if (definition.arguments.empty()) {
+      out << prefix << "void);\n";
+      continue;
+    }
+    out << prefix;
+    std::size_t column = prefix.size();
+    for (std::size_t i = 0; i < definition.arguments.size(); ++i) {
+      const std::string& argument = definition.arguments[i];
+      const std::string suffix = i + 1 == definition.arguments.size() ? ");" : ",";
+      const std::string piece = (i == 0 ? "" : " ") + argument + suffix;
+      if (i != 0 && column + piece.size() > 100) {
+        out << "\n" << std::string(prefix.size(), ' ') << argument << suffix;
+        column = prefix.size() + argument.size() + suffix.size();
+      } else {
+        out << piece;
+        column += piece.size();
       }
-    out << ");\n";
+    }
+    out << "\n";
   }
   out << "\n";
   for (const StructDef& definition : structs) {

@@ -47,6 +47,7 @@ from launcher_test import (  # noqa: E402
 )
 from wasm_component_run_test import logging_component, set_block_component
 from mod_package_test import host_target, make_key, make_package, manifest_for, verify, run  # noqa: E402
+import wire_client as wire  # noqa: E402
 
 FAKE_CLIENT = """\
 import json
@@ -362,6 +363,12 @@ def main() -> int:
                 print("  OK prompt cancel leaves no pack and makes no request")
 
                 # --- the real native client launches through the launcher -------
+                # The real client cannot complete configuration without the
+                # extracted Mojang client-config tree; all the scripted-client
+                # flows above have already run, so report the missing external
+                # input as the repository's skip code instead of a failure.
+                if not wire.require_vanilla_data(DATA):
+                    return 77
                 cleared = launch(launcher, port, cache, "--clear-cache")
                 assert cleared.returncode == 0, cleared.stderr
                 CountingHandler.requests.clear()

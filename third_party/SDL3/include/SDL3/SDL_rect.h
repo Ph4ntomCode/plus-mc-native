@@ -29,8 +29,8 @@
 #ifndef SDL_rect_h_
 #define SDL_rect_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -66,7 +66,6 @@ typedef struct SDL_FPoint
     float y;
 } SDL_FPoint;
 
-
 /**
  * A rectangle, with the origin at the upper left (using integers).
  *
@@ -85,7 +84,6 @@ typedef struct SDL_Rect
     int x, y;
     int w, h;
 } SDL_Rect;
-
 
 /**
  * A rectangle stored using floating point values.
@@ -113,7 +111,6 @@ typedef struct SDL_FRect
     float w;
     float h;
 } SDL_FRect;
-
 
 /**
  * Convert an SDL_Rect to SDL_FRect
@@ -157,8 +154,10 @@ SDL_FORCE_INLINE void SDL_RectToFRect(const SDL_Rect *rect, SDL_FRect *frect)
  */
 SDL_FORCE_INLINE bool SDL_PointInRect(const SDL_Point *p, const SDL_Rect *r)
 {
-    return ( p && r && (p->x >= r->x) && (p->x < (r->x + r->w)) &&
-             (p->y >= r->y) && (p->y < (r->y + r->h)) ) ? true : false;
+    return (p && r && (p->x >= r->x) && (p->x < (r->x + r->w)) &&
+            (p->y >= r->y) && (p->y < (r->y + r->h)))
+               ? true
+               : false;
 }
 
 /**
@@ -206,7 +205,9 @@ SDL_FORCE_INLINE bool SDL_RectEmpty(const SDL_Rect *r)
 SDL_FORCE_INLINE bool SDL_RectsEqual(const SDL_Rect *a, const SDL_Rect *b)
 {
     return (a && b && (a->x == b->x) && (a->y == b->y) &&
-            (a->w == b->w) && (a->h == b->h)) ? true : false;
+            (a->w == b->w) && (a->h == b->h))
+               ? true
+               : false;
 }
 
 /**
@@ -304,7 +305,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetRectEnclosingPoints(const SDL_Point *poi
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRectAndLineIntersection(const SDL_Rect *rect, int *X1, int *Y1, int *X2, int *Y2);
 
-
 /* SDL_FRect versions... */
 
 /**
@@ -330,8 +330,10 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetRectAndLineIntersection(const SDL_Rect *
  */
 SDL_FORCE_INLINE bool SDL_PointInRectFloat(const SDL_FPoint *p, const SDL_FRect *r)
 {
-    return ( p && r && (p->x >= r->x) && (p->x <= (r->x + r->w)) &&
-             (p->y >= r->y) && (p->y <= (r->y + r->h)) ) ? true : false;
+    return (p && r && (p->x >= r->x) && (p->x <= (r->x + r->w)) &&
+            (p->y >= r->y) && (p->y <= (r->y + r->h)))
+               ? true
+               : false;
 }
 
 /**
@@ -384,12 +386,9 @@ SDL_FORCE_INLINE bool SDL_RectEmptyFloat(const SDL_FRect *r)
  */
 SDL_FORCE_INLINE bool SDL_RectsEqualEpsilon(const SDL_FRect *a, const SDL_FRect *b, float epsilon)
 {
-    return (a && b && ((a == b) ||
-            ((SDL_fabsf(a->x - b->x) <= epsilon) &&
-            (SDL_fabsf(a->y - b->y) <= epsilon) &&
-            (SDL_fabsf(a->w - b->w) <= epsilon) &&
-            (SDL_fabsf(a->h - b->h) <= epsilon))))
-            ? true : false;
+    return (a && b && ((a == b) || ((SDL_fabsf(a->x - b->x) <= epsilon) && (SDL_fabsf(a->y - b->y) <= epsilon) && (SDL_fabsf(a->w - b->w) <= epsilon) && (SDL_fabsf(a->h - b->h) <= epsilon))))
+               ? true
+               : false;
 }
 
 /**

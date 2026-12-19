@@ -2584,15 +2584,19 @@ bool ServerSession::probing() const {
   return impl->refreshing || (op && op->kind == OperationKind::Probe);
 }
 
-void ServerSession::cancel_probe() {
+bool ServerSession::cancel_probe() {
   if (!probing())
-    return;
+    return false;
   auto& op = impl->engine.operation;
+  bool cancelled = false;
   if (op) {
     SDL_KillProcess(op->process, true);
+    // Wait so the probe is fully gone before the dialog closes and files are checked.
+    cancelled = SDL_WaitProcess(op->process, true, nullptr);
     op.reset();
   }
   impl->joining = impl->refreshing = false;
+  return cancelled;
 }
 
 void ServerSession::refresh() {

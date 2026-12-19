@@ -651,6 +651,8 @@ def server_args(binary, data_root, extra):
 
 
 def start(binary, data_root, extra, log_path, env):
+    if not wire_client.require_vanilla_data(data_root):
+        raise SystemExit(77)
     with open(log_path, "wb") as log:
         proc = wire_client.start_process(server_args(binary, data_root, extra), stdout=log,
                                 stderr=subprocess.STDOUT, env=wire_client.server_env(env))
@@ -728,6 +730,8 @@ def main():
         return 1
     data_root = os.path.join(os.path.dirname(manifest), "..", "..", "data", "vanilla")
     data_root = os.path.realpath(data_root)
+    if not wire_client.require_vanilla_data(data_root):
+        return 77
     root = tempfile.mkdtemp(prefix="plusmc-plugin-")
     env = dict(os.environ)
     env["PLUSMC_KEEPALIVE_MS"] = "1200"

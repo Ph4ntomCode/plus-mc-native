@@ -54,7 +54,11 @@
 #endif
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
+#include <windows.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
@@ -175,6 +179,7 @@ struct AdvertisedPack {
   std::string host;
   std::string engine;
   std::string api;
+  std::string signature;
 };
 
 struct Manifest {
@@ -284,6 +289,9 @@ bool parse_manifest(std::string_view text, Manifest* out, std::string* error) {
       pack.engine = engine->as_string();
     if (const pj::J* api = member(entry, "api"); api && api->type() == pj::J::Type::String)
       pack.api = api->as_string();
+    if (const pj::J* signature = member(entry, "signature");
+        signature && signature->type() == pj::J::Type::String)
+      pack.signature = signature->as_string();
     out->packs.push_back(std::move(pack));
   }
   std::string url_template = out->url;
@@ -501,15 +509,18 @@ struct ScratchDirectory {
     if (!path.empty())
       fs::remove_all(path, ignored);
   }
-  bool reserve(const fs::path& destination, std::string* error) {
+  bool reserve(const fs::path& anchor, std::string* error) {
+    const fs::path parent = anchor.parent_path();
     std::error_code ec;
-    fs::create_directories(destination.parent_path(), ec);
+    fs::create_directories(parent, ec);
     if (ec) {
       *error = "cannot create profile: " + ec.message();
       return false;
     }
+    // Keep scratch names short: nested package-set staging sits under 64-byte
+    // SHA-256 directory names and must stay below Windows MAX_PATH.
     fs::path reserved;
-    if (!mc::modapi::detail::reserve_package_directory(destination, ".partial-", &reserved, error))
+    if (!mc::modapi::detail::reserve_package_directory(parent / ".t", "-", &reserved, error))
       return false;
     path = std::move(reserved);
     return true;
@@ -560,8 +571,28 @@ bool write_active(const fs::path& profile, const std::string& sha256, std::strin
 
 struct Revision {
   std::string sha256;
-  fs::file_time_type modified{};
+  std::int64_t modified = 0;
 };
+
+// std::filesystem's directory timestamp can have only second-level resolution
+// on some Windows toolchains; installation order must not collapse into the
+// SHA-256 tie-break when two revisions land inside the same second.
+std::int64_t revision_modified_ticks(const fs::path& path, std::error_code& ec) {
+#if defined(_WIN32)
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(path.wstring().c_str(), GetFileExInfoStandard, &data)) {
+    ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    return 0;
+  }
+  ULARGE_INTEGER ticks{};
+  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+  return static_cast<std::int64_t>(ticks.QuadPart);
+#else
+  const fs::file_time_type modified = fs::last_write_time(path, ec);
+  return ec ? 0 : static_cast<std::int64_t>(modified.time_since_epoch().count());
+#endif
+}
 
 std::vector<Revision> installed_revisions(const fs::path& profile) {
   std::vector<Revision> revisions;
@@ -575,8 +606,8 @@ std::vector<Revision> installed_revisions(const fs::path& profile) {
     if (!entry.is_directory(ec) || !mc::content::is_sha256_hex(name) ||
         !installed_marker_matches(entry.path(), name))
       continue;
-    const fs::file_time_type modified = fs::last_write_time(entry.path(), ec);
-    revisions.push_back(Revision{name, ec ? fs::file_time_type{} : modified});
+    const std::int64_t modified = revision_modified_ticks(entry.path(), ec);
+    revisions.push_back(Revision{name, ec ? 0 : modified});
     ec.clear();
   }
   std::sort(revisions.begin(), revisions.end(), [](const Revision& left, const Revision& right) {
@@ -609,9 +640,11 @@ bool mark_pending(const fs::path& profile, const std::string& hash, std::string*
 
 std::optional<std::string> previous_revision(const fs::path& profile, const std::string& current) {
   const auto revisions = installed_revisions(profile);
+  std::size_t current_index = revisions.size();
   for (std::size_t index = 0; index < revisions.size(); ++index) {
     if (revisions[index].sha256 != current)
       continue;
+    current_index = index;
     while (index > 0) {
       const auto& candidate = revisions[--index].sha256;
       if (eligible_revision(profile, candidate))
@@ -619,6 +652,15 @@ std::optional<std::string> previous_revision(const fs::path& profile, const std:
     }
     break;
   }
+  if (current_index == revisions.size())
+    return std::nullopt;
+  // If the active revision shares its timestamp with another eligible
+  // revision, installation order is ambiguous; any other eligible revision is
+  // still a valid rollback target instead of refusing with no candidate.
+  for (auto it = revisions.rbegin(); it != revisions.rend(); ++it)
+    if (it->sha256 != current && it->modified == revisions[current_index].modified &&
+        eligible_revision(profile, it->sha256))
+      return it->sha256;
   return std::nullopt;
 }
 
@@ -1205,7 +1247,8 @@ void print_offer(const Manifest& manifest) {
   for (const AdvertisedPack& pack : manifest.packs)
     std::cout << "  " << pack.id << " " << pack.version << ": " << pack.size << " bytes, sha256 "
               << pack.sha256 << ", host " << (pack.host.empty() ? "(unspecified)" : pack.host)
-              << ", engine " << (pack.engine.empty() ? "(unspecified)" : pack.engine) << "\n";
+              << ", engine " << (pack.engine.empty() ? "(unspecified)" : pack.engine)
+              << ", signature " << (pack.signature.empty() ? "unsigned" : pack.signature) << "\n";
   std::cout << "  Package signers are verified only when the package is installed.\n";
   std::cout << "  download: " << manifest.url << "\n";
 }
@@ -1246,6 +1289,48 @@ struct LaunchOutcome {
   int exit_code = 1;
   std::string error;
 };
+
+#if defined(_WIN32)
+std::wstring widen_windows_argument(const std::string& text) {
+  if (text.empty())
+    return {};
+  const int size =
+      MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  if (size <= 0)
+    return {};
+  std::wstring out(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_ACP, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+  return out;
+}
+
+// Windows CreateProcess parses one command line, not an argv array. Quote each
+// argument with the CRT rules so values containing spaces (such as a cache path
+// under "player's cache") stay one argument in the client.
+std::wstring quote_windows_argument(const std::wstring& argument) {
+  if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring::npos)
+    return argument;
+  std::wstring out = L"\"";
+  std::size_t backslashes = 0;
+  for (const wchar_t c : argument) {
+    if (c == L'\\') {
+      ++backslashes;
+      continue;
+    }
+    if (c == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out += L'"';
+      backslashes = 0;
+      continue;
+    }
+    out.append(backslashes, L'\\');
+    backslashes = 0;
+    out += c;
+  }
+  out.append(backslashes * 2, L'\\');
+  out += L'"';
+  return out;
+}
+#endif
 
 LaunchOutcome start_client(const Options& options, const fs::path& profile,
                            const std::string& pack_sha256) {
@@ -1288,13 +1373,29 @@ LaunchOutcome start_client(const Options& options, const fs::path& profile,
   _putenv_s("PLUSMC_PROFILE", profile_text.c_str());
   _putenv_s("PLUSMC_SERVER", server.c_str());
   _putenv_s("PLUSMC_PACK_SHA256", pack_sha256.c_str());
-  const intptr_t code = _spawnvp(_P_WAIT, argv[0], argv.data());
-  if (code < 0) {
-    outcome.error = std::string("cannot start ") + options.launch + ": " + std::strerror(errno);
+  std::wstring command_line;
+  for (std::size_t i = 0; i < arguments.size(); ++i) {
+    if (i != 0)
+      command_line += L' ';
+    command_line += quote_windows_argument(widen_windows_argument(arguments[i]));
+  }
+  std::wstring executable = widen_windows_argument(arguments[0]);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION child{};
+  if (!CreateProcessW(executable.c_str(), command_line.data(), nullptr, nullptr, TRUE, 0, nullptr,
+                      nullptr, &startup, &child)) {
+    outcome.error = std::string("cannot start ") + options.launch + ": Windows error " +
+                    std::to_string(GetLastError());
     return outcome;
   }
+  WaitForSingleObject(child.hProcess, INFINITE);
+  DWORD exit_code = 1;
+  GetExitCodeProcess(child.hProcess, &exit_code);
+  CloseHandle(child.hThread);
+  CloseHandle(child.hProcess);
   outcome.started = true;
-  outcome.exit_code = static_cast<int>(code);
+  outcome.exit_code = static_cast<int>(exit_code);
   return outcome;
 #else
   const pid_t pid = ::fork();
@@ -1476,7 +1577,17 @@ int clear_cache(const Options& options, std::string* error) {
     *error = "cannot inspect cache path " + absolute.string() + ": " + ec.message();
     return 1;
   }
-  if (!ec && fs::is_symlink(selected)) {
+  bool linked = !ec && fs::is_symlink(selected);
+#if defined(_WIN32)
+  // A directory symlink or junction can arrive as a reparse point that
+  // MinGW's symlink_status does not classify as a symlink.
+  if (!linked) {
+    const DWORD attributes = GetFileAttributesW(absolute.wstring().c_str());
+    linked =
+        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+  }
+#endif
+  if (linked) {
     *error = "refusing to clear a cache path that is a symbolic link";
     return 1;
   }
@@ -1856,7 +1967,8 @@ int main(int argc, char** argv) {
                 << (manifest.required ? " (required)" : " (optional)") << ":\n";
       for (const auto& advertised : manifest.packs)
         std::cout << "  " << advertised.id << " " << advertised.version << "  " << advertised.size
-                  << " bytes  " << advertised.sha256.substr(0, 12) << "…\n";
+                  << " bytes  " << advertised.sha256.substr(0, 12) << "…  " << advertised.signature
+                  << "\n";
       std::cout << "Download: " << manifest.url << "\n"
                 << "Package signers are verified only when the package is installed.\n"
                 << "Nothing installed. Pass --accept to install.\n";

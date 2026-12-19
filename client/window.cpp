@@ -905,6 +905,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   int menu_checks = 0;
   int menu_checks_passed = 0;
   bool menu_input_done = false;
+  bool menu_probe_cancelled = false;
   std::string menu_error;
   const auto open_worlds = [&]() {
     worlds = std::make_unique<Singleplayer>(menu, window, render_width, render_height,
@@ -2704,7 +2705,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       const bool any_screen = container_open_now() || inventory_open;
       const bool screen_open = window != nullptr && any_screen;
       if (screen_open) {
-        if (!local && session.container().open())
+        if (local && local->container_open())
+          out.local_container_hud_hidden = true;
+        else if (!local && session.container().open())
           out.server_container_hud_hidden = true;
       }
       const auto draw_hud = [&]() {
@@ -3231,12 +3234,17 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             click_button(1); // Cancel.
           break;
         case 36:
-          if (check(menu.dialog == ServerDialog::None, "the server dialog Cancel did not close it"))
+          if (check(menu.dialog == ServerDialog::None,
+                    "the server dialog Cancel did not close it")) {
+            // Queue Refresh and Cancel in the same frame: no poll runs between the two events,
+            // so the probe cannot finish and persist servers.toml before Cancel kills it.
             click_button(5); // Refresh; its background probe disables other buttons.
+            click_button(6); // Cancel (footer); enabled while the probe runs.
+          }
           break;
         case 37:
-          if (check(menu.screen == MenuScreen::Multiplayer, "Refresh left the Multiplayer screen"))
-            click_button(6); // Cancel (footer); enabled while the probe runs.
+          check(menu.screen == MenuScreen::Title,
+                "Refresh followed by Cancel did not return to the title");
           break;
         case 38: {
           MenuSettings saved;
@@ -3331,7 +3339,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
               worlds->inventory.hotbar(1) = ItemStack{};
               local->set_player_inventory(&worlds->inventory);
               lc_x = static_cast<int>(std::floor(player.x));
-              lc_y = static_cast<int>(std::floor(player.y)) + 2;
+              // Round the feet up before adding clearance: a player settled a
+              // fraction below a block top (platform floating-point differences
+              // after gravity) would otherwise put the chest at floor(y)+2,
+              // inside the player, and placement would be refused.
+              lc_y = static_cast<int>(std::ceil(player.y)) + 2;
               lc_z = static_cast<int>(std::floor(player.z));
               if (!local->change(lc_x, lc_y, lc_z, chest->id)) {
                 lc_check(false, "could not place the chest block");
@@ -3638,8 +3650,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           if (!worlds->launch && worlds->event(event))
             back_to_title();
         } else if (multiplayer) {
-          if (multiplayer->event(event))
+          if (multiplayer->event(event)) {
+            if (options.menu_input_smoke && multiplayer->probe_cancelled())
+              menu_probe_cancelled = true;
             back_to_title();
+          }
         } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
           menu.hovered = hit_at(event.motion.x, event.motion.y);
           int width = render_width, height = render_height;
@@ -3972,6 +3987,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   if (options.menu_input_smoke) {
     out.menu_checks = menu_checks;
     out.menu_checks_passed = menu_checks_passed;
+    out.menu_probe_cancelled = menu_probe_cancelled;
     out.settings_gui_scale = settings.gui_scale;
     out.settings_hide_splash = settings.hide_splash;
     out.settings_reduce_motion = settings.reduce_motion;

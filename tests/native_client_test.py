@@ -54,8 +54,8 @@ def main() -> int:
     client = pathlib.Path(sys.argv[1]).resolve()
     server = pathlib.Path(sys.argv[2]).resolve()
     data_root = pathlib.Path(__file__).resolve().parent.parent / "data" / "vanilla"
-    assert (data_root / "26.3" / "clientconfig" / "tags.bin").is_file(), (
-        "the 26.3 client-config capture is missing")
+    if not wire_client.require_vanilla_data(data_root):
+        return 77
 
     proc = None
     try:

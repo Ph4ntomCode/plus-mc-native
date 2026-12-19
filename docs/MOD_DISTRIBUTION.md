@@ -369,9 +369,9 @@ selection for optional content. Changed offers need a fresh review.
 
 Install-only activation follows verification. Combined CLI install and launch
 waits for a successful client exit and a second verification. Rollback and
-removal recheck candidates and skip failed first launches. The [retained tests](evidence/launcher-13b/README.md)
-cover a second server, a vanilla launch, a failed client, corrupt caches and
-removal. Single-player isolation and per-pack settings remain design goals.
+removal recheck candidates and skip failed first launches. The retained launcher
+tests cover a second server, a vanilla launch, a failed client, corrupt caches
+and removal. Single-player isolation and per-pack settings remain design goals.
 
 ## 6. Client runtime boundary
 
@@ -520,7 +520,7 @@ passes the CLI passes the runtime trust checks.
 | Milestone | Scope | Depends on | Exit gate |
 |---|---|---|---|
 | **13A — server distribution core** | **Landed:** bounded `.pmcmod` reader/writer, `pack`/`verify`/`extract`/`host`/`keygen`/`sign`, Ed25519, per-module SHA-256, ABI/engine ranges, exact host target, ELF/Mach-O/PE header check, content-addressed server cache, `--mods` loading and refusal logs. | Phase 6 ABI v1; Phase 7/10 not required | G1, G2 |
-| **13B — launcher alpha** | Desktop and CLI review, HTTP(S) download, signed single and multi-package verification, per-server profiles, rollback, removal and native world launch. The CLI also supports multiple keys, catalog checks and clearing the cache. See [13B evidence](evidence/launcher-13b/README.md). | 13A and a native client | G3, G4 |
+| **13B — launcher alpha** | Desktop and CLI review, HTTP(S) download, signed single and multi-package verification, per-server profiles, rollback, removal and native world launch. The CLI also supports multiple keys, catalog checks and clearing the cache. The retained launcher tests cover the flows. | 13A and a native client | G3, G4 |
 | **13C — companion client preview** | Implemented profile verification, bounded WASM messages, safe mode and acknowledgement. Asset handles and a registry view remain open. | Phase 8 WASM host; Phase 12 content manifest; 13B | G5 |
 | **13D — catalog and hardening** | Implemented signed static catalogs and revocation. Review, distribution, packaging and incident procedures remain open. | 13C | G6 |
 

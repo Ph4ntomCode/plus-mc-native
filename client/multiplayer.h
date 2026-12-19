@@ -18,11 +18,16 @@ public:
   }
   void poll();
   bool event(const SDL_Event& event); // true returns to Title
+  bool probe_cancelled() const {
+    return probe_cancelled_;
+  }
+
 private:
   MenuState& menu;
   SDL_Window* window;
   int width, height;
   launcher::ServerSession session;
+  bool probe_cancelled_ = false;
   void sync();
   bool select(int index);
   void dialog(ServerDialog next);

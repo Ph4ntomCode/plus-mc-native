@@ -216,10 +216,10 @@ typedef enum SDL_Scancode
                                         *   LESS-THAN SIGN and GREATER-THAN SIGN
                                         *   in a Swiss German, German, or French
                                         *   layout. */
-    SDL_SCANCODE_APPLICATION = 101, /**< windows contextual menu, compose */
-    SDL_SCANCODE_POWER = 102, /**< The USB document says this is a status flag,
-                               *   not a physical key - but some Mac keyboards
-                               *   do have a power key. */
+    SDL_SCANCODE_APPLICATION = 101,    /**< windows contextual menu, compose */
+    SDL_SCANCODE_POWER = 102,          /**< The USB document says this is a status flag,
+                                        *   not a physical key - but some Mac keyboards
+                                        *   do have a power key. */
     SDL_SCANCODE_KP_EQUALS = 103,
     SDL_SCANCODE_F13 = 104,
     SDL_SCANCODE_F14 = 105,
@@ -234,23 +234,23 @@ typedef enum SDL_Scancode
     SDL_SCANCODE_F23 = 114,
     SDL_SCANCODE_F24 = 115,
     SDL_SCANCODE_EXECUTE = 116,
-    SDL_SCANCODE_HELP = 117,    /**< AL Integrated Help Center */
-    SDL_SCANCODE_MENU = 118,    /**< Menu (show menu) */
+    SDL_SCANCODE_HELP = 117, /**< AL Integrated Help Center */
+    SDL_SCANCODE_MENU = 118, /**< Menu (show menu) */
     SDL_SCANCODE_SELECT = 119,
-    SDL_SCANCODE_STOP = 120,    /**< AC Stop */
-    SDL_SCANCODE_AGAIN = 121,   /**< AC Redo/Repeat */
-    SDL_SCANCODE_UNDO = 122,    /**< AC Undo */
-    SDL_SCANCODE_CUT = 123,     /**< AC Cut */
-    SDL_SCANCODE_COPY = 124,    /**< AC Copy */
-    SDL_SCANCODE_PASTE = 125,   /**< AC Paste */
-    SDL_SCANCODE_FIND = 126,    /**< AC Find */
+    SDL_SCANCODE_STOP = 120,  /**< AC Stop */
+    SDL_SCANCODE_AGAIN = 121, /**< AC Redo/Repeat */
+    SDL_SCANCODE_UNDO = 122,  /**< AC Undo */
+    SDL_SCANCODE_CUT = 123,   /**< AC Cut */
+    SDL_SCANCODE_COPY = 124,  /**< AC Copy */
+    SDL_SCANCODE_PASTE = 125, /**< AC Paste */
+    SDL_SCANCODE_FIND = 126,  /**< AC Find */
     SDL_SCANCODE_MUTE = 127,
     SDL_SCANCODE_VOLUMEUP = 128,
     SDL_SCANCODE_VOLUMEDOWN = 129,
-/* not sure whether there's a reason to enable these */
-/*     SDL_SCANCODE_LOCKINGCAPSLOCK = 130,  */
-/*     SDL_SCANCODE_LOCKINGNUMLOCK = 131, */
-/*     SDL_SCANCODE_LOCKINGSCROLLLOCK = 132, */
+    /* not sure whether there's a reason to enable these */
+    /*     SDL_SCANCODE_LOCKINGCAPSLOCK = 130,  */
+    /*     SDL_SCANCODE_LOCKINGNUMLOCK = 131, */
+    /*     SDL_SCANCODE_LOCKINGSCROLLLOCK = 132, */
     SDL_SCANCODE_KP_COMMA = 133,
     SDL_SCANCODE_KP_EQUALSAS400 = 134,
 
@@ -274,9 +274,9 @@ typedef enum SDL_Scancode
     SDL_SCANCODE_LANG8 = 151, /**< reserved */
     SDL_SCANCODE_LANG9 = 152, /**< reserved */
 
-    SDL_SCANCODE_ALTERASE = 153,    /**< Erase-Eaze */
+    SDL_SCANCODE_ALTERASE = 153, /**< Erase-Eaze */
     SDL_SCANCODE_SYSREQ = 154,
-    SDL_SCANCODE_CANCEL = 155,      /**< AC Cancel */
+    SDL_SCANCODE_CANCEL = 155, /**< AC Cancel */
     SDL_SCANCODE_CLEAR = 156,
     SDL_SCANCODE_PRIOR = 157,
     SDL_SCANCODE_RETURN2 = 158,
@@ -286,7 +286,7 @@ typedef enum SDL_Scancode
     SDL_SCANCODE_CLEARAGAIN = 162,
     SDL_SCANCODE_CRSEL = 163,
     SDL_SCANCODE_EXSEL = 164,
-    SDL_SCANCODE_FRONT = 165,   /**< Front (Sun keyboards) */
+    SDL_SCANCODE_FRONT = 165, /**< Front (Sun keyboards) */
 
     SDL_SCANCODE_KP_00 = 176,
     SDL_SCANCODE_KP_000 = 177,
@@ -344,12 +344,12 @@ typedef enum SDL_Scancode
     SDL_SCANCODE_RALT = 230, /**< alt gr, option */
     SDL_SCANCODE_RGUI = 231, /**< windows, command (apple), meta */
 
-    SDL_SCANCODE_MODE = 257,    /**< I'm not sure if this is really not covered
-                                 *   by any of the above, but since there's a
-                                 *   special SDL_KMOD_MODE for it I'm adding it here
-                                 */
+    SDL_SCANCODE_MODE = 257, /**< I'm not sure if this is really not covered
+                              *   by any of the above, but since there's a
+                              *   special SDL_KMOD_MODE for it I'm adding it here
+                              */
 
-    /* @} *//* Usage page 0x07 */
+    /* @} */ /* Usage page 0x07 */
 
     /**
      *  \name Usage page 0x0C
@@ -362,42 +362,41 @@ typedef enum SDL_Scancode
      */
     /* @{ */
 
-    SDL_SCANCODE_SLEEP = 258,                   /**< Sleep */
-    SDL_SCANCODE_WAKE = 259,                    /**< Wake */
+    SDL_SCANCODE_SLEEP = 258, /**< Sleep */
+    SDL_SCANCODE_WAKE = 259,  /**< Wake */
 
-    SDL_SCANCODE_CHANNEL_INCREMENT = 260,       /**< Channel Increment */
-    SDL_SCANCODE_CHANNEL_DECREMENT = 261,       /**< Channel Decrement */
+    SDL_SCANCODE_CHANNEL_INCREMENT = 260, /**< Channel Increment */
+    SDL_SCANCODE_CHANNEL_DECREMENT = 261, /**< Channel Decrement */
 
-    SDL_SCANCODE_MEDIA_PLAY = 262,          /**< Play */
-    SDL_SCANCODE_MEDIA_PAUSE = 263,         /**< Pause */
-    SDL_SCANCODE_MEDIA_RECORD = 264,        /**< Record */
-    SDL_SCANCODE_MEDIA_FAST_FORWARD = 265,  /**< Fast Forward */
-    SDL_SCANCODE_MEDIA_REWIND = 266,        /**< Rewind */
-    SDL_SCANCODE_MEDIA_NEXT_TRACK = 267,    /**< Next Track */
+    SDL_SCANCODE_MEDIA_PLAY = 262,           /**< Play */
+    SDL_SCANCODE_MEDIA_PAUSE = 263,          /**< Pause */
+    SDL_SCANCODE_MEDIA_RECORD = 264,         /**< Record */
+    SDL_SCANCODE_MEDIA_FAST_FORWARD = 265,   /**< Fast Forward */
+    SDL_SCANCODE_MEDIA_REWIND = 266,         /**< Rewind */
+    SDL_SCANCODE_MEDIA_NEXT_TRACK = 267,     /**< Next Track */
     SDL_SCANCODE_MEDIA_PREVIOUS_TRACK = 268, /**< Previous Track */
-    SDL_SCANCODE_MEDIA_STOP = 269,          /**< Stop */
-    SDL_SCANCODE_MEDIA_EJECT = 270,         /**< Eject */
-    SDL_SCANCODE_MEDIA_PLAY_PAUSE = 271,    /**< Play / Pause */
-    SDL_SCANCODE_MEDIA_SELECT = 272,        /* Media Select */
+    SDL_SCANCODE_MEDIA_STOP = 269,           /**< Stop */
+    SDL_SCANCODE_MEDIA_EJECT = 270,          /**< Eject */
+    SDL_SCANCODE_MEDIA_PLAY_PAUSE = 271,     /**< Play / Pause */
+    SDL_SCANCODE_MEDIA_SELECT = 272,         /* Media Select */
 
-    SDL_SCANCODE_AC_NEW = 273,              /**< AC New */
-    SDL_SCANCODE_AC_OPEN = 274,             /**< AC Open */
-    SDL_SCANCODE_AC_CLOSE = 275,            /**< AC Close */
-    SDL_SCANCODE_AC_EXIT = 276,             /**< AC Exit */
-    SDL_SCANCODE_AC_SAVE = 277,             /**< AC Save */
-    SDL_SCANCODE_AC_PRINT = 278,            /**< AC Print */
-    SDL_SCANCODE_AC_PROPERTIES = 279,       /**< AC Properties */
+    SDL_SCANCODE_AC_NEW = 273,        /**< AC New */
+    SDL_SCANCODE_AC_OPEN = 274,       /**< AC Open */
+    SDL_SCANCODE_AC_CLOSE = 275,      /**< AC Close */
+    SDL_SCANCODE_AC_EXIT = 276,       /**< AC Exit */
+    SDL_SCANCODE_AC_SAVE = 277,       /**< AC Save */
+    SDL_SCANCODE_AC_PRINT = 278,      /**< AC Print */
+    SDL_SCANCODE_AC_PROPERTIES = 279, /**< AC Properties */
 
-    SDL_SCANCODE_AC_SEARCH = 280,           /**< AC Search */
-    SDL_SCANCODE_AC_HOME = 281,             /**< AC Home */
-    SDL_SCANCODE_AC_BACK = 282,             /**< AC Back */
-    SDL_SCANCODE_AC_FORWARD = 283,          /**< AC Forward */
-    SDL_SCANCODE_AC_STOP = 284,             /**< AC Stop */
-    SDL_SCANCODE_AC_REFRESH = 285,          /**< AC Refresh */
-    SDL_SCANCODE_AC_BOOKMARKS = 286,        /**< AC Bookmarks */
+    SDL_SCANCODE_AC_SEARCH = 280,    /**< AC Search */
+    SDL_SCANCODE_AC_HOME = 281,      /**< AC Home */
+    SDL_SCANCODE_AC_BACK = 282,      /**< AC Back */
+    SDL_SCANCODE_AC_FORWARD = 283,   /**< AC Forward */
+    SDL_SCANCODE_AC_STOP = 284,      /**< AC Stop */
+    SDL_SCANCODE_AC_REFRESH = 285,   /**< AC Refresh */
+    SDL_SCANCODE_AC_BOOKMARKS = 286, /**< AC Bookmarks */
 
-    /* @} *//* Usage page 0x0C */
-
+    /* @} */ /* Usage page 0x0C */
 
     /**
      *  \name Mobile keys
@@ -406,22 +405,22 @@ typedef enum SDL_Scancode
      */
     /* @{ */
 
-    SDL_SCANCODE_SOFTLEFT = 287, /**< Usually situated below the display on phones and
-                                      used as a multi-function feature key for selecting
-                                      a software defined function shown on the bottom left
-                                      of the display. */
+    SDL_SCANCODE_SOFTLEFT = 287,  /**< Usually situated below the display on phones and
+                                       used as a multi-function feature key for selecting
+                                       a software defined function shown on the bottom left
+                                       of the display. */
     SDL_SCANCODE_SOFTRIGHT = 288, /**< Usually situated below the display on phones and
                                        used as a multi-function feature key for selecting
                                        a software defined function shown on the bottom right
                                        of the display. */
-    SDL_SCANCODE_CALL = 289, /**< Used for accepting phone calls. */
-    SDL_SCANCODE_ENDCALL = 290, /**< Used for rejecting phone calls. */
+    SDL_SCANCODE_CALL = 289,      /**< Used for accepting phone calls. */
+    SDL_SCANCODE_ENDCALL = 290,   /**< Used for rejecting phone calls. */
 
-    /* @} *//* Mobile keys */
+    /* @} */ /* Mobile keys */
 
     /* Add any other keys here. */
 
-    SDL_SCANCODE_RESERVED = 400,    /**< 400-500 reserved for dynamic keycodes */
+    SDL_SCANCODE_RESERVED = 400, /**< 400-500 reserved for dynamic keycodes */
 
     SDL_SCANCODE_COUNT = 512 /**< not a key, just marks the number of scancodes for array bounds */
 

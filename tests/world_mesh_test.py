@@ -179,6 +179,8 @@ def main() -> int:
         # The server's own client-config assets: without them it disconnects
         # every client during configuration (the relay tests pass the same tree).
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        if not wire_client.require_vanilla_data(data):
+            return 77
         log: list[str] = []
         proc = None
         try:

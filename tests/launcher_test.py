@@ -38,6 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mod_package_test import host_target, make_key, make_package, manifest_for, run, verify  # noqa: E402
+import wire_client as wire  # noqa: E402
 
 HOST = "127.0.0.1"
 DATA = Path(__file__).resolve().parent.parent / "data" / "vanilla"
@@ -63,21 +64,21 @@ def serve(directory: Path) -> tuple[http.server.ThreadingHTTPServer, int]:
 
 
 def start_server(binary: Path, config: Path, mods: Path | None, public_key: Path | None,
-                 *extra: str, port: int = 0) -> tuple[subprocess.Popen, Path]:
+                 *extra: str, port: int = 0, data: Path | None = None) -> tuple[subprocess.Popen, Path]:
     config.mkdir(parents=True, exist_ok=True)
     log = config / "server.log"
     handle = log.open("w")
     command = [str(binary), "--host", HOST, "--port", str(port), "--protocol", "777",
                "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
-               "--view-distance", "1", "--data", str(DATA), "--config-dir", str(config),
-               "--accept-eula"]
+               "--view-distance", "1", "--data", str(data if data is not None else DATA),
+               "--config-dir", str(config), "--accept-eula"]
     if mods is not None:
         command += ["--mods", str(mods)]
     if public_key is not None:
         command += ["--mod-key", str(public_key)]
     command += list(extra)
-    proc = subprocess.Popen(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
-                            cwd=config)
+    proc = wire.start_process(command, stdout=handle, stderr=subprocess.STDOUT, text=True,
+                              cwd=config)
     return proc, log
 
 

@@ -1,0 +1,4 @@
+# Keep text files LF in every checkout so Windows line endings match the index and tools.
+* text=auto eol=lf
+# Generated ABI header is compared byte-for-byte by the sync tests; keep LF in every checkout.
+sdk/include/plusmc/generated/client_abi.h text eol=lf

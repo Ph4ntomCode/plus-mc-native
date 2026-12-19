@@ -14,14 +14,14 @@
  * configured properly. See README-gdk.md.
  */
 
-#include <stdlib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
-#include <SDL3/SDL_test.h>
-#include <SDL3/SDL_test_common.h>
 #include "../src/core/windows/SDL_windows.h"
 #include <SDL3/SDL_main.h>
+#include <SDL3/SDL_test.h>
+#include <SDL3/SDL_test_common.h>
 
 extern "C" {
 #include "../test/testutils.h"
@@ -29,8 +29,8 @@ extern "C" {
 
 #include <XGameRuntime.h>
 
-#define NUM_SPRITES    100
-#define MAX_SPEED     1
+#define NUM_SPRITES 100
+#define MAX_SPEED   1
 
 static SDLTest_CommonState *state;
 static int num_sprites;
@@ -200,7 +200,7 @@ static bool LoadSprite(const char *file)
     return true;
 }
 
-static void DrawSprites(SDL_Renderer * renderer, SDL_Texture * sprite)
+static void DrawSprites(SDL_Renderer *renderer, SDL_Texture *sprite)
 {
     SDL_Rect viewport;
     SDL_FRect temp;
@@ -219,8 +219,8 @@ static void DrawSprites(SDL_Renderer * renderer, SDL_Texture * sprite)
             current_color = 255;
             cycle_direction = -cycle_direction;
         }
-        SDL_SetTextureColorMod(sprite, 255, (Uint8) current_color,
-                               (Uint8) current_color);
+        SDL_SetTextureColorMod(sprite, 255, (Uint8)current_color,
+                               (Uint8)current_color);
     }
     if (cycle_alpha) {
         current_alpha += cycle_direction;
@@ -232,7 +232,7 @@ static void DrawSprites(SDL_Renderer * renderer, SDL_Texture * sprite)
             current_alpha = 255;
             cycle_direction = -cycle_direction;
         }
-        SDL_SetTextureAlphaMod(sprite, (Uint8) current_alpha);
+        SDL_SetTextureAlphaMod(sprite, (Uint8)current_alpha);
     }
 
     /* Draw a gray background */
@@ -261,20 +261,20 @@ static void DrawSprites(SDL_Renderer * renderer, SDL_Texture * sprite)
     temp.h = (float)sprite_h;
     SDL_RenderFillRect(renderer, &temp);
     SDL_RenderTexture(renderer, sprite, NULL, &temp);
-    temp.x = (float)(viewport.w-sprite_w-1);
+    temp.x = (float)(viewport.w - sprite_w - 1);
     temp.y = 1.0f;
     temp.w = (float)sprite_w;
     temp.h = (float)sprite_h;
     SDL_RenderFillRect(renderer, &temp);
     SDL_RenderTexture(renderer, sprite, NULL, &temp);
     temp.x = 1.0f;
-    temp.y = (float)(viewport.h-sprite_h-1);
+    temp.y = (float)(viewport.h - sprite_h - 1);
     temp.w = (float)sprite_w;
     temp.h = (float)sprite_h;
     SDL_RenderFillRect(renderer, &temp);
     SDL_RenderTexture(renderer, sprite, NULL, &temp);
-    temp.x = (float)(viewport.w-sprite_w-1);
-    temp.y = (float)(viewport.h-sprite_h-1);
+    temp.x = (float)(viewport.w - sprite_w - 1);
+    temp.y = (float)(viewport.h - sprite_h - 1);
     temp.w = (float)(sprite_w);
     temp.h = (float)(sprite_h);
     SDL_RenderFillRect(renderer, &temp);
@@ -283,9 +283,9 @@ static void DrawSprites(SDL_Renderer * renderer, SDL_Texture * sprite)
     /* Test diagonal lines */
     SDL_SetRenderDrawColor(renderer, 0x00, 0xFF, 0x00, 0xFF);
     SDL_RenderLine(renderer, (float)sprite_w, (float)sprite_h,
-                   (float)(viewport.w-sprite_w-2), (float)(viewport.h-sprite_h-2));
-    SDL_RenderLine(renderer, (float)(viewport.w-sprite_w-2), (float)sprite_h,
-                   (float)sprite_w, (float)(viewport.h-sprite_h-2));
+                   (float)(viewport.w - sprite_w - 2), (float)(viewport.h - sprite_h - 2));
+    SDL_RenderLine(renderer, (float)(viewport.w - sprite_w - 2), (float)sprite_h,
+                   (float)sprite_w, (float)(viewport.h - sprite_h - 2));
 
     /* Update the screen! */
     SDL_RenderPresent(renderer);
@@ -323,7 +323,7 @@ static void draw()
     }
 }
 
-static bool SDLCALL GDKEventWatch(void* userdata, SDL_Event* event)
+static bool SDLCALL GDKEventWatch(void *userdata, SDL_Event *event)
 {
     bool *suppressdraw = (bool *)userdata;
     SDL_assert(suppressdraw != NULL);
@@ -398,7 +398,8 @@ int main(int argc, char *argv[])
                 "[--cyclealpha]",
                 "[num_sprites]",
                 "[icon.bmp]",
-                NULL };
+                NULL
+            };
             SDLTest_CommonLogUsage(state, argv[0], options);
             quit(1);
         }
@@ -413,7 +414,7 @@ int main(int argc, char *argv[])
 
     /* Create the windows, initialize the renderers, and load the textures */
     sprites =
-        (SDL_Texture **) SDL_malloc(state->num_windows * sizeof(*sprites));
+        (SDL_Texture **)SDL_malloc(state->num_windows * sizeof(*sprites));
     if (!sprites) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Out of memory!");
         quit(2);

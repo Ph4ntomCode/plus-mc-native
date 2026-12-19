@@ -25,6 +25,7 @@
 
 #include "../../SDL_list.h"
 #include "SDL_x11video.h"
+
 #include "SDL_x11dyn.h"
 #include "SDL_x11settings.h"
 #include "SDL_x11toolkit.h"
@@ -39,7 +40,7 @@
 #ifdef SDL_VIDEO_DRIVER_X11
 
 /* Various predefined paddings */
-#define SDL_TOOLKIT_X11_ELEMENT_PADDING 4
+#define SDL_TOOLKIT_X11_ELEMENT_PADDING   4
 #define SDL_TOOLKIT_X11_ELEMENT_PADDING_2 12
 #define SDL_TOOLKIT_X11_ELEMENT_PADDING_3 8
 #define SDL_TOOLKIT_X11_ELEMENT_PADDING_4 16
@@ -56,7 +57,7 @@ typedef enum SDL_ToolkitChildModeX11
 typedef enum SDL_ToolkitThaiEncodingX11
 {
     SDL_TOOLKIT_THAI_ENCODING_X11_NONE,
-    SDL_TOOLKIT_THAI_ENCODING_X11_TIS, /* -0 */
+    SDL_TOOLKIT_THAI_ENCODING_X11_TIS,     /* -0 */
     SDL_TOOLKIT_THAI_ENCODING_X11_TIS_WIN, /* -2 */
     SDL_TOOLKIT_THAI_ENCODING_X11_TIS_MAC, /* -1 */
     SDL_TOOLKIT_THAI_ENCODING_X11_8859,
@@ -140,7 +141,7 @@ typedef struct SDL_ToolkitWindowX11
     XFontStruct *font_struct; // Latin1 (ASCII) fallback.
     SDL_ToolkitThaiEncodingX11 thai_encoding;
     SDL_ToolkitThaiFontX11 thai_font;
-    
+
     /* Control colors */
     const SDL_MessageBoxColor *color_hints;
     XColor xcolor[SDL_MESSAGEBOX_COLOR_COUNT];
@@ -196,7 +197,7 @@ typedef enum SDL_ToolkitControlStateX11
 {
     SDL_TOOLKIT_CONTROL_STATE_X11_NORMAL,
     SDL_TOOLKIT_CONTROL_STATE_X11_HOVER,
-    SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED, /* Key/Button Up */
+    SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED,      /* Key/Button Up */
     SDL_TOOLKIT_CONTROL_STATE_X11_PRESSED_HELD, /* Key/Button Down */
     SDL_TOOLKIT_CONTROL_STATE_X11_DISABLED
 } SDL_ToolkitControlStateX11;

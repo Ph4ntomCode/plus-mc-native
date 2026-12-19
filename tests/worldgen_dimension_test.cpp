@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "world/generated_chunk.h"
+#include "world/installed_templates.h"
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_density.h"
 #include "world/worldgen_dimension.h"
@@ -367,7 +368,11 @@ static void check_dimension_decoration(const WgDensityTable& nether_table,
     }
   }
   CHECK(city.valid);
-  if (city.valid) {
+  // End-city pieces are read from the extracted Minecraft template jar; that
+  // external input is absent on CI runners. Keep the block assertion whenever
+  // the templates are installed, and do not treat the missing input as a
+  // worldgen failure.
+  if (city.valid && installed_templates_available()) {
     Chunk city_chunk;
     fill_generated_dimension_decorated_chunk(end, city.chunk_x, city.chunk_z, city_chunk);
     CHECK(chunk_has_block(city_chunk, "minecraft:purpur_block") ||

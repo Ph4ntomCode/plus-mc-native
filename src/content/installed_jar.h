@@ -21,7 +21,15 @@
 #include <vector>
 #include <zlib.h>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -69,6 +77,40 @@ struct ZipEntry {
 };
 
 namespace detail {
+
+#if defined(_WIN32)
+using NativeFile = HANDLE;
+inline NativeFile invalid_native_file() {
+  return INVALID_HANDLE_VALUE;
+}
+inline NativeFile open_read_only(const fs::path& path) {
+  return CreateFileW(path.wstring().c_str(), GENERIC_READ,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                     FILE_FLAG_OVERLAPPED, nullptr);
+}
+inline bool valid_native_file(NativeFile file) {
+  return file != INVALID_HANDLE_VALUE;
+}
+inline void close_native_file(NativeFile file) {
+  if (file != INVALID_HANDLE_VALUE)
+    CloseHandle(file);
+}
+#else
+using NativeFile = int;
+inline NativeFile invalid_native_file() {
+  return -1;
+}
+inline NativeFile open_read_only(const fs::path& path) {
+  return ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+}
+inline bool valid_native_file(NativeFile file) {
+  return file >= 0;
+}
+inline void close_native_file(NativeFile file) {
+  if (file >= 0)
+    ::close(file);
+}
+#endif
 
 inline std::uint32_t rotl32(std::uint32_t value, int bits) {
   return (value << bits) | (value >> (32 - bits));
@@ -220,16 +262,13 @@ private:
   };
 
   struct Archive {
-    int fd = -1;
+    detail::NativeFile fd = detail::invalid_native_file();
     FileIdentity identity{};
     std::uint64_t size = 0;
     std::vector<std::string> names;
     std::map<std::string, ZipEntry> entries;
     ~Archive() {
-#if !defined(_WIN32)
-      if (fd >= 0)
-        ::close(fd);
-#endif
+      detail::close_native_file(fd);
     }
   };
 
@@ -254,12 +293,6 @@ public:
       error = &discard;
     }
     error->clear();
-    std::string local_error;
-#if defined(_WIN32)
-    local_error = "installed jar reader requires a POSIX host";
-    *error = local_error;
-    return false;
-#else
     // Bind the exact path to an installed launcher's profile before reading.
     fs::path profile = path;
     profile.replace_extension(".json");
@@ -272,15 +305,12 @@ public:
       return false;
     }
 
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
+    const detail::NativeFile fd = detail::open_read_only(path);
+    if (!detail::valid_native_file(fd)) {
       *error = "cannot read " + path.string();
       return false;
     }
-    auto close_fd = [&]() {
-      if (fd >= 0)
-        ::close(fd);
-    };
+    auto close_fd = [&]() { detail::close_native_file(fd); };
     FileIdentity identity;
     if (!identity_of(fd, &identity)) {
       close_fd();
@@ -364,7 +394,6 @@ public:
       index_digest = std::move(profile_digest);
     }
     return true;
-#endif
   }
 
   // Every entry name, in central-directory order. The returned reference is
@@ -398,8 +427,31 @@ public:
   }
 
 private:
-#if !defined(_WIN32)
-  static bool identity_of(int fd, FileIdentity* out) {
+  static bool identity_of(detail::NativeFile fd, FileIdentity* out) {
+#if defined(_WIN32)
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(fd, &info))
+      return false;
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        GetFileType(fd) != FILE_TYPE_DISK)
+      return false;
+    out->dev = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
+    out->ino = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+               static_cast<std::uint64_t>(info.nFileIndexLow);
+    out->size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) |
+                static_cast<std::uint64_t>(info.nFileSizeLow);
+    const auto split_time = [](const FILETIME& file_time, std::int64_t* sec, std::int64_t* nsec) {
+      ULARGE_INTEGER ticks{};
+      ticks.LowPart = file_time.dwLowDateTime;
+      ticks.HighPart = file_time.dwHighDateTime;
+      const std::uint64_t total = ticks.QuadPart;
+      *sec = static_cast<std::int64_t>(total / 10000000ull) - 11644473600ll;
+      *nsec = static_cast<std::int64_t>((total % 10000000ull) * 100ull);
+    };
+    split_time(info.ftLastWriteTime, &out->mtime_sec, &out->mtime_nsec);
+    split_time(info.ftCreationTime, &out->ctime_sec, &out->ctime_nsec);
+    return true;
+#else
     struct stat st{};
     if (::fstat(fd, &st) != 0)
       return false;
@@ -420,9 +472,36 @@ private:
     out->ctime_nsec = st.st_ctim.tv_nsec;
 #endif
     return true;
+#endif
   }
 
-  static bool pread_exact(int fd, std::uint64_t offset, void* dst, std::size_t size) {
+  static bool pread_exact(detail::NativeFile fd, std::uint64_t offset, void* dst,
+                          std::size_t size) {
+#if defined(_WIN32)
+    auto* bytes = static_cast<std::uint8_t*>(dst);
+    std::size_t done = 0;
+    while (done < size) {
+      const std::uint64_t position = offset + done;
+      if (position > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+        return false;
+      OVERLAPPED overlapped{};
+      overlapped.Offset = static_cast<DWORD>(position & 0xFFFFFFFFull);
+      overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
+      const DWORD want = static_cast<DWORD>(
+          std::min<std::size_t>(size - done, static_cast<std::size_t>(0x7FFFFFFFu)));
+      DWORD got = 0;
+      if (!ReadFile(fd, bytes + done, want, &got, &overlapped)) {
+        if (GetLastError() != ERROR_IO_PENDING)
+          return false;
+        if (!GetOverlappedResult(fd, &overlapped, &got, TRUE))
+          return false;
+      }
+      if (got == 0)
+        return false;
+      done += static_cast<std::size_t>(got);
+    }
+    return true;
+#else
     auto* bytes = static_cast<std::uint8_t*>(dst);
     std::size_t done = 0;
     while (done < size) {
@@ -439,6 +518,7 @@ private:
       done += static_cast<std::size_t>(got);
     }
     return true;
+#endif
   }
 
   static bool parse_archive(Archive& archive, std::string* error, bool skip_unsafe_names = false,
@@ -860,28 +940,6 @@ private:
     }
     return true;
   }
-#else
-  static bool identity_of(int, FileIdentity*) {
-    return false;
-  }
-  static bool pread_exact(int, std::uint64_t, void*, std::size_t) {
-    return false;
-  }
-  static bool parse_archive(Archive&, std::string*, bool, std::vector<std::string>*) {
-    return false;
-  }
-  static bool validate_local(const Archive&, const std::string&, const ZipEntry&, ZipEntry*,
-                             std::string*) {
-    return false;
-  }
-  static bool check_identity(const Archive&, std::string*) {
-    return false;
-  }
-  static bool read_entry(const Archive&, const std::string&, const ZipEntry&,
-                         std::vector<std::uint8_t>*) {
-    return false;
-  }
-#endif
 
 public:
   static std::uint32_t crc32_bytes(const std::uint8_t* data, std::size_t size) {

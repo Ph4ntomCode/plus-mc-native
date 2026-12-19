@@ -37,9 +37,9 @@
 #ifndef SDL_dialog_h_
 #define SDL_dialog_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_properties.h>
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
 
 #include <SDL3/SDL_begin_code.h>
@@ -110,7 +110,7 @@ typedef struct SDL_DialogFileFilter
  * \sa SDL_ShowOpenFolderDialog
  * \sa SDL_ShowFileDialogWithProperties
  */
-typedef void (SDLCALL *SDL_DialogFileCallback)(void *userdata, const char * const *filelist, int filter);
+typedef void(SDLCALL *SDL_DialogFileCallback)(void *userdata, const char *const *filelist, int filter);
 
 /**
  * Displays a dialog that lets the user select a file on their filesystem.
@@ -325,14 +325,14 @@ typedef enum SDL_FileDialogType
  */
 extern SDL_DECLSPEC void SDLCALL SDL_ShowFileDialogWithProperties(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata, SDL_PropertiesID props);
 
-#define SDL_PROP_FILE_DIALOG_FILTERS_POINTER     "SDL.filedialog.filters"
-#define SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER     "SDL.filedialog.nfilters"
-#define SDL_PROP_FILE_DIALOG_WINDOW_POINTER      "SDL.filedialog.window"
-#define SDL_PROP_FILE_DIALOG_LOCATION_STRING     "SDL.filedialog.location"
-#define SDL_PROP_FILE_DIALOG_MANY_BOOLEAN        "SDL.filedialog.many"
-#define SDL_PROP_FILE_DIALOG_TITLE_STRING        "SDL.filedialog.title"
-#define SDL_PROP_FILE_DIALOG_ACCEPT_STRING       "SDL.filedialog.accept"
-#define SDL_PROP_FILE_DIALOG_CANCEL_STRING       "SDL.filedialog.cancel"
+#define SDL_PROP_FILE_DIALOG_FILTERS_POINTER "SDL.filedialog.filters"
+#define SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER "SDL.filedialog.nfilters"
+#define SDL_PROP_FILE_DIALOG_WINDOW_POINTER  "SDL.filedialog.window"
+#define SDL_PROP_FILE_DIALOG_LOCATION_STRING "SDL.filedialog.location"
+#define SDL_PROP_FILE_DIALOG_MANY_BOOLEAN    "SDL.filedialog.many"
+#define SDL_PROP_FILE_DIALOG_TITLE_STRING    "SDL.filedialog.title"
+#define SDL_PROP_FILE_DIALOG_ACCEPT_STRING   "SDL.filedialog.accept"
+#define SDL_PROP_FILE_DIALOG_CANCEL_STRING   "SDL.filedialog.cancel"
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

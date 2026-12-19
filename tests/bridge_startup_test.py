@@ -31,6 +31,8 @@ import time
 import zipfile
 from pathlib import Path
 
+import wire_client
+
 TIMEOUT = 45
 
 
@@ -56,8 +58,8 @@ class Server:
                 "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
                 "--data", str(data), "--config-dir", str(config), "--accept-eula", *extra]
         self.handle = self.log.open("w")
-        self.proc = subprocess.Popen(args, stdout=self.handle, stderr=subprocess.STDOUT,
-                                     text=True, cwd=config)
+        self.proc = wire_client.start_process(args, stdout=self.handle, stderr=subprocess.STDOUT,
+                                              text=True, cwd=config)
 
     def wait_for(self, needle: str, timeout: float = TIMEOUT) -> str:
         deadline = time.time() + timeout

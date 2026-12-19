@@ -137,6 +137,7 @@ struct WindowSummary {
   // The scripted menu input smoke: every check passed, the first failure, the
   // checks run, and the settings the run left saved.
   bool menu_input_ok = false;
+  bool menu_probe_cancelled = false;
   std::string menu_error;
   int menu_checks = 0;
   int menu_checks_passed = 0;

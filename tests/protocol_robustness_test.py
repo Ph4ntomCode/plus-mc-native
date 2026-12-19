@@ -518,6 +518,8 @@ def main() -> int:
         return 2
     binary = Path(sys.argv[1]).resolve()
     data = Path(sys.argv[2]).resolve()
+    if not wire.require_vanilla_data(data):
+        return 77
     started = time.time()
     server = Server(binary, data)
     try:

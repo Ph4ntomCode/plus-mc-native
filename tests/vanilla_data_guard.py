@@ -7,6 +7,7 @@ writes and explicit copies from watched roots, including through shutil.
 
 import os
 import pathlib
+import shutil
 import sys
 
 _ROOTS = set()
@@ -69,13 +70,57 @@ def _on_audit(event, args):
         return
 
 
+def _check_copy_path(event, path):
+    root = _root_containing(path)
+    if root is not None:
+        _refuse(event, path, root)
+
+
+def _install_copy_guards():
+    """Guard high-level copy helpers directly.
+
+    Some Python builds (notably Windows shutil.copyfile paths) do not emit an
+    audit event for the copy itself, so the audit hook alone can miss a copy
+    whose source is inside the read-only data root. These wrappers keep the
+    same contract on every platform.
+    """
+    original_copyfile = shutil.copyfile
+    original_copy2 = shutil.copy2
+    original_copytree = shutil.copytree
+
+    def copyfile(src, dst, *args, **kwargs):
+        _check_copy_path("shutil.copyfile", src)
+        _check_copy_path("shutil.copyfile", dst)
+        return original_copyfile(src, dst, *args, **kwargs)
+
+    def copy2(src, dst, *args, **kwargs):
+        _check_copy_path("shutil.copy2", src)
+        _check_copy_path("shutil.copy2", dst)
+        return original_copy2(src, dst, *args, **kwargs)
+
+    def copytree(src, dst, *args, **kwargs):
+        _check_copy_path("shutil.copytree", src)
+        _check_copy_path("shutil.copytree", dst)
+        return original_copytree(src, dst, *args, **kwargs)
+
+    shutil.copyfile = copyfile
+    shutil.copy2 = copy2
+    shutil.copytree = copytree
+
+
 def install(root):
     """Refuse Python-level writes anywhere under `root`. Idempotent."""
     global _installed
     _ROOTS.add(os.path.abspath(os.fspath(root)))
     if not _installed:
+        _install_copy_guards()
         sys.addaudithook(_on_audit)
         _installed = True
+
+
+def release(root):
+    """Stop refusing writes under `root`, so a scratch fixture can be removed."""
+    _ROOTS.discard(os.path.abspath(os.fspath(root)))
 
 
 def watch_repo():

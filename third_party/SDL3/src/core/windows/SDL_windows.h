@@ -125,6 +125,7 @@
 #endif
 
 #include <windows.h>
+
 #include <basetyps.h> // for REFIID with broken mingw.org headers
 #include <mmreg.h>
 

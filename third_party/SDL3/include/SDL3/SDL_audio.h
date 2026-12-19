@@ -128,12 +128,12 @@
 #ifndef SDL_audio_h_
 #define SDL_audio_h_
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_endian.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_mutex.h>
 #include <SDL3/SDL_properties.h>
-#include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -148,7 +148,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_MASK_BITSIZE       (0xFFu)
+#define SDL_AUDIO_MASK_BITSIZE (0xFFu)
 
 /**
  * Mask of bits in an SDL_AudioFormat that contain the floating point flag.
@@ -157,7 +157,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_MASK_FLOAT         (1u<<8)
+#define SDL_AUDIO_MASK_FLOAT (1u << 8)
 
 /**
  * Mask of bits in an SDL_AudioFormat that contain the bigendian flag.
@@ -167,7 +167,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_MASK_BIG_ENDIAN    (1u<<12)
+#define SDL_AUDIO_MASK_BIG_ENDIAN (1u << 12)
 
 /**
  * Mask of bits in an SDL_AudioFormat that contain the signed data flag.
@@ -176,7 +176,7 @@ extern "C" {
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_MASK_SIGNED        (1u<<15)
+#define SDL_AUDIO_MASK_SIGNED (1u << 15)
 
 /**
  * Define an SDL_AudioFormat value.
@@ -220,36 +220,35 @@ extern "C" {
  */
 typedef enum SDL_AudioFormat
 {
-    SDL_AUDIO_UNKNOWN   = 0x0000u,  /**< Unspecified audio format */
-    SDL_AUDIO_U8        = 0x0008u,  /**< Unsigned 8-bit samples */
-        /* SDL_DEFINE_AUDIO_FORMAT(0, 0, 0, 8), */
-    SDL_AUDIO_S8        = 0x8008u,  /**< Signed 8-bit samples */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 8), */
-    SDL_AUDIO_S16LE     = 0x8010u,  /**< Signed 16-bit samples */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 16), */
-    SDL_AUDIO_S16BE     = 0x9010u,  /**< As above, but big-endian byte order */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 1, 0, 16), */
-    SDL_AUDIO_S32LE     = 0x8020u,  /**< 32-bit integer samples */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 32), */
-    SDL_AUDIO_S32BE     = 0x9020u,  /**< As above, but big-endian byte order */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 1, 0, 32), */
-    SDL_AUDIO_F32LE     = 0x8120u,  /**< 32-bit floating point samples */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 1, 32), */
-    SDL_AUDIO_F32BE     = 0x9120u,  /**< As above, but big-endian byte order */
-        /* SDL_DEFINE_AUDIO_FORMAT(1, 1, 1, 32), */
+    SDL_AUDIO_UNKNOWN = 0x0000u, /**< Unspecified audio format */
+    SDL_AUDIO_U8 = 0x0008u,      /**< Unsigned 8-bit samples */
+    /* SDL_DEFINE_AUDIO_FORMAT(0, 0, 0, 8), */
+    SDL_AUDIO_S8 = 0x8008u, /**< Signed 8-bit samples */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 8), */
+    SDL_AUDIO_S16LE = 0x8010u, /**< Signed 16-bit samples */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 16), */
+    SDL_AUDIO_S16BE = 0x9010u, /**< As above, but big-endian byte order */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 1, 0, 16), */
+    SDL_AUDIO_S32LE = 0x8020u, /**< 32-bit integer samples */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 0, 32), */
+    SDL_AUDIO_S32BE = 0x9020u, /**< As above, but big-endian byte order */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 1, 0, 32), */
+    SDL_AUDIO_F32LE = 0x8120u, /**< 32-bit floating point samples */
+    /* SDL_DEFINE_AUDIO_FORMAT(1, 0, 1, 32), */
+    SDL_AUDIO_F32BE = 0x9120u, /**< As above, but big-endian byte order */
+/* SDL_DEFINE_AUDIO_FORMAT(1, 1, 1, 32), */
 
-    /* These represent the current system's byteorder. */
-    #if SDL_BYTEORDER == SDL_LIL_ENDIAN
+/* These represent the current system's byteorder. */
+#if SDL_BYTEORDER == SDL_LIL_ENDIAN
     SDL_AUDIO_S16 = SDL_AUDIO_S16LE,
     SDL_AUDIO_S32 = SDL_AUDIO_S32LE,
     SDL_AUDIO_F32 = SDL_AUDIO_F32LE
-    #else
+#else
     SDL_AUDIO_S16 = SDL_AUDIO_S16BE,
     SDL_AUDIO_S32 = SDL_AUDIO_S32BE,
     SDL_AUDIO_F32 = SDL_AUDIO_F32BE
-    #endif
+#endif
 } SDL_AudioFormat;
-
 
 /**
  * Retrieve the size, in bits, from an SDL_AudioFormat.
@@ -263,7 +262,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_BITSIZE(x)         ((x) & SDL_AUDIO_MASK_BITSIZE)
+#define SDL_AUDIO_BITSIZE(x) ((x) & SDL_AUDIO_MASK_BITSIZE)
 
 /**
  * Retrieve the size, in bytes, from an SDL_AudioFormat.
@@ -277,7 +276,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_BYTESIZE(x)        (SDL_AUDIO_BITSIZE(x) / 8)
+#define SDL_AUDIO_BYTESIZE(x) (SDL_AUDIO_BITSIZE(x) / 8)
 
 /**
  * Determine if an SDL_AudioFormat represents floating point data.
@@ -291,7 +290,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISFLOAT(x)         ((x) & SDL_AUDIO_MASK_FLOAT)
+#define SDL_AUDIO_ISFLOAT(x) ((x) & SDL_AUDIO_MASK_FLOAT)
 
 /**
  * Determine if an SDL_AudioFormat represents bigendian data.
@@ -305,7 +304,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISBIGENDIAN(x)     ((x) & SDL_AUDIO_MASK_BIG_ENDIAN)
+#define SDL_AUDIO_ISBIGENDIAN(x) ((x) & SDL_AUDIO_MASK_BIG_ENDIAN)
 
 /**
  * Determine if an SDL_AudioFormat represents littleendian data.
@@ -319,7 +318,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISLITTLEENDIAN(x)  (!SDL_AUDIO_ISBIGENDIAN(x))
+#define SDL_AUDIO_ISLITTLEENDIAN(x) (!SDL_AUDIO_ISBIGENDIAN(x))
 
 /**
  * Determine if an SDL_AudioFormat represents signed data.
@@ -333,7 +332,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISSIGNED(x)        ((x) & SDL_AUDIO_MASK_SIGNED)
+#define SDL_AUDIO_ISSIGNED(x) ((x) & SDL_AUDIO_MASK_SIGNED)
 
 /**
  * Determine if an SDL_AudioFormat represents integer data.
@@ -347,7 +346,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISINT(x)           (!SDL_AUDIO_ISFLOAT(x))
+#define SDL_AUDIO_ISINT(x) (!SDL_AUDIO_ISFLOAT(x))
 
 /**
  * Determine if an SDL_AudioFormat represents unsigned data.
@@ -361,8 +360,7 @@ typedef enum SDL_AudioFormat
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_ISUNSIGNED(x)      (!SDL_AUDIO_ISSIGNED(x))
-
+#define SDL_AUDIO_ISUNSIGNED(x) (!SDL_AUDIO_ISSIGNED(x))
 
 /**
  * SDL Audio Device instance IDs.
@@ -382,7 +380,7 @@ typedef Uint32 SDL_AudioDeviceID;
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ((SDL_AudioDeviceID) 0xFFFFFFFFu)
+#define SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ((SDL_AudioDeviceID)0xFFFFFFFFu)
 
 /**
  * A value used to request a default recording audio device.
@@ -393,7 +391,7 @@ typedef Uint32 SDL_AudioDeviceID;
  *
  * \since This macro is available since SDL 3.2.0.
  */
-#define SDL_AUDIO_DEVICE_DEFAULT_RECORDING ((SDL_AudioDeviceID) 0xFFFFFFFEu)
+#define SDL_AUDIO_DEVICE_DEFAULT_RECORDING ((SDL_AudioDeviceID)0xFFFFFFFEu)
 
 /**
  * Format specifier for audio data.
@@ -404,9 +402,9 @@ typedef Uint32 SDL_AudioDeviceID;
  */
 typedef struct SDL_AudioSpec
 {
-    SDL_AudioFormat format;     /**< Audio data format */
-    int channels;               /**< Number of channels: 1 mono, 2 stereo, etc */
-    int freq;                   /**< sample rate: sample frames per second */
+    SDL_AudioFormat format; /**< Audio data format */
+    int channels;           /**< Number of channels: 1 mono, 2 stereo, etc */
+    int freq;               /**< sample rate: sample frames per second */
 } SDL_AudioSpec;
 
 /**
@@ -452,7 +450,6 @@ typedef struct SDL_AudioSpec
  * \sa SDL_CreateAudioStream
  */
 typedef struct SDL_AudioStream SDL_AudioStream;
-
 
 /* Function prototypes */
 
@@ -501,7 +498,7 @@ extern SDL_DECLSPEC int SDLCALL SDL_GetNumAudioDrivers(void);
  *
  * \sa SDL_GetNumAudioDrivers
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAudioDriver(int index);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAudioDriver(int index);
 
 /**
  * Get the name of the current audio driver.
@@ -517,7 +514,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetAudioDriver(int index);
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetCurrentAudioDriver(void);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetCurrentAudioDriver(void);
 
 /**
  * Get a list of currently-connected audio playback devices.
@@ -546,7 +543,7 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetCurrentAudioDriver(void);
  * \sa SDL_OpenAudioDevice
  * \sa SDL_GetAudioRecordingDevices
  */
-extern SDL_DECLSPEC SDL_AudioDeviceID * SDLCALL SDL_GetAudioPlaybackDevices(int *count);
+extern SDL_DECLSPEC SDL_AudioDeviceID *SDLCALL SDL_GetAudioPlaybackDevices(int *count);
 
 /**
  * Get a list of currently-connected audio recording devices.
@@ -575,7 +572,7 @@ extern SDL_DECLSPEC SDL_AudioDeviceID * SDLCALL SDL_GetAudioPlaybackDevices(int 
  * \sa SDL_OpenAudioDevice
  * \sa SDL_GetAudioPlaybackDevices
  */
-extern SDL_DECLSPEC SDL_AudioDeviceID * SDLCALL SDL_GetAudioRecordingDevices(int *count);
+extern SDL_DECLSPEC SDL_AudioDeviceID *SDLCALL SDL_GetAudioRecordingDevices(int *count);
 
 /**
  * Get the human-readable name of a specific audio device.
@@ -600,7 +597,7 @@ extern SDL_DECLSPEC SDL_AudioDeviceID * SDLCALL SDL_GetAudioRecordingDevices(int
  * \sa SDL_GetAudioPlaybackDevices
  * \sa SDL_GetAudioRecordingDevices
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAudioDeviceName(SDL_AudioDeviceID devid);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAudioDeviceName(SDL_AudioDeviceID devid);
 
 /**
  * Get the current audio format of a specific audio device.
@@ -658,7 +655,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetAudioDeviceFormat(SDL_AudioDeviceID devi
  *
  * \sa SDL_SetAudioStreamInputChannelMap
  */
-extern SDL_DECLSPEC int * SDLCALL SDL_GetAudioDeviceChannelMap(SDL_AudioDeviceID devid, int *count);
+extern SDL_DECLSPEC int *SDLCALL SDL_GetAudioDeviceChannelMap(SDL_AudioDeviceID devid, int *count);
 
 /**
  * Open a specific audio device.
@@ -973,7 +970,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_CloseAudioDevice(SDL_AudioDeviceID devid);
  * \sa SDL_UnbindAudioStream
  * \sa SDL_GetAudioStreamDevice
  */
-extern SDL_DECLSPEC bool SDLCALL SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream * const *streams, int num_streams);
+extern SDL_DECLSPEC bool SDLCALL SDL_BindAudioStreams(SDL_AudioDeviceID devid, SDL_AudioStream *const *streams, int num_streams);
 
 /**
  * Bind a single audio stream to an audio device.
@@ -1015,7 +1012,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_BindAudioStream(SDL_AudioDeviceID devid, SD
  *
  * \sa SDL_BindAudioStreams
  */
-extern SDL_DECLSPEC void SDLCALL SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams);
+extern SDL_DECLSPEC void SDLCALL SDL_UnbindAudioStreams(SDL_AudioStream *const *streams, int num_streams);
 
 /**
  * Unbind a single audio stream from its audio device.
@@ -1081,7 +1078,7 @@ extern SDL_DECLSPEC SDL_AudioDeviceID SDLCALL SDL_GetAudioStreamDevice(SDL_Audio
  * \sa SDL_SetAudioStreamFormat
  * \sa SDL_DestroyAudioStream
  */
-extern SDL_DECLSPEC SDL_AudioStream * SDLCALL SDL_CreateAudioStream(const SDL_AudioSpec *src_spec, const SDL_AudioSpec *dst_spec);
+extern SDL_DECLSPEC SDL_AudioStream *SDLCALL SDL_CreateAudioStream(const SDL_AudioSpec *src_spec, const SDL_AudioSpec *dst_spec);
 
 /**
  * Get the properties associated with an audio stream.
@@ -1108,7 +1105,6 @@ extern SDL_DECLSPEC SDL_AudioStream * SDLCALL SDL_CreateAudioStream(const SDL_Au
 extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetAudioStreamProperties(SDL_AudioStream *stream);
 
 #define SDL_PROP_AUDIOSTREAM_AUTO_CLEANUP_BOOLEAN "SDL.audiostream.auto_cleanup"
-
 
 /**
  * Query the current format of an audio stream.
@@ -1280,7 +1276,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioStreamGain(SDL_AudioStream *stream,
  *
  * \sa SDL_SetAudioStreamInputChannelMap
  */
-extern SDL_DECLSPEC int * SDLCALL SDL_GetAudioStreamInputChannelMap(SDL_AudioStream *stream, int *count);
+extern SDL_DECLSPEC int *SDLCALL SDL_GetAudioStreamInputChannelMap(SDL_AudioStream *stream, int *count);
 
 /**
  * Get the current output channel map of an audio stream.
@@ -1304,7 +1300,7 @@ extern SDL_DECLSPEC int * SDLCALL SDL_GetAudioStreamInputChannelMap(SDL_AudioStr
  *
  * \sa SDL_SetAudioStreamInputChannelMap
  */
-extern SDL_DECLSPEC int * SDLCALL SDL_GetAudioStreamOutputChannelMap(SDL_AudioStream *stream, int *count);
+extern SDL_DECLSPEC int *SDLCALL SDL_GetAudioStreamOutputChannelMap(SDL_AudioStream *stream, int *count);
 
 /**
  * Set the current input channel map of an audio stream.
@@ -1482,7 +1478,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamData(SDL_AudioStream *stream,
  * \sa SDL_SetAudioStreamGetCallback
  * \sa SDL_SetAudioStreamPutCallback
  */
-typedef void (SDLCALL *SDL_AudioStreamDataCompleteCallback)(void *userdata, const void *buf, int buflen);
+typedef void(SDLCALL *SDL_AudioStreamDataCompleteCallback)(void *userdata, const void *buf, int buflen);
 
 /**
  * Add external data to an audio stream without copying it.
@@ -1582,7 +1578,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamDataNoCopy(SDL_AudioStream *s
  * \sa SDL_GetAudioStreamData
  * \sa SDL_GetAudioStreamQueued
  */
-extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void * const *channel_buffers, int num_channels, int num_samples);
+extern SDL_DECLSPEC bool SDLCALL SDL_PutAudioStreamPlanarData(SDL_AudioStream *stream, const void *const *channel_buffers, int num_channels, int num_samples);
 
 /**
  * Get converted/resampled data from the stream.
@@ -1640,7 +1636,6 @@ extern SDL_DECLSPEC int SDLCALL SDL_GetAudioStreamData(SDL_AudioStream *stream, 
  */
 extern SDL_DECLSPEC int SDLCALL SDL_GetAudioStreamAvailable(SDL_AudioStream *stream);
 
-
 /**
  * Get the number of bytes currently queued.
  *
@@ -1678,7 +1673,6 @@ extern SDL_DECLSPEC int SDLCALL SDL_GetAudioStreamAvailable(SDL_AudioStream *str
  * \sa SDL_ClearAudioStream
  */
 extern SDL_DECLSPEC int SDLCALL SDL_GetAudioStreamQueued(SDL_AudioStream *stream);
-
 
 /**
  * Tell the stream that you're done sending data, and anything being buffered
@@ -1787,7 +1781,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ResumeAudioStreamDevice(SDL_AudioStream *st
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_AudioStreamDevicePaused(SDL_AudioStream *stream);
 
-
 /**
  * Lock an audio stream for serialized access.
  *
@@ -1825,7 +1818,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_AudioStreamDevicePaused(SDL_AudioStream *st
  * \sa SDL_UnlockAudioStream
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_LockAudioStream(SDL_AudioStream *stream);
-
 
 /**
  * Unlock an audio stream for serialized access.
@@ -1887,7 +1879,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_UnlockAudioStream(SDL_AudioStream *stream);
  * \sa SDL_SetAudioStreamGetCallback
  * \sa SDL_SetAudioStreamPutCallback
  */
-typedef void (SDLCALL *SDL_AudioStreamCallback)(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount);
+typedef void(SDLCALL *SDL_AudioStreamCallback)(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount);
 
 /**
  * Set a callback that runs when data is requested from an audio stream.
@@ -1984,7 +1976,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioStreamGetCallback(SDL_AudioStream *
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioStreamPutCallback(SDL_AudioStream *stream, SDL_AudioStreamCallback callback, void *userdata);
 
-
 /**
  * Free an audio stream.
  *
@@ -2005,7 +1996,6 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioStreamPutCallback(SDL_AudioStream *
  * \sa SDL_CreateAudioStream
  */
 extern SDL_DECLSPEC void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *stream);
-
 
 /**
  * Convenience function for straightforward audio init for the common case.
@@ -2067,7 +2057,7 @@ extern SDL_DECLSPEC void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *stream)
  * \sa SDL_GetAudioStreamDevice
  * \sa SDL_ResumeAudioStreamDevice
  */
-extern SDL_DECLSPEC SDL_AudioStream * SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_AudioSpec *spec, SDL_AudioStreamCallback callback, void *userdata);
+extern SDL_DECLSPEC SDL_AudioStream *SDLCALL SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_AudioSpec *spec, SDL_AudioStreamCallback callback, void *userdata);
 
 /**
  * A callback that fires when data is about to be fed to an audio device.
@@ -2104,7 +2094,7 @@ extern SDL_DECLSPEC SDL_AudioStream * SDLCALL SDL_OpenAudioDeviceStream(SDL_Audi
  *
  * \sa SDL_SetAudioPostmixCallback
  */
-typedef void (SDLCALL *SDL_AudioPostmixCallback)(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen);
+typedef void(SDLCALL *SDL_AudioPostmixCallback)(void *userdata, const SDL_AudioSpec *spec, float *buffer, int buflen);
 
 /**
  * Set a callback that fires when data is about to be fed to an audio device.
@@ -2159,7 +2149,6 @@ typedef void (SDLCALL *SDL_AudioPostmixCallback)(void *userdata, const SDL_Audio
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_SetAudioPostmixCallback(SDL_AudioDeviceID devid, SDL_AudioPostmixCallback callback, void *userdata);
-
 
 /**
  * Load the audio data of a WAVE file into memory.
@@ -2354,7 +2343,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_ConvertAudioSamples(const SDL_AudioSpec *sr
  *
  * \since This function is available since SDL 3.2.0.
  */
-extern SDL_DECLSPEC const char * SDLCALL SDL_GetAudioFormatName(SDL_AudioFormat format);
+extern SDL_DECLSPEC const char *SDLCALL SDL_GetAudioFormatName(SDL_AudioFormat format);
 
 /**
  * Get the appropriate memset value for silencing an audio format.
@@ -2371,7 +2360,6 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetAudioFormatName(SDL_AudioFormat 
  * \since This function is available since SDL 3.2.0.
  */
 extern SDL_DECLSPEC int SDLCALL SDL_GetSilenceValueForFormat(SDL_AudioFormat format);
-
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus

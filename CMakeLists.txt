@@ -2886,7 +2886,7 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_BINARY_DIR}/native-cross-compiler-evidence.json)
         set_tests_properties(plugin-native-cross-compiler PROPERTIES
                              LABELS "plugin;native;abi;integration"
-                             TIMEOUT 180 RUN_SERIAL TRUE)
+                             TIMEOUT 180 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
       endif()
       # Compile two isolated native fixtures at test time and exercise their
       # commands, shared event dispatch and shutdown in one live server.
@@ -4080,6 +4080,7 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_player_plugin.toml
                     $<TARGET_FILE:plusmc-plugin-oldhost>
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/old_host_plugin.toml)
+          set_tests_properties(plugin-load PROPERTIES SKIP_RETURN_CODE 77)
         endif()
         # Phase 9: a translated placement and break fire the same plugin block
         # events as a canonical one, and a `/blockguard` denial restores the
@@ -4095,6 +4096,8 @@ if(BUILD_TESTING)
                       $<TARGET_FILE:plusmc-plugin-greeter>
                       ${CMAKE_CURRENT_SOURCE_DIR}/examples/greeter/+mc-plugin.toml
                       ${_translated_protocol})
+            set_tests_properties(translated-plugin-block-${_translated_protocol}
+                                 PROPERTIES SKIP_RETURN_CODE 77)
           endforeach()
         endif()
         # Phase 9: entity metadata and arm animations cross the translated
@@ -4108,6 +4111,8 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_entity_sync_test.py
                     $<TARGET_FILE:plusmc>
                     ${_entity_protocol})
+          set_tests_properties(translated-entity-sync-${_entity_protocol}
+                               PROPERTIES SKIP_RETURN_CODE 77)
         endforeach()
         # One item population for both client kinds: a canonical drop reaches the
         # translated peer, a translated break's drop reaches the canonical
@@ -4119,6 +4124,8 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_item_visibility_test.py
                     $<TARGET_FILE:plusmc>
                     ${_item_protocol})
+          set_tests_properties(translated-item-visibility-${_item_protocol}
+                               PROPERTIES SKIP_RETURN_CODE 77)
         endforeach()
         # The component half of the same path: a canonical stack's damage,
         # enchantments, armor trim and potion contents reach the 1.21.11 peer
@@ -4132,6 +4139,8 @@ if(BUILD_TESTING)
                   ${CMAKE_CURRENT_SOURCE_DIR}/tests/translated_item_components_test.py
                   $<TARGET_FILE:plusmc>
                   774)
+        set_tests_properties(translated-item-components-774
+                             PROPERTIES SKIP_RETURN_CODE 77)
         # Milestone D: commands /gamemode /tp /give /time (chat + chat_command paths).
         add_test(NAME commands
           COMMAND ${Python3_EXECUTABLE}
@@ -4271,3 +4280,23 @@ if(BUILD_TESTING)
     message(STATUS "Python3 not found — skipping Python-based tests")
   endif()
 endif()
+
+# Tests that need an external Minecraft data root exit 77 when that input is
+# absent (CI has no data/vanilla). Only these tests treat exit 77 as a skip;
+# all other non-zero exits still fail.
+set_tests_properties(
+  block-shapes container-stream content-channel entity-stream hostile-command
+  inventory-stream launcher-flows mod-package native-client native-frost
+  native-sdk-install native-stack plugin-native-command-tree
+  plugin-native-consumable-use plugin-native-data-persistence
+  plugin-native-item-use plugin-native-permissions-live
+  plugin-native-player-damage plugin-native-player-op-level-live
+  plugin-native-reload-preflight plugin-native-worker
+  position-reconcile protocol-robustness
+  soak-cycles wasm-server world-interact world-mesh world-stream
+  PROPERTIES SKIP_RETURN_CODE 77)
+foreach(_plusmc_optional_skip_test IN ITEMS chat-isolation mod-build translated-chat-isolation)
+  if(TEST ${_plusmc_optional_skip_test})
+    set_tests_properties(${_plusmc_optional_skip_test} PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+endforeach()

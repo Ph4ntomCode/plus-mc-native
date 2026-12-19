@@ -1135,7 +1135,6 @@ extern "C" {
  */
 #define SDL_HINT_HIDAPI_LIBUSB "SDL_HIDAPI_LIBUSB"
 
-
 /**
  * A variable to control whether HIDAPI uses libusb for GameCube adapters.
  *
@@ -1459,10 +1458,10 @@ extern "C" {
 #define SDL_HINT_JOYSTICK_GAMEINPUT "SDL_JOYSTICK_GAMEINPUT"
 
 /**
- * A variable controlling whether GameInput should be used for handling 
- * GIP devices that require raw report processing, but aren't supported 
+ * A variable controlling whether GameInput should be used for handling
+ * GIP devices that require raw report processing, but aren't supported
  * by HIDRAW, such as Xbox One Guitars.
- * 
+ *
  * Note that this is only supported with GameInput 3 or newer.
  *
  * The variable can be set to the following values:
@@ -3128,7 +3127,7 @@ extern "C" {
  *
  * \since This hint is available since SDL 3.2.0.
  */
-#define SDL_HINT_OPENVR_LIBRARY              "SDL_OPENVR_LIBRARY"
+#define SDL_HINT_OPENVR_LIBRARY "SDL_OPENVR_LIBRARY"
 
 /**
  * A variable controlling which orientations are allowed on iOS/Android.
@@ -3448,7 +3447,7 @@ extern "C" {
  *
  * \since This hint is available since SDL 3.4.0.
  */
-#define SDL_HINT_PS2_GS_WIDTH    "SDL_PS2_GS_WIDTH"
+#define SDL_HINT_PS2_GS_WIDTH "SDL_PS2_GS_WIDTH"
 
 /**
  * A variable controlling the height of the PS2's framebuffer in pixels.
@@ -3457,7 +3456,7 @@ extern "C" {
  *
  * \since This hint is available since SDL 3.4.0.
  */
-#define SDL_HINT_PS2_GS_HEIGHT    "SDL_PS2_GS_HEIGHT"
+#define SDL_HINT_PS2_GS_HEIGHT "SDL_PS2_GS_HEIGHT"
 
 /**
  * A variable controlling whether the signal is interlaced or progressive.
@@ -3469,7 +3468,7 @@ extern "C" {
  *
  * \since This hint is available since SDL 3.4.0.
  */
-#define SDL_HINT_PS2_GS_PROGRESSIVE    "SDL_PS2_GS_PROGRESSIVE"
+#define SDL_HINT_PS2_GS_PROGRESSIVE "SDL_PS2_GS_PROGRESSIVE"
 
 /**
  * A variable controlling the video mode of the console.
@@ -3482,7 +3481,7 @@ extern "C" {
  *
  * \since This hint is available since SDL 3.4.0.
  */
-#define SDL_HINT_PS2_GS_MODE    "SDL_PS2_GS_MODE"
+#define SDL_HINT_PS2_GS_MODE "SDL_PS2_GS_MODE"
 
 /**
  * A variable controlling the pixel storage mode of the PS2's framebuffer.

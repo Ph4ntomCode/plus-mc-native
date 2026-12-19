@@ -35,8 +35,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wire_client  # noqa: E402
 from asset_atlas_test import read_ppm  # noqa: E402
-from world_mesh_test import (BLOCK_TEXTURES, FACE_SHADES, GRASS_SIDE, GRASS_TOP, HOST,  # noqa: E402
-                             make_install, run_client, sky_colour, wait_listening)
+from world_mesh_test import (BEDROCK, BLOCK_TEXTURES, DIRT, FACE_SHADES, GRASS_SIDE,  # noqa: E402
+                             GRASS_TOP, HOST, SAND, STONE, WATER, make_install,
+                             run_client, sky_colour, wait_listening)
 
 VIEW_DISTANCE = 3
 WALK_BLOCKS = 48
@@ -67,6 +68,8 @@ def main() -> int:
         gone = {"PLUSMC_MINECRAFT_DIR": str(root / "no-install")}
 
         data = Path(__file__).resolve().parent.parent / "data" / "vanilla"
+        if not wire_client.require_vanilla_data(data):
+            return 77
         log: list[str] = []
         proc = None
         try:

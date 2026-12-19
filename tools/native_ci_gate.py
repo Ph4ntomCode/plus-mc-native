@@ -34,7 +34,8 @@ def checkout(root):
     changes = git("status", "--porcelain", "--untracked-files=all", "--", "CMakeLists.txt",
                   "CMakePresets.json", ".github/workflows/ci.yml", "src", "client", "tests",
                   "examples", "tools", "sdk", "cmake", "docs", ":(exclude)docs/evidence")
-    return {"commit": revision, "source_dirty": bool(changes)}
+    return {"commit": revision, "source_dirty": bool(changes),
+            "changes": changes.splitlines() if changes else []}
 
 
 def inputs(build, output, tests, ctest):
@@ -103,7 +104,9 @@ def main():
         report["expected_commit"] = args.expected_commit
         report["checkout_before"] = revision = checkout(root)
         if args.expected_commit and (revision["commit"] != args.expected_commit or revision["source_dirty"]):
-            raise ValueError("expected a clean source checkout at the requested commit")
+            changed = revision.get("changes", [])
+            detail = f": {'; '.join(changed[:10])}" if changed else ""
+            raise ValueError("expected a clean source checkout at the requested commit" + detail)
         ctest = shutil.which("ctest")
         if ctest is None:
             raise ValueError("ctest executable is missing")

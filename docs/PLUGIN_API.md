@@ -746,14 +746,11 @@ thread. Offhand uses and items without a modeled use do not reach it.
 
 The `plugin-native-item-use` live regression test compiles an observer plugin,
 checks its tick callback, then sends a real snowball use packet and verifies
-both the item-use callback payload and the consumed inventory stack. Its
-reproducible run is recorded in
-[`native-item-use-event.json`](evidence/native-item-use-event.json). The
+both the item-use callback payload and the consumed inventory stack. The
 `plugin-native-consumable-use` regression uses a golden apple through a real
 client and verifies the native event payload, Regeneration II and Absorption I
-packets, and the consumed stack; its run is recorded in
-[`native-consumable-item-use-event.json`](evidence/native-consumable-item-use-event.json).
-These fixtures cover two modeled item-use paths; many item paths remain
+packets, and the consumed stack. These tests cover two modeled item-use paths;
+many item paths remain
 untested. A block placement is `PMC_EVENT_BLOCK_PLACE`; a fire charge, bone
 meal, hoes and other item paths the engine does not model remain outside these
 events. A container interaction opens the menu before any item use, so a bucket

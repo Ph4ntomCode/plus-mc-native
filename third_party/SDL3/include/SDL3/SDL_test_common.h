@@ -44,19 +44,19 @@
 #endif
 
 typedef Uint32 SDLTest_VerboseFlags;
-#define VERBOSE_VIDEO   0x00000001
-#define VERBOSE_MODES   0x00000002
-#define VERBOSE_RENDER  0x00000004
-#define VERBOSE_EVENT   0x00000008
-#define VERBOSE_AUDIO   0x00000010
-#define VERBOSE_MOTION  0x00000020
+#define VERBOSE_VIDEO  0x00000001
+#define VERBOSE_MODES  0x00000002
+#define VERBOSE_RENDER 0x00000004
+#define VERBOSE_EVENT  0x00000008
+#define VERBOSE_AUDIO  0x00000010
+#define VERBOSE_MOTION 0x00000020
 
 /* !< Function pointer parsing one argument at argv[index], returning the number of parsed arguments,
  *    or a negative value when the argument is invalid */
-typedef int (SDLCALL *SDLTest_ParseArgumentsFp)(void *data, char **argv, int index);
+typedef int(SDLCALL *SDLTest_ParseArgumentsFp)(void *data, char **argv, int index);
 
 /* !< Finalize the argument parser. */
-typedef void (SDLCALL *SDLTest_FinalizeArgumentParserFp)(void *arg);
+typedef void(SDLCALL *SDLTest_FinalizeArgumentParserFp)(void *arg);
 
 typedef struct SDLTest_ArgumentParser
 {
@@ -181,7 +181,7 @@ extern "C" {
  *
  * \returns a newly allocated common state object.
  */
-SDLTest_CommonState * SDLCALL SDLTest_CommonCreateState(char **argv, SDL_InitFlags flags);
+SDLTest_CommonState *SDLCALL SDLTest_CommonCreateState(char **argv, SDL_InitFlags flags);
 
 /**
  * Free the common state object.
@@ -201,7 +201,6 @@ void SDLCALL SDLTest_CommonDestroyState(SDLTest_CommonState *state);
  * \returns the number of arguments processed (i.e. 1 for --fullscreen, 2 for --video [videodriver], or -1 on error.
  */
 int SDLCALL SDLTest_CommonArg(SDLTest_CommonState *state, int index);
-
 
 /**
  * Logs command line usage info.

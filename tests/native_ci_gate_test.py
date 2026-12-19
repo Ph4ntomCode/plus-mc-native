@@ -15,7 +15,8 @@ import native_ci_gate as gate
 
 class NativeCiGateTest(unittest.TestCase):
     def run_gate(self, *, names=gate.REQUIRED, skipped=None, evidence=True, exit_code=0,
-                 changed_inputs=False, dirty=False, commit="a" * 40, changed_checkout=False):
+                 changed_inputs=False, dirty=False, dirty_changes=(), commit="a" * 40,
+                 changed_checkout=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             build = root / "build"
@@ -50,7 +51,8 @@ class NativeCiGateTest(unittest.TestCase):
                         path.write_text('{"status": "passed"}')
                 return mock.Mock(returncode=exit_code)
             inventories = [{"tool": "before"}, {"tool": "after" if changed_inputs else "before"}]
-            before = {"commit": commit, "source_dirty": dirty}
+            before = {"commit": commit, "source_dirty": dirty,
+                      "changes": list(dirty_changes)}
             after = dict(before, commit="b" * 40) if changed_checkout else before
             with mock.patch("sys.argv", ["native_ci_gate.py", "--build", str(build),
                                          "--output", str(output), "--expected-commit", "a" * 40]), \
@@ -81,6 +83,16 @@ class NativeCiGateTest(unittest.TestCase):
             self.assertIn("clean source checkout", report["issues"][0])
         self.assertEqual(self.run_gate(changed_checkout=True)[0], 1)
         self.assertEqual(self.run_gate(names=("plugin-loader", "plugin-c-abi"))[0], 1)
+
+    def test_dirty_checkout_names_changed_paths(self):
+        result, report, executed = self.run_gate(
+            dirty=True, dirty_changes=[" M src/world/damage.cpp", "?? tests/leftover.tmp"])
+        self.assertEqual(result, 1)
+        self.assertFalse(executed)
+        self.assertIn("src/world/damage.cpp", report["issues"][0])
+        self.assertIn("tests/leftover.tmp", report["issues"][0])
+        self.assertEqual(report["checkout_before"]["changes"],
+                         [" M src/world/damage.cpp", "?? tests/leftover.tmp"])
 
     def test_missing_required_gate_never_runs_ctest(self):
         for names in ((), ("plugin-loader",), ("plugin-c-abi",)):

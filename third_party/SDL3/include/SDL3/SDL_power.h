@@ -37,8 +37,8 @@
  * they can save their game.
  */
 
-#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <SDL3/SDL_begin_code.h>
 /* Set up for C function definitions, even when using C++ */
@@ -55,12 +55,12 @@ extern "C" {
  */
 typedef enum SDL_PowerState
 {
-    SDL_POWERSTATE_ERROR = -1,   /**< error determining power status */
-    SDL_POWERSTATE_UNKNOWN,      /**< cannot determine power status */
-    SDL_POWERSTATE_ON_BATTERY,   /**< Not plugged in, running on the battery */
-    SDL_POWERSTATE_NO_BATTERY,   /**< Plugged in, no battery available */
-    SDL_POWERSTATE_CHARGING,     /**< Plugged in, charging battery */
-    SDL_POWERSTATE_CHARGED       /**< Plugged in, battery charged */
+    SDL_POWERSTATE_ERROR = -1, /**< error determining power status */
+    SDL_POWERSTATE_UNKNOWN,    /**< cannot determine power status */
+    SDL_POWERSTATE_ON_BATTERY, /**< Not plugged in, running on the battery */
+    SDL_POWERSTATE_NO_BATTERY, /**< Plugged in, no battery available */
+    SDL_POWERSTATE_CHARGING,   /**< Plugged in, charging battery */
+    SDL_POWERSTATE_CHARGED     /**< Plugged in, battery charged */
 } SDL_PowerState;
 
 /**

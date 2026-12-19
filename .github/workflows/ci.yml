@@ -31,13 +31,21 @@ jobs:
       # The seam benchmark is pinned to one recorded measurement rather than to
       # whatever record is newest, so re-recording the baseline is an explicit
       # edit here as well as a new file under bench/baseline/.
-      SEAM_BASELINE: bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json
+      SEAM_BASELINE: bench/baseline/2026-12-18-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Rust crates for offline tests
+        run: |
+          cargo fetch --locked --manifest-path sdk/rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/client-rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/rust-greeter/Cargo.toml
 
       - name: Check project and archive paths for game resources
         run: python tools/check_game_resources.py
@@ -49,7 +57,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       - name: Configure
         run: |
@@ -200,7 +212,7 @@ jobs:
     name: build (windows-mingw)
     runs-on: windows-latest
     env:
-      SEAM_BASELINE: bench/baseline/2026-11-01-i5-4570-light-seam-3seeds-r2.json
+      SEAM_BASELINE: bench/baseline/2026-12-18-i5-4570-light-seam-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
@@ -211,10 +223,19 @@ jobs:
       - name: Install Python test dependencies
         run: python -m pip install --disable-pip-version-check Pillow
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch Rust crates for offline tests
+        run: |
+          cargo fetch --locked --manifest-path sdk/rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/client-rust/Cargo.toml
+          cargo fetch --locked --manifest-path examples/rust-greeter/Cargo.toml
+
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
           update: false
+          path-type: inherit
           install: >-
             git
             mingw-w64-ucrt-x86_64-gcc
@@ -421,7 +442,7 @@ jobs:
       # The decorated columns are pinned the same way the light seam is:
       # re-recording is a new file under bench/baseline/ and an edit here, so a
       # reviewer sees the values move rather than discovering they drifted.
-      COLUMN_BASELINE: bench/baseline/2026-11-01-i5-4570-column-digest-3seeds-r2.json
+      COLUMN_BASELINE: bench/baseline/2026-12-18-i5-4570-column-digest-3seeds-r2.json
     steps:
       - uses: actions/checkout@v4
 
@@ -454,7 +475,11 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -477,7 +502,11 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build cmake zlib1g-dev libssl-dev libcurl4-openssl-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
+            wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
 
       # ASan/UBSan instrumentation on the whole tree; the libFuzzer runtime is
       # added to the fuzz targets only (see fuzz/CMakeLists.txt).

@@ -25,11 +25,11 @@
 #define SDL_waylandwindow_h_
 
 #include "../SDL_sysvideo.h"
+
 #include "../../events/SDL_touch_c.h"
-
 #include "SDL_waylandvideo.h"
-#include "SDL_waylandshmbuffer.h"
 
+#include "SDL_waylandshmbuffer.h"
 struct SDL_WindowData
 {
     SDL_Window *sdlwindow;
