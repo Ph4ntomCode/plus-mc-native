@@ -46,7 +46,8 @@ int main(int argc, char** argv) {
   {
     std::ofstream manifest(plugin_dir / "+mc-plugin.toml");
     manifest << "name = \"entity-visitor-contract\"\nversion = \"1.0.0\"\napi = 1\n"
-                "library = \"" << module.stem().string() << "\"\n";
+                "library = \""
+             << module.stem().string() << "\"\n";
     require(static_cast<bool>(manifest), "could not write entity visitor fixture manifest");
   }
 
@@ -55,8 +56,7 @@ int main(int argc, char** argv) {
   host.set_entities([&](std::vector<mc::plugins::EntityView>* out) {
     if (!world_available || out == nullptr)
       return false;
-    *out = {entity(101, "minecraft:pig", "Pig"),
-            entity(102, "minecraft:sheep", "Sheep"),
+    *out = {entity(101, "minecraft:pig", "Pig"), entity(102, "minecraft:sheep", "Sheep"),
             entity(103, "minecraft:cow", "Cow")};
     return true;
   });

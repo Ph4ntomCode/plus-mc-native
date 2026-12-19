@@ -13,14 +13,20 @@
 namespace {
 // Count live large C++ allocations rather than process RSS: allocators can
 // retain freed pages, and that must not make a resource lifetime test flaky.
-struct Allocation { void* pointer = nullptr; std::size_t bytes = 0; };
+struct Allocation {
+  void* pointer = nullptr;
+  std::size_t bytes = 0;
+};
 Allocation large_allocations[128];
 std::atomic_flag allocation_lock = ATOMIC_FLAG_INIT;
 std::size_t live_large_bytes = 0;
 void lock_allocations() {
-  while (allocation_lock.test_and_set(std::memory_order_acquire)) {}
+  while (allocation_lock.test_and_set(std::memory_order_acquire)) {
+  }
 }
-void unlock_allocations() { allocation_lock.clear(std::memory_order_release); }
+void unlock_allocations() {
+  allocation_lock.clear(std::memory_order_release);
+}
 std::size_t retained_bytes() {
   lock_allocations();
   const auto bytes = live_large_bytes;
@@ -65,11 +71,22 @@ void* operator new(std::size_t bytes) {
   track(pointer, bytes);
   return pointer;
 }
-void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
-void operator delete(void* pointer) noexcept { untrack(pointer); std::free(pointer); }
-void operator delete[](void* pointer) noexcept { ::operator delete(pointer); }
-void operator delete(void* pointer, std::size_t) noexcept { ::operator delete(pointer); }
-void operator delete[](void* pointer, std::size_t) noexcept { ::operator delete(pointer); }
+void* operator new[](std::size_t bytes) {
+  return ::operator new(bytes);
+}
+void operator delete(void* pointer) noexcept {
+  untrack(pointer);
+  std::free(pointer);
+}
+void operator delete[](void* pointer) noexcept {
+  ::operator delete(pointer);
+}
+void operator delete(void* pointer, std::size_t) noexcept {
+  ::operator delete(pointer);
+}
+void operator delete[](void* pointer, std::size_t) noexcept {
+  ::operator delete(pointer);
+}
 
 int main(int argc, char** argv) {
   if (argc != 3) {

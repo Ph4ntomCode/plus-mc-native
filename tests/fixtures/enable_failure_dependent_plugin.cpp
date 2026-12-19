@@ -18,8 +18,7 @@ void on_chat(void* opaque, pmc_event*) {
 
 void on_command(void* opaque, pmc_command*) {
   auto& state = *static_cast<State*>(opaque);
-  std::ofstream(state.data / "dependent-command-ran", std::ios::binary | std::ios::trunc)
-      << "bad";
+  std::ofstream(state.data / "dependent-command-ran", std::ios::binary | std::ios::trunc) << "bad";
 }
 
 int on_load(const pmc_host_api* api, void** plugin_data) {
@@ -28,8 +27,7 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
     return 1;
   auto* state = new State{api, data};
   if (api->on(api->host, PMC_EVENT_PLAYER_CHAT, &on_chat, state) != 0 ||
-      api->command(api->host, "dependent-command", "/dependent-command", &on_command, state) !=
-          0) {
+      api->command(api->host, "dependent-command", "/dependent-command", &on_command, state) != 0) {
     delete state;
     return 2;
   }
@@ -53,10 +51,18 @@ void on_unload(void* opaque) {
   delete state;
 }
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "dependent-control", "1.0.0", "tests",
-    "Must not enable when its dependency fails activation", &on_load, &on_enable, &on_disable,
-    &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "dependent-control",
+                               "1.0.0",
+                               "tests",
+                               "Must not enable when its dependency fails activation",
+                               &on_load,
+                               &on_enable,
+                               &on_disable,
+                               &on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

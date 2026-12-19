@@ -53,8 +53,8 @@ std::string build_host_target();
 
 // Expand a `--targets` specification. Returns false with an actionable error
 // for an unknown or empty target.
-bool resolve_build_targets(const std::string& specification,
-                           std::vector<std::string>* targets, std::string* error);
+bool resolve_build_targets(const std::string& specification, std::vector<std::string>* targets,
+                           std::string* error);
 
 // Detect, validate and build one mod project. `result` is always populated.
 bool build_mod_project(const BuildOptions& options, BuildResult* result);

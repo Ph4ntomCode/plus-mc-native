@@ -49,8 +49,12 @@ public:
   // a caller can invalidate the neighbours of each in that same order.
   std::vector<std::pair<int, int>> prune(int cx, int cz, int radius);
 
-  std::size_t size() const { return chunks_.size(); }
-  bool empty() const { return chunks_.empty(); }
+  std::size_t size() const {
+    return chunks_.size();
+  }
+  bool empty() const {
+    return chunks_.empty();
+  }
 
   // Held columns in meshing order: x, then z. Rebuilt lazily when the set
   // changes, so a frame that streams nothing pays one size compare.

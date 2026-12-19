@@ -22,8 +22,8 @@ void check(bool ok, const char* label) {
   }
 }
 
-VerifyReport report(const std::string& id, const std::string& version,
-                    const std::string& signer, const std::string& archive) {
+VerifyReport report(const std::string& id, const std::string& version, const std::string& signer,
+                    const std::string& archive) {
   VerifyReport r;
   r.ready = true;
   r.status = "ready";
@@ -35,7 +35,9 @@ VerifyReport report(const std::string& id, const std::string& version,
   return r;
 }
 
-std::string fill(char c) { return std::string(64, c); }
+std::string fill(char c) {
+  return std::string(64, c);
+}
 
 void test_semver() {
   struct Case {
@@ -44,10 +46,16 @@ void test_semver() {
     int expected;
   };
   const Case cases[] = {
-      {"1.0.0", "2.0.0", -1},   {"10.0.0", "2.0.0", 1},    {"1.10.0", "1.2.0", 1},
-      {"1.2.3", "1.2.3", 0},    {"2.0.0-alpha", "2.0.0", -1}, {"2.0.0-alpha", "2.0.0-beta", -1},
-      {"2.0.0-beta.2", "2.0.0-beta.11", -1}, {"2.0.0-rc.1", "2.0.0-beta.11", 1},
-      {"2.0.0-1", "2.0.0-alpha", -1}, {"2.0.0-alpha.1", "2.0.0-alpha", 1},
+      {"1.0.0", "2.0.0", -1},
+      {"10.0.0", "2.0.0", 1},
+      {"1.10.0", "1.2.0", 1},
+      {"1.2.3", "1.2.3", 0},
+      {"2.0.0-alpha", "2.0.0", -1},
+      {"2.0.0-alpha", "2.0.0-beta", -1},
+      {"2.0.0-beta.2", "2.0.0-beta.11", -1},
+      {"2.0.0-rc.1", "2.0.0-beta.11", 1},
+      {"2.0.0-1", "2.0.0-alpha", -1},
+      {"2.0.0-alpha.1", "2.0.0-alpha", 1},
       {"1.2.3+build.1", "1.2.3+build.2", 0},
   };
   for (const Case& c : cases) {
@@ -57,9 +65,9 @@ void test_semver() {
     check(parse_semantic_version(c.right, &right, &error), c.right);
     check(compare_semantic_versions(left, right) == c.expected, c.left);
   }
-  const char* invalid[] = {"",       "1",          "1.2",        "1.2.3.4", "v1.2.3",
-                           "01.2.3", "1.02.3",     "1.2.03",     "1.2.3-",  "1.2.3-01",
-                           "1.2.3+", "1.2.3+a..b", "1.2.3-a_b",  "1.x.3",   "1.2.3 "};
+  const char* invalid[] = {"",       "1",          "1.2",       "1.2.3.4", "v1.2.3",
+                           "01.2.3", "1.02.3",     "1.2.03",    "1.2.3-",  "1.2.3-01",
+                           "1.2.3+", "1.2.3+a..b", "1.2.3-a_b", "1.x.3",   "1.2.3 "};
   for (const char* text : invalid) {
     SemanticVersion parsed;
     std::string error;
@@ -84,24 +92,20 @@ void test_transitions() {
         "initial baseline accepted");
   check(first.next.floors[0].version == "1.0.0", "initial floor version");
 
-  auto higher = evaluate_policy_transition(first.next,
-                                           {report("mod", "2.0.0", signer_a, archive2)},
+  auto higher = evaluate_policy_transition(first.next, {report("mod", "2.0.0", signer_a, archive2)},
                                            false, rev2, rev1);
   check(higher.allowed && higher.next.floors[0].version == "2.0.0", "higher version accepted");
   check(higher.next.floors[0].archive_sha256 == archive2, "higher archive recorded");
 
-  auto lower = evaluate_policy_transition(higher.next,
-                                          {report("mod", "1.0.0", signer_a, archive1)},
+  auto lower = evaluate_policy_transition(higher.next, {report("mod", "1.0.0", signer_a, archive1)},
                                           true, rev1, "");
   check(!lower.allowed && lower.code == "downgrade_blocked" && !lower.approval_required,
         "downgrade blocked even with approval");
-  auto weird = evaluate_policy_transition(higher.next,
-                                          {report("mod", "10.0.0", signer_a, archive3)},
-                                          false, fill('e'), "");
+  auto weird = evaluate_policy_transition(
+      higher.next, {report("mod", "10.0.0", signer_a, archive3)}, false, fill('e'), "");
   check(weird.code != "downgrade_blocked", "numeric comparison not lexical");
 
-  auto equal = evaluate_policy_transition(higher.next,
-                                          {report("mod", "2.0.0", signer_a, archive2)},
+  auto equal = evaluate_policy_transition(higher.next, {report("mod", "2.0.0", signer_a, archive2)},
                                           false, rev2, "");
   check(equal.allowed, "equal version and content accepted");
 
@@ -125,8 +129,7 @@ void test_transitions() {
   check(signer_approved.allowed && signer_approved.next.floors[0].signer_sha256 == signer_b,
         "approved signer change accepted");
 
-  auto invalid = evaluate_policy_transition(higher.next,
-                                            {report("mod", "1.x", signer_a, archive1)},
+  auto invalid = evaluate_policy_transition(higher.next, {report("mod", "1.x", signer_a, archive1)},
                                             false, rev1, "");
   check(!invalid.allowed && invalid.code == "invalid_version", "invalid version refused");
 
@@ -146,30 +149,31 @@ void test_transitions() {
       two, {report("mod", "2.0.0", signer_a, archive2)}, false, rev2, "");
   check(!removed_member.allowed && removed_member.code == "identity_change_required",
         "removed package membership needs approval");
-  auto removed_approved = evaluate_policy_transition(
-      two, {report("mod", "2.0.0", signer_a, archive2)}, true, rev2, "");
+  auto removed_approved =
+      evaluate_policy_transition(two, {report("mod", "2.0.0", signer_a, archive2)}, true, rev2, "");
   check(removed_approved.allowed && removed_approved.next.members.size() == 1 &&
             removed_approved.next.floors.size() == 2,
         "approved removal keeps removed floor");
 
   auto multi_downgrade = evaluate_policy_transition(
-      two, {report("mod", "1.0.0", signer_a, archive1), report("other", "2.0.0", signer_a, archive3)},
+      two,
+      {report("mod", "1.0.0", signer_a, archive1), report("other", "2.0.0", signer_a, archive3)},
       true, rev1, "");
   check(!multi_downgrade.allowed && multi_downgrade.code == "downgrade_blocked",
         "multi-pack downgrade blocked");
 
   auto active_exception = evaluate_policy_transition(
       higher.next, {report("mod", "1.0.0", signer_a, archive1)}, false, rev1, rev1);
-  check(active_exception.allowed &&
-            active_exception.next.floors[0].version == "2.0.0" &&
+  check(active_exception.allowed && active_exception.next.floors[0].version == "2.0.0" &&
             active_exception.next.floors[0].archive_sha256 == archive2,
         "explicit rollback active revision exception preserves floor");
 }
 
 void test_persistence() {
-  const fs::path root = fs::temp_directory_path() /
-                        ("plusmc-policy-test-" + std::to_string(static_cast<long long>(
-                                                    fs::file_time_type::clock::now().time_since_epoch().count())));
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("plusmc-policy-test-" + std::to_string(static_cast<long long>(
+                                   fs::file_time_type::clock::now().time_since_epoch().count())));
   std::error_code ec;
   fs::create_directories(root, ec);
   const fs::path path = root / ".plusmc-policy.json";

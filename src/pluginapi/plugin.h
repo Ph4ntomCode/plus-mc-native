@@ -187,9 +187,9 @@ enum pmc_command_suggestions_result {
   PMC_COMMAND_SUGGESTIONS_HANDLED = 1
 };
 
-typedef int (*pmc_command_suggestions_fn)(
-    void* plugin_data, const pmc_command_suggestion_request* request,
-    pmc_command_suggestion_list* suggestions);
+typedef int (*pmc_command_suggestions_fn)(void* plugin_data,
+                                          const pmc_command_suggestion_request* request,
+                                          pmc_command_suggestion_list* suggestions);
 
 typedef struct pmc_event {
   // sizeof(pmc_event) as the plugin's header saw it.
@@ -297,8 +297,8 @@ typedef struct pmc_command_tree {
   uint32_t alias_count;
   const pmc_command_node* nodes;
   uint32_t node_count;
-  uint32_t flags; // root: PMC_COMMAND_EXECUTABLE only
-  int32_t op_level; // 0..4; combined with permission when supplied
+  uint32_t flags;         // root: PMC_COMMAND_EXECUTABLE only
+  int32_t op_level;       // 0..4; combined with permission when supplied
   const char* permission; // optional; must be registered by this plugin
   pmc_command_fn callback;
   void* plugin_data;
@@ -396,7 +396,7 @@ typedef struct pmc_item_stack {
   int32_t damage;
   int32_t max_stack_size;
   char name[64];
-  uint64_t revision; // inventory-wide token, changes across reconnects
+  uint64_t revision;          // inventory-wide token, changes across reconnects
   uint32_t enchantment_count; // required count, including on BUFFER_TOO_SMALL
 } pmc_item_stack;
 
@@ -913,8 +913,8 @@ typedef struct pmc_host_api {
   // host validates the fixed-size output and filters values by the typed
   // prefix. Plugins built against an older host must check `struct_size` before
   // reading this appended field.
-  int (*command_suggestions)(void* host, const char* name,
-                             pmc_command_suggestions_fn fn, void* plugin_data);
+  int (*command_suggestions)(void* host, const char* name, pmc_command_suggestions_fn fn,
+                             void* plugin_data);
   // Register a copied formal grammar during on_load. Returns 0 on success,
   // -1 for invalid/colliding registrations; failure publishes no roots.
   // Only executable terminal nodes invoke callback. argv contains the invoked
@@ -935,9 +935,8 @@ typedef struct pmc_host_api {
   // revision. out->struct_size >= sizeof(pmc_item_stack); capacity 0..32. On
   // BUFFER_TOO_SMALL out includes the required count; the array is untouched.
   // No host pointers escape. Empty stacks have an empty name/count/damage.
-  int (*inventory_stack_get)(void* host, const char* player, int32_t slot,
-                             pmc_item_stack* out, pmc_item_enchantment* enchantments,
-                             uint32_t capacity);
+  int (*inventory_stack_get)(void* host, const char* player, int32_t slot, pmc_item_stack* out,
+                             pmc_item_enchantment* enchantments, uint32_t capacity);
   // Queue an atomic replacement against stack->revision on the owning session.
   // Only an enabled plugin callback may write. Item/name fields are read-only
   // except name/count/damage/revision/enchantment_count; names must be canonical.
@@ -948,8 +947,8 @@ typedef struct pmc_host_api {
   // APPLIED/STALE/NO_PLAYER/FAILED. The server sends menu/equipment updates.
   int (*inventory_stack_replace)(void* host, const char* player, int32_t slot,
                                  const pmc_item_stack* stack,
-                                 const pmc_item_enchantment* enchantments,
-                                 uint32_t count, uint64_t* receipt);
+                                 const pmc_item_enchantment* enchantments, uint32_t count,
+                                 uint64_t* receipt);
   // Receipts belong to the plugin instance, max 128 retained. consume 1 removes
   // a terminal result; pending results remain. Unload cancels pending work and
   // discards receipts. Unknown/other-owner tokens return UNKNOWN_RECEIPT.

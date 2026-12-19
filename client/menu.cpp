@@ -48,9 +48,9 @@ constexpr float kPi = 3.14159265f;
 // Title order from the reference: the three main rows, then Friends, Language
 // and Accessibility, then the split Options/Quit row. The empty labels belong
 // to the icon buttons, which carry no text.
-constexpr MenuIcon kTitleIcons[8] = {MenuIcon::None,     MenuIcon::None,        MenuIcon::Realms,
-                                     MenuIcon::Friends,  MenuIcon::Language,    MenuIcon::Accessibility,
-                                     MenuIcon::None,     MenuIcon::None};
+constexpr MenuIcon kTitleIcons[8] = {MenuIcon::None,    MenuIcon::None,     MenuIcon::Realms,
+                                     MenuIcon::Friends, MenuIcon::Language, MenuIcon::Accessibility,
+                                     MenuIcon::None,    MenuIcon::None};
 
 // 0 is Auto; a positive value is clamped to the automatic maximum by
 // menu_scale(), as the game's own GUI scale option does.
@@ -263,20 +263,20 @@ void set_menu_gui_scale_override(int scale) {
 
 int menu_button_count(MenuScreen screen) {
   switch (screen) {
-    case MenuScreen::Title:
-      return 8;
-    case MenuScreen::SelectWorld:
-      return 6;
-    case MenuScreen::Multiplayer:
-      return 7;
-    case MenuScreen::Language:
-      return 2; // Font Settings..., Done
-    case MenuScreen::Options:
-      return kOptionsCount;
-    case MenuScreen::Accessibility:
-      return kAccessibilityCount;
-    case MenuScreen::Video:
-      return kVideoCount;
+  case MenuScreen::Title:
+    return 8;
+  case MenuScreen::SelectWorld:
+    return 6;
+  case MenuScreen::Multiplayer:
+    return 7;
+  case MenuScreen::Language:
+    return 2; // Font Settings..., Done
+  case MenuScreen::Options:
+    return kOptionsCount;
+  case MenuScreen::Accessibility:
+    return kAccessibilityCount;
+  case MenuScreen::Video:
+    return kVideoCount;
   }
   return 0;
 }
@@ -291,26 +291,25 @@ bool menu_button_unsupported(MenuScreen screen, int index) {
   if (index < 0 || index >= menu_button_count(screen))
     return false;
   switch (screen) {
-    case MenuScreen::Title:
-      return index == 2 || index == 3; // Realms and Friends have no service.
-    case MenuScreen::Language:
-      return index == 0; // Font Settings... has no native screen.
-    case MenuScreen::Options:
-      // FOV, Video Settings..., Language..., Accessibility Settings... and Done
-      // are the controls the native client implements.
-      return !(index == kOptFov || index == kOptVideo || index == kOptLanguage ||
-               index == kOptAccessibility || index == kOptDone);
-    case MenuScreen::Accessibility:
-      // Panorama Scroll Speed, Hide Splash Texts, Reduce Motion and Done.
-      return !(index == kAccPanoramaSpeed || index == kAccHideSplash ||
-               index == kAccReduceMotion || index == kAccDone);
-    case MenuScreen::Video:
-      // GUI Scale, Fullscreen and Done.
-      return !(index == kVideoGuiScale || index == kVideoFullscreen ||
-               index == kVideoDone);
-    case MenuScreen::SelectWorld:
-    case MenuScreen::Multiplayer:
-      return false;
+  case MenuScreen::Title:
+    return index == 2 || index == 3; // Realms and Friends have no service.
+  case MenuScreen::Language:
+    return index == 0; // Font Settings... has no native screen.
+  case MenuScreen::Options:
+    // FOV, Video Settings..., Language..., Accessibility Settings... and Done
+    // are the controls the native client implements.
+    return !(index == kOptFov || index == kOptVideo || index == kOptLanguage ||
+             index == kOptAccessibility || index == kOptDone);
+  case MenuScreen::Accessibility:
+    // Panorama Scroll Speed, Hide Splash Texts, Reduce Motion and Done.
+    return !(index == kAccPanoramaSpeed || index == kAccHideSplash || index == kAccReduceMotion ||
+             index == kAccDone);
+  case MenuScreen::Video:
+    // GUI Scale, Fullscreen and Done.
+    return !(index == kVideoGuiScale || index == kVideoFullscreen || index == kVideoDone);
+  case MenuScreen::SelectWorld:
+  case MenuScreen::Multiplayer:
+    return false;
   }
   return false;
 }
@@ -330,9 +329,11 @@ bool menu_button_enabled(const MenuState& state, int index) {
     return state.probing && index == 6;
   if (state.dialog != ServerDialog::None)
     return index == 1 ||
-           (index == 0 && (state.dialog == ServerDialog::Delete ||
-                           state.dialog == ServerDialog::Optional ||
-                           (screen == MenuScreen::SelectWorld ? state.name.find_first_not_of(' ') != std::string::npos : !state.address.empty())));
+           (index == 0 &&
+            (state.dialog == ServerDialog::Delete || state.dialog == ServerDialog::Optional ||
+             (screen == MenuScreen::SelectWorld
+                  ? state.name.find_first_not_of(' ') != std::string::npos
+                  : !state.address.empty())));
   // With no worlds and no servers, the game greys out everything that needs a
   // selection; the rest really are live.
   if (screen == MenuScreen::SelectWorld)
@@ -348,42 +349,42 @@ bool menu_button_is_slider(MenuScreen screen, int index) {
     return index == kOptFov;
   if (screen == MenuScreen::Accessibility) {
     switch (index) {
-      case kAccMenuBlur:
-      case kAccTextOpacity:
-      case kAccChatOpacity:
-      case kAccLineSpacing:
-      case kAccChatDelay:
-      case kAccNotificationTime:
-      case kAccDistortion:
-      case kAccFovEffects:
-      case kAccDarkness:
-      case kAccDamageTilt:
-      case kAccGlintSpeed:
-      case kAccGlintStrength:
-      case kAccPanoramaSpeed:
-        return true;
-      default:
-        return false;
+    case kAccMenuBlur:
+    case kAccTextOpacity:
+    case kAccChatOpacity:
+    case kAccLineSpacing:
+    case kAccChatDelay:
+    case kAccNotificationTime:
+    case kAccDistortion:
+    case kAccFovEffects:
+    case kAccDarkness:
+    case kAccDamageTilt:
+    case kAccGlintSpeed:
+    case kAccGlintStrength:
+    case kAccPanoramaSpeed:
+      return true;
+    default:
+      return false;
     }
   }
   if (screen == MenuScreen::Video) {
     switch (index) {
-      case kVideoResolution:
-      case kVideoFramerate:
-      case kVideoBrightness:
-      case kVideoBiomeBlend:
-      case kVideoRenderDistance:
-      case kVideoSimulationDistance:
-      case kVideoMipmaps:
-      case kVideoEntityDistance:
-      case kVideoMenuBlur:
-      case kVideoCloudDistance:
-      case kVideoAnisotropic:
-      case kVideoWeatherRadius:
-      case kVideoChunkFade:
-        return true;
-      default:
-        return false;
+    case kVideoResolution:
+    case kVideoFramerate:
+    case kVideoBrightness:
+    case kVideoBiomeBlend:
+    case kVideoRenderDistance:
+    case kVideoSimulationDistance:
+    case kVideoMipmaps:
+    case kVideoEntityDistance:
+    case kVideoMenuBlur:
+    case kVideoCloudDistance:
+    case kVideoAnisotropic:
+    case kVideoWeatherRadius:
+    case kVideoChunkFade:
+      return true;
+    default:
+      return false;
     }
   }
   return false;
@@ -422,8 +423,8 @@ std::vector<int> menu_filtered_languages(const MenuState& state, const MenuAsset
   return indices;
 }
 
-MenuLayout menu_layout(int width, int height, MenuScreen screen, ServerDialog dialog,
-                       int scroll, int option_scroll) {
+MenuLayout menu_layout(int width, int height, MenuScreen screen, ServerDialog dialog, int scroll,
+                       int option_scroll) {
   MenuLayout layout;
   layout.scale = menu_scale(width, height);
   const int scale = layout.scale;
@@ -439,10 +440,9 @@ MenuLayout menu_layout(int width, int height, MenuScreen screen, ServerDialog di
   const auto place = [&](int index, int lx, int ly, int lw, int lh) {
     if (index < 0 || index >= MenuLayout::kMaxButtons)
       return;
-    layout.buttons[index] = RectPx{static_cast<float>(ox + lx * scale),
-                                   static_cast<float>(oy + ly * scale),
-                                   static_cast<float>(lw * scale),
-                                   static_cast<float>(lh * scale)};
+    layout.buttons[index] =
+        RectPx{static_cast<float>(ox + lx * scale), static_cast<float>(oy + ly * scale),
+               static_cast<float>(lw * scale), static_cast<float>(lh * scale)};
   };
 
   if (screen == MenuScreen::Title) {
@@ -459,7 +459,8 @@ MenuLayout menu_layout(int width, int height, MenuScreen screen, ServerDialog di
     layout.visible_rows = std::max(0, (logical_h - 111) / 36);
     layout.list = {float(ox + (cx - 135) * scale), float(oy + 51 * scale), float(270 * scale),
                    float(layout.visible_rows * 36 * scale)};
-    layout.fields[0] = {float(ox + (cx - 100) * scale), float(oy + 22 * scale), float(200 * scale), float(20 * scale)};
+    layout.fields[0] = {float(ox + (cx - 100) * scale), float(oy + 22 * scale), float(200 * scale),
+                        float(20 * scale)};
     // SelectWorldScreen: a footer 60 high holding the four-column grid, so the
     // two rows sit at height-52 and height-28 (20 high, 4 apart, centred).
     const int left = cx - 154;
@@ -478,8 +479,8 @@ MenuLayout menu_layout(int width, int height, MenuScreen screen, ServerDialog di
     layout.row_height = 18 * scale;
     layout.list = {float(ox + (cx - 135) * scale), float(oy + 38 * scale), float(270 * scale),
                    float((logical_h - 53 - 38) * scale)};
-    layout.fields[0] = {float(ox + (cx - 100) * scale), float(oy + 17 * scale),
-                        float(200 * scale), float(15 * scale)};
+    layout.fields[0] = {float(ox + (cx - 100) * scale), float(oy + 17 * scale), float(200 * scale),
+                        float(15 * scale)};
     place(0, cx - 154, logical_h - 28, 150, 20); // Font Settings...
     place(1, cx + 4, logical_h - 28, 150, 20);   // Done
     layout.count = 2;
@@ -589,10 +590,18 @@ struct Gui {
   int width = 0;  // logical pixels
   int height = 0; // logical pixels
 
-  float sx(float logical) const { return static_cast<float>(ox) + logical * scale; }
-  float sy(float logical) const { return static_cast<float>(oy) + logical * scale; }
-  int tx(int logical) const { return ox + logical * scale; }
-  int ty(int logical) const { return oy + logical * scale; }
+  float sx(float logical) const {
+    return static_cast<float>(ox) + logical * scale;
+  }
+  float sy(float logical) const {
+    return static_cast<float>(oy) + logical * scale;
+  }
+  int tx(int logical) const {
+    return ox + logical * scale;
+  }
+  int ty(int logical) const {
+    return oy + logical * scale;
+  }
 };
 
 void pop_codepoint(std::string* text) {
@@ -734,8 +743,7 @@ const Image* source_image(const MenuResources& resources, SDL_Texture* texture) 
     return &assets.footer_separator;
   if (texture == resources.font)
     return &assets.font.image;
-  for (std::size_t i = 0; i < resources.font_sheets.size() && i < assets.font_sheets.size();
-       ++i)
+  for (std::size_t i = 0; i < resources.font_sheets.size() && i < assets.font_sheets.size(); ++i)
     if (texture == resources.font_sheets[i])
       return &assets.font_sheets[i].image;
   return nullptr;
@@ -770,9 +778,8 @@ SDL_Texture* scaled_texture(SDL_Renderer* renderer, const MenuResources& resourc
     return source;
   std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
   for (int y = 0; y < height; ++y) {
-    const std::uint8_t* src =
-        image->rgba.data() +
-        static_cast<std::size_t>(y / scale) * static_cast<std::size_t>(image->width) * 4;
+    const std::uint8_t* src = image->rgba.data() + static_cast<std::size_t>(y / scale) *
+                                                       static_cast<std::size_t>(image->width) * 4;
     std::uint8_t* dst = pixels.data() + static_cast<std::size_t>(y) * width * 4;
     for (int x = 0; x < width; ++x)
       std::memcpy(dst + static_cast<std::size_t>(x) * 4,
@@ -794,8 +801,8 @@ void blit(SDL_Renderer* renderer, SDL_Texture* texture, float x, float y, float 
 
 // Draws a whole decoded image at an integer GUI scale, using the cached
 // pre-scaled texture so the software renderer copies it 1:1.
-void blit_image(SDL_Renderer* renderer, const MenuResources& resources,
-                SDL_Texture* texture, float x, float y, float w, float h, int scale) {
+void blit_image(SDL_Renderer* renderer, const MenuResources& resources, SDL_Texture* texture,
+                float x, float y, float w, float h, int scale) {
   if (texture == nullptr)
     return;
   SDL_Texture* drawn = scaled_texture(renderer, resources, texture, scale);
@@ -853,8 +860,8 @@ SDL_Texture* unifont_texture(SDL_Renderer* renderer, const MenuResources& resour
       }
     }
   }
-  SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                           SDL_TEXTUREACCESS_STATIC, width, 16);
+  SDL_Texture* texture =
+      SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, width, 16);
   if (texture == nullptr)
     return nullptr;
   SDL_UpdateTexture(texture, nullptr, pixels.data(), width * 4);
@@ -901,8 +908,8 @@ SDL_Texture* unifont_half_texture(SDL_Renderer* renderer, const MenuResources& r
       }
     }
   }
-  SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                           SDL_TEXTUREACCESS_STATIC, half_w, half_h);
+  SDL_Texture* texture =
+      SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, half_w, half_h);
   if (texture == nullptr)
     return nullptr;
   SDL_UpdateTexture(texture, nullptr, pixels.data(), half_w * 4);
@@ -924,10 +931,9 @@ void vanilla_text(SDL_Renderer* renderer, const MenuResources& resources, float 
   const Image& image = assets.font.image;
   const int cell_w = std::max(1, image.width / 16);
   const int cell_h = std::max(1, image.height / 16);
-  const int integer_scale =
-      (scale >= 1.0f && std::fabs(scale - std::round(scale)) < 0.001f)
-          ? static_cast<int>(std::lround(scale))
-          : 1;
+  const int integer_scale = (scale >= 1.0f && std::fabs(scale - std::round(scale)) < 0.001f)
+                                ? static_cast<int>(std::lround(scale))
+                                : 1;
   const Rgb8 shadow{static_cast<std::uint8_t>(colour.r / 4),
                     static_cast<std::uint8_t>(colour.g / 4),
                     static_cast<std::uint8_t>(colour.b / 4)};
@@ -944,8 +950,7 @@ void vanilla_text(SDL_Renderer* renderer, const MenuResources& resources, float 
       const auto override_advance = assets.font_advances.find(cp);
       if (cp < 128 && override_advance == assets.font_advances.end()) {
         const unsigned char code = static_cast<unsigned char>(cp);
-        SDL_Texture* font =
-            scaled_texture(renderer, resources, resources.font, integer_scale);
+        SDL_Texture* font = scaled_texture(renderer, resources, resources.font, integer_scale);
         const float font_mul = font != resources.font ? static_cast<float>(integer_scale) : 1.0f;
         SDL_SetTextureColorMod(font, tint.r, tint.g, tint.b);
         const SDL_FRect source{static_cast<float>((code % 16) * cell_w) * font_mul,
@@ -970,18 +975,15 @@ void vanilla_text(SDL_Renderer* renderer, const MenuResources& resources, float 
         if (glyph.sheet >= 0 && glyph.sheet < static_cast<int>(resources.font_sheets.size())) {
           SDL_Texture* original_sheet = resources.font_sheets[glyph.sheet];
           if (original_sheet != nullptr) {
-            SDL_Texture* sheet =
-                scaled_texture(renderer, resources, original_sheet, integer_scale);
+            SDL_Texture* sheet = scaled_texture(renderer, resources, original_sheet, integer_scale);
             const float sheet_mul =
                 sheet != original_sheet ? static_cast<float>(integer_scale) : 1.0f;
             SDL_SetTextureColorMod(sheet, tint.r, tint.g, tint.b);
-            const SDL_FRect source{static_cast<float>(glyph.sx) * sheet_mul,
-                                   static_cast<float>(glyph.sy) * sheet_mul,
-                                   static_cast<float>(glyph.sw) * sheet_mul,
-                                   static_cast<float>(glyph.sh) * sheet_mul};
+            const SDL_FRect source{
+                static_cast<float>(glyph.sx) * sheet_mul, static_cast<float>(glyph.sy) * sheet_mul,
+                static_cast<float>(glyph.sw) * sheet_mul, static_cast<float>(glyph.sh) * sheet_mul};
             const SDL_FRect destination{
-                std::round(pen + glyph.dx * scale),
-                std::round(base_y + offset + glyph.dy * scale),
+                std::round(pen + glyph.dx * scale), std::round(base_y + offset + glyph.dy * scale),
                 static_cast<float>(glyph.sw) * scale, static_cast<float>(glyph.sh) * scale};
             SDL_RenderTexture(renderer, sheet, &source, &destination);
           }
@@ -1012,8 +1014,8 @@ void vanilla_text(SDL_Renderer* renderer, const MenuResources& resources, float 
   pass(scale, shadow);
   pass(0.0f, colour);
   SDL_SetTextureColorMod(resources.font, 0xFF, 0xFF, 0xFF);
-  SDL_SetTextureColorMod(scaled_texture(renderer, resources, resources.font, integer_scale),
-                         0xFF, 0xFF, 0xFF);
+  SDL_SetTextureColorMod(scaled_texture(renderer, resources, resources.font, integer_scale), 0xFF,
+                         0xFF, 0xFF);
 }
 
 // SplashRenderer: the line is centred on the pivot, scaled to the text's own
@@ -1100,8 +1102,8 @@ void raster_panorama(const MenuAssets& assets, int width, int height, float yaw,
   std::vector<float> vx(static_cast<std::size_t>(width));
   for (int x = 0; x < width; ++x)
     vx[static_cast<std::size_t>(x)] =
-        (2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(width) - 1.0f) *
-        aspect * tan_half;
+        (2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(width) - 1.0f) * aspect *
+        tan_half;
 #if defined(__SSE2__)
   const __m128i zero = _mm_setzero_si128();
   const __m128i round = _mm_set1_epi32(128);
@@ -1109,8 +1111,7 @@ void raster_panorama(const MenuAssets& assets, int width, int height, float yaw,
   const auto render_rows = [&](int first, int last) {
     for (int y = first; y < last; ++y) {
       const float dy =
-          (1.0f - 2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(height)) *
-          tan_half;
+          (1.0f - 2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(height)) * tan_half;
       // The tilt splits the row's rise into the ray's height and its reach.
       const float up = dy * pitch_cos + pitch_sin;
       const float forward = pitch_cos - dy * pitch_sin;
@@ -1169,10 +1170,10 @@ void raster_panorama(const MenuAssets& assets, int width, int height, float yaw,
         // filtered sampler, so a nearest read sparkles as it moves. The tap is
         // 8-bit fixed point; on x86_64 the four channels are blended together
         // with SSE2 instead of 12 float operations per pixel.
-        const float tex_x = std::clamp(u * static_cast<float>(iw) - 0.5f, 0.0f,
-                                       static_cast<float>(iw - 1));
-        const float tex_y = std::clamp(v * static_cast<float>(ih) - 0.5f, 0.0f,
-                                       static_cast<float>(ih - 1));
+        const float tex_x =
+            std::clamp(u * static_cast<float>(iw) - 0.5f, 0.0f, static_cast<float>(iw - 1));
+        const float tex_y =
+            std::clamp(v * static_cast<float>(ih) - 0.5f, 0.0f, static_cast<float>(ih - 1));
         const int x0 = static_cast<int>(tex_x);
         const int y0 = static_cast<int>(tex_y);
         const int x1 = std::min(x0 + 1, iw - 1);
@@ -1183,10 +1184,8 @@ void raster_panorama(const MenuAssets& assets, int width, int height, float yaw,
         fy = std::clamp(fy, 0, 256);
         const int gx = 256 - fx;
         const int gy = 256 - fy;
-        const std::uint8_t* top =
-            image.rgba.data() + static_cast<std::size_t>(y0) * iw * 4;
-        const std::uint8_t* bottom =
-            image.rgba.data() + static_cast<std::size_t>(y1) * iw * 4;
+        const std::uint8_t* top = image.rgba.data() + static_cast<std::size_t>(y0) * iw * 4;
+        const std::uint8_t* bottom = image.rgba.data() + static_cast<std::size_t>(y1) * iw * 4;
         const std::uint8_t* p00 = top + x0 * 4;
         const std::uint8_t* p01 = top + x1 * 4;
         const std::uint8_t* p10 = bottom + x0 * 4;
@@ -1198,14 +1197,12 @@ void raster_panorama(const MenuAssets& assets, int width, int height, float yaw,
         std::memcpy(&v10, p10, 4);
         std::memcpy(&v11, p11, 4);
         const __m128i wh = _mm_set_epi16(fx, gx, fx, gx, fx, gx, fx, gx);
-        __m128i t = _mm_unpacklo_epi8(
-            _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(v00)),
-                              _mm_cvtsi32_si128(static_cast<int>(v01))),
-            zero);
-        __m128i b = _mm_unpacklo_epi8(
-            _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(v10)),
-                              _mm_cvtsi32_si128(static_cast<int>(v11))),
-            zero);
+        __m128i t = _mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(v00)),
+                                                        _mm_cvtsi32_si128(static_cast<int>(v01))),
+                                      zero);
+        __m128i b = _mm_unpacklo_epi8(_mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(v10)),
+                                                        _mm_cvtsi32_si128(static_cast<int>(v11))),
+                                      zero);
         __m128i top32 = _mm_madd_epi16(t, wh);
         __m128i bottom32 = _mm_madd_epi16(b, wh);
         top32 = _mm_srli_epi32(_mm_add_epi32(top32, round), 8);
@@ -1262,12 +1259,11 @@ bool panorama_ready(const MenuResources& resources) {
 // before the bilinear upscale, so the background is a real blur instead of a
 // tiny picture stretched into blocks. A rebuild is never done on two draws in
 // a row, so slow frames cannot make the picture rebuild every frame.
-void draw_panorama_layer(SDL_Surface* target, const MenuResources& resources,
-                         PanoramaLayer& layer, float seconds, float speed_scale,
-                         float threshold, bool blurred) {
-  if (target == nullptr || target->format != SDL_PIXELFORMAT_ARGB8888 ||
-      layer.raster.empty() || layer.frame.empty() ||
-      target->w != layer.width || target->h != layer.height || !panorama_ready(resources))
+void draw_panorama_layer(SDL_Surface* target, const MenuResources& resources, PanoramaLayer& layer,
+                         float seconds, float speed_scale, float threshold, bool blurred) {
+  if (target == nullptr || target->format != SDL_PIXELFORMAT_ARGB8888 || layer.raster.empty() ||
+      layer.frame.empty() || target->w != layer.width || target->h != layer.height ||
+      !panorama_ready(resources))
     return;
   const MenuAssets& assets = *resources.assets;
   const float yaw = panorama_yaw(assets, seconds, speed_scale);
@@ -1339,11 +1335,10 @@ void vanilla_panorama(SDL_Surface* target, const MenuResources& resources, float
   // raster plus the full-window upscale.
   const float aspect = static_cast<float>(layer.width) / static_cast<float>(layer.height);
   const float across = 2.0f * std::atan(std::tan(42.5f * kPi / 180.0f) * aspect);
-  const float step = std::max(across / static_cast<float>(layer.width) * 1.5f,
-                              std::fabs(resources.assets->panorama_speed * speed_scale *
-                                        0.0349066f) * 0.05f);
-  draw_panorama_layer(target, resources, resources.panorama, seconds, speed_scale, step,
-                      false);
+  const float step =
+      std::max(across / static_cast<float>(layer.width) * 1.5f,
+               std::fabs(resources.assets->panorama_speed * speed_scale * 0.0349066f) * 0.05f);
+  draw_panorama_layer(target, resources, resources.panorama, seconds, speed_scale, step, false);
 }
 
 // Every screen behind the title sits on the same panorama, blurred and dimmed
@@ -1351,25 +1346,23 @@ void vanilla_panorama(SDL_Surface* target, const MenuResources& resources, float
 // refreshes when the spin has moved two hundredths of a radian.
 void vanilla_backdrop(SDL_Surface* target, const MenuResources& resources, float seconds,
                       float speed_scale) {
-  draw_panorama_layer(target, resources, resources.backdrop, seconds, speed_scale, 0.02f,
-                      true);
+  draw_panorama_layer(target, resources, resources.backdrop, seconds, speed_scale, 0.02f, true);
 }
 
 // A widget sprite's nine-slice with the edge sizes its .mcmeta declares. The
 // cached pre-scaled copy makes every slice a 1:1 draw at integer GUI scales.
-void blit_nine_sides(SDL_Renderer* renderer, const MenuResources& resources,
-                     SDL_Texture* texture, const RectPx& r, float scale, float left,
-                     float top, float right, float bottom) {
+void blit_nine_sides(SDL_Renderer* renderer, const MenuResources& resources, SDL_Texture* texture,
+                     const RectPx& r, float scale, float left, float top, float right,
+                     float bottom) {
   if (texture == nullptr)
     return;
   float tex_w = 0.0f;
   float tex_h = 0.0f;
   if (!SDL_GetTextureSize(texture, &tex_w, &tex_h) || tex_w <= 0.0f || tex_h <= 0.0f)
     return;
-  const int integer_scale =
-      (scale >= 1.0f && std::fabs(scale - std::round(scale)) < 0.001f)
-          ? static_cast<int>(std::lround(scale))
-          : 1;
+  const int integer_scale = (scale >= 1.0f && std::fabs(scale - std::round(scale)) < 0.001f)
+                                ? static_cast<int>(std::lround(scale))
+                                : 1;
   SDL_Texture* drawn = scaled_texture(renderer, resources, texture, integer_scale);
   const float mul = drawn != texture ? static_cast<float>(integer_scale) : 1.0f;
   const float l = std::min(std::max(0.0f, left), tex_w / 2.0f);
@@ -1393,8 +1386,8 @@ void blit_nine_sides(SDL_Renderer* renderer, const MenuResources& resources,
   }
 }
 
-void blit_nine(SDL_Renderer* renderer, const MenuResources& resources,
-               SDL_Texture* texture, const RectPx& r, float scale, float border = 3.0f) {
+void blit_nine(SDL_Renderer* renderer, const MenuResources& resources, SDL_Texture* texture,
+               const RectPx& r, float scale, float border = 3.0f) {
   blit_nine_sides(renderer, resources, texture, r, scale, border, border, border, border);
 }
 
@@ -1412,35 +1405,29 @@ void draw_widget_label(SDL_Renderer* renderer, const MenuResources& resources, c
     return static_cast<int>(
         std::lround(vanilla_width(assets, text, static_cast<float>(measure_scale))));
   };
-  const std::string shown =
-      fit_text(label, std::max(0, button_w - 4), measure);
+  const std::string shown = fit_text(label, std::max(0, button_w - 4), measure);
   if (shown.empty())
     return;
   const int label_w = measure(shown, 1);
-  const int text_x =
-      static_cast<int>(r.x) + ((button_w - label_w) / 2) * scale;
+  const int text_x = static_cast<int>(r.x) + ((button_w - label_w) / 2) * scale;
   const int text_y =
       static_cast<int>(r.y) + (static_cast<int>(r.h) - kVanillaTextHeight * scale) / 2;
-  vanilla_text(renderer, resources, static_cast<float>(text_x), static_cast<float>(text_y),
-               shown, text_scale,
-               enabled ? Rgb8{0xFF, 0xFF, 0xFF} : Rgb8{0xA0, 0xA0, 0xA0});
+  vanilla_text(renderer, resources, static_cast<float>(text_x), static_cast<float>(text_y), shown,
+               text_scale, enabled ? Rgb8{0xFF, 0xFF, 0xFF} : Rgb8{0xA0, 0xA0, 0xA0});
 }
 
 void vanilla_widget(SDL_Renderer* renderer, const MenuResources& resources, const RectPx& r,
-                    int scale, MenuIcon icon, bool enabled, bool focused,
-                    std::string_view label) {
+                    int scale, MenuIcon icon, bool enabled, bool focused, std::string_view label) {
   const MenuAssets& assets = *resources.assets;
   SDL_Texture* texture = !enabled ? resources.button_disabled
                                   : (focused ? resources.button_highlighted : resources.button);
-  blit_nine(renderer, resources, texture, r, static_cast<float>(scale),
-            !enabled ? 1.0f : 3.0f);
+  blit_nine(renderer, resources, texture, r, static_cast<float>(scale), !enabled ? 1.0f : 3.0f);
 
   const auto centered = [&](SDL_Texture* texture, const Image& image) {
-    blit_image(renderer, resources, texture,
-               r.x + (r.w - static_cast<float>(image.width) * scale) * 0.5f,
-               r.y + (r.h - static_cast<float>(image.height) * scale) * 0.5f,
-               static_cast<float>(image.width) * scale,
-               static_cast<float>(image.height) * scale, scale);
+    blit_image(
+        renderer, resources, texture, r.x + (r.w - static_cast<float>(image.width) * scale) * 0.5f,
+        r.y + (r.h - static_cast<float>(image.height) * scale) * 0.5f,
+        static_cast<float>(image.width) * scale, static_cast<float>(image.height) * scale, scale);
   };
   if (icon == MenuIcon::Friends)
     centered(resources.friends_icon, assets.friends_icon);
@@ -1454,17 +1441,16 @@ void vanilla_widget(SDL_Renderer* renderer, const MenuResources& resources, cons
     const float news_w = static_cast<float>(assets.news_icon.width) * scale;
     const float news_h = static_cast<float>(assets.news_icon.height) * scale;
     const float news_x = r.x + r.w - 3.0f * scale - news_w;
-    blit_image(renderer, resources, resources.news_icon, news_x, r.y + 3.0f * scale,
-               news_w, news_h, scale);
+    blit_image(renderer, resources, resources.news_icon, news_x, r.y + 3.0f * scale, news_w, news_h,
+               scale);
     // The badge is a 6-frame 8x8 strip; the first frame is the gem.
     const float gem = 8.0f * scale;
     if (resources.realms_badge != nullptr) {
-      SDL_Texture* badge =
-          scaled_texture(renderer, resources, resources.realms_badge, scale);
+      SDL_Texture* badge = scaled_texture(renderer, resources, resources.realms_badge, scale);
       const float badge_mul = badge != resources.realms_badge ? static_cast<float>(scale) : 1.0f;
       const SDL_FRect gem_source{0.0f, 0.0f, 8.0f * badge_mul, 8.0f * badge_mul};
-      const SDL_FRect gem_destination{news_x - 4.0f * scale - gem,
-                                      r.y + (r.h - gem) * 0.5f, gem, gem};
+      const SDL_FRect gem_destination{news_x - 4.0f * scale - gem, r.y + (r.h - gem) * 0.5f, gem,
+                                      gem};
       SDL_RenderTexture(renderer, badge, &gem_source, &gem_destination);
     }
   }
@@ -1476,8 +1462,7 @@ void vanilla_widget(SDL_Renderer* renderer, const MenuResources& resources, cons
 // 8x20 handle (nine-slice borders 2/2/2/3) positioned along the track, then the
 // same centred label as a button.
 void vanilla_slider(SDL_Renderer* renderer, const MenuResources& resources, const RectPx& r,
-                    int scale, bool enabled, bool focused, std::string_view label,
-                    float fraction) {
+                    int scale, bool enabled, bool focused, std::string_view label, float fraction) {
   if (!enabled) {
     // A disabled slider is a disabled button: no live track fill and no handle.
     vanilla_widget(renderer, resources, r, scale, MenuIcon::None, false, false, label);
@@ -1491,17 +1476,15 @@ void vanilla_slider(SDL_Renderer* renderer, const MenuResources& resources, cons
     border = !enabled ? 1.0f : 3.0f;
   }
   blit_nine(renderer, resources, track, r, static_cast<float>(scale), border);
-  SDL_Texture* handle =
-      focused ? resources.slider_handle_highlighted : resources.slider_handle;
+  SDL_Texture* handle = focused ? resources.slider_handle_highlighted : resources.slider_handle;
   if (handle == nullptr)
     handle = resources.slider_handle;
   if (handle != nullptr) {
     const float handle_w = 8.0f * static_cast<float>(scale);
-    const float handle_x =
-        r.x + std::clamp(fraction, 0.0f, 1.0f) * std::max(0.0f, r.w - handle_w);
+    const float handle_x = r.x + std::clamp(fraction, 0.0f, 1.0f) * std::max(0.0f, r.w - handle_w);
     const RectPx handle_rect{handle_x, r.y, handle_w, r.h};
-    blit_nine_sides(renderer, resources, handle, handle_rect, static_cast<float>(scale),
-                    2.0f, 2.0f, 2.0f, 3.0f);
+    blit_nine_sides(renderer, resources, handle, handle_rect, static_cast<float>(scale), 2.0f, 2.0f,
+                    2.0f, 3.0f);
   }
   draw_widget_label(renderer, resources, r, scale, enabled, label);
 }
@@ -1548,8 +1531,7 @@ std::string percent_label(const MenuAssets& assets, const char* key, const char*
 }
 
 std::string on_off_text(const MenuAssets& assets, bool value) {
-  return value ? menu_text(assets, "options.on", "ON")
-               : menu_text(assets, "options.off", "OFF");
+  return value ? menu_text(assets, "options.on", "ON") : menu_text(assets, "options.off", "OFF");
 }
 
 std::string toggle_label(const MenuAssets& assets, const char* key, const char* english,
@@ -1579,25 +1561,24 @@ std::string disabled_button_caption(const MenuAssets& assets, MenuScreen screen,
     return index == 0 ? menu_text(assets, "options.font", "Font Settings...") : std::string();
   if (screen == MenuScreen::Options) {
     switch (index) {
-      case kOptOnline:
-        return menu_text(assets, "options.online", "Online...");
-      case kOptSkin:
-        return menu_text(assets, "options.skinCustomisation", "Skin Customization...");
-      case kOptSounds:
-        return menu_text(assets, "options.sounds", "Music & Sounds...");
-      case kOptControls:
-        return menu_text(assets, "options.controls", "Controls...");
-      case kOptChat:
-        return menu_text(assets, "options.chat", "Chat Settings...");
-      case kOptPacks:
-        return menu_text(assets, "options.resourcepack", "Resource Packs...");
-      case kOptTelemetry:
-        return menu_text(assets, "options.telemetry", "Telemetry Data...");
-      case kOptCredits:
-        return menu_text(assets, "options.credits_and_attribution",
-                         "Credits & Attribution...");
-      default:
-        return {};
+    case kOptOnline:
+      return menu_text(assets, "options.online", "Online...");
+    case kOptSkin:
+      return menu_text(assets, "options.skinCustomisation", "Skin Customization...");
+    case kOptSounds:
+      return menu_text(assets, "options.sounds", "Music & Sounds...");
+    case kOptControls:
+      return menu_text(assets, "options.controls", "Controls...");
+    case kOptChat:
+      return menu_text(assets, "options.chat", "Chat Settings...");
+    case kOptPacks:
+      return menu_text(assets, "options.resourcepack", "Resource Packs...");
+    case kOptTelemetry:
+      return menu_text(assets, "options.telemetry", "Telemetry Data...");
+    case kOptCredits:
+      return menu_text(assets, "options.credits_and_attribution", "Credits & Attribution...");
+    default:
+      return {};
     }
   }
   if (screen == MenuScreen::Accessibility) {
@@ -1698,244 +1679,236 @@ std::string localized_button_label(const MenuAssets& assets, const MenuState& st
     if (index == 1)
       return menu_text(assets, "gui.cancel", "Cancel");
     switch (state.dialog) {
-      case ServerDialog::Add:
-        if (worlds)
-          return menu_text(assets, "selectWorld.create", "Create New World");
-        return menu_text(assets, "gui.done", "Done");
-      case ServerDialog::Delete:
-        if (worlds)
-          return "Archive";
-        return menu_text(assets, "selectServer.deleteButton", "Delete");
-      case ServerDialog::Direct:
-      case ServerDialog::Optional:
-        return menu_text(assets, "selectServer.select", "Join Server");
-      default:
-        return menu_text(assets, "gui.done", "Done");
+    case ServerDialog::Add:
+      if (worlds)
+        return menu_text(assets, "selectWorld.create", "Create New World");
+      return menu_text(assets, "gui.done", "Done");
+    case ServerDialog::Delete:
+      if (worlds)
+        return "Archive";
+      return menu_text(assets, "selectServer.deleteButton", "Delete");
+    case ServerDialog::Direct:
+    case ServerDialog::Optional:
+      return menu_text(assets, "selectServer.select", "Join Server");
+    default:
+      return menu_text(assets, "gui.done", "Done");
     }
   }
   switch (state.screen) {
-    case MenuScreen::Title: {
-      static const char* keys[8] = {"menu.singleplayer", "menu.multiplayer", "menu.online", "",
-                                    "", "", "menu.options", "menu.quit"};
-      static const char* english[8] = {"Singleplayer", "Multiplayer", "Minecraft Realms", "",
-                                       "", "", "Options...", "Quit Game"};
-      if (index < 0 || index >= 8)
-        return {};
-      return menu_text(assets, keys[index], english[index]);
-    }
-    case MenuScreen::SelectWorld: {
-      static const char* keys[6] = {"selectWorld.select", "selectWorld.create",
-                                    "selectWorld.edit", "selectWorld.delete",
-                                    "selectWorld.recreate", "gui.cancel"};
-      static const char* english[6] = {"Play Selected World", "Create New World", "Edit",
-                                       "Delete", "Re-Create", "Cancel"};
-      if (index < 0 || index >= 6)
-        return {};
-      return menu_text(assets, keys[index], english[index]);
-    }
-    case MenuScreen::Multiplayer: {
-      static const char* keys[7] = {"selectServer.select", "selectServer.direct",
-                                    "selectServer.add", "selectServer.edit",
-                                    "selectServer.delete", "selectServer.refresh", "gui.cancel"};
-      static const char* english[7] = {"Join Server", "Direct Connection", "Add Server", "Edit",
-                                       "Delete", "Refresh", "Cancel"};
-      if (index < 0 || index >= 7)
-        return {};
-      return menu_text(assets, keys[index], english[index]);
-    }
-    case MenuScreen::Language:
-      if (index == 0)
-        return menu_text(assets, "options.font", "Font Settings...");
+  case MenuScreen::Title: {
+    static const char* keys[8] = {
+        "menu.singleplayer", "menu.multiplayer", "menu.online", "", "", "",
+        "menu.options",      "menu.quit"};
+    static const char* english[8] = {"Singleplayer", "Multiplayer", "Minecraft Realms", "", "", "",
+                                     "Options...",   "Quit Game"};
+    if (index < 0 || index >= 8)
+      return {};
+    return menu_text(assets, keys[index], english[index]);
+  }
+  case MenuScreen::SelectWorld: {
+    static const char* keys[6] = {"selectWorld.select", "selectWorld.create",   "selectWorld.edit",
+                                  "selectWorld.delete", "selectWorld.recreate", "gui.cancel"};
+    static const char* english[6] = {
+        "Play Selected World", "Create New World", "Edit", "Delete", "Re-Create", "Cancel"};
+    if (index < 0 || index >= 6)
+      return {};
+    return menu_text(assets, keys[index], english[index]);
+  }
+  case MenuScreen::Multiplayer: {
+    static const char* keys[7] = {
+        "selectServer.select", "selectServer.direct",  "selectServer.add", "selectServer.edit",
+        "selectServer.delete", "selectServer.refresh", "gui.cancel"};
+    static const char* english[7] = {"Join Server", "Direct Connection", "Add Server", "Edit",
+                                     "Delete",      "Refresh",           "Cancel"};
+    if (index < 0 || index >= 7)
+      return {};
+    return menu_text(assets, keys[index], english[index]);
+  }
+  case MenuScreen::Language:
+    if (index == 0)
+      return menu_text(assets, "options.font", "Font Settings...");
+    return menu_text(assets, "gui.done", "Done");
+  case MenuScreen::Options:
+    switch (index) {
+    case kOptFov:
+      return generic_label(assets, "options.fov", "FOV", std::to_string(settings.fov));
+    case kOptOnline:
+      return menu_text(assets, "options.online", "Online...");
+    case kOptSkin:
+      return menu_text(assets, "options.skinCustomisation", "Skin Customization...");
+    case kOptSounds:
+      return menu_text(assets, "options.sounds", "Music & Sounds...");
+    case kOptVideo:
+      return menu_text(assets, "options.video", "Video Settings...");
+    case kOptControls:
+      return menu_text(assets, "options.controls", "Controls...");
+    case kOptLanguage:
+      return menu_text(assets, "options.language", "Language...");
+    case kOptChat:
+      return menu_text(assets, "options.chat", "Chat Settings...");
+    case kOptPacks:
+      return menu_text(assets, "options.resourcepack", "Resource Packs...");
+    case kOptAccessibility:
+      return menu_text(assets, "options.accessibility", "Accessibility Settings...");
+    case kOptTelemetry:
+      return menu_text(assets, "options.telemetry", "Telemetry Data...");
+    case kOptCredits:
+      return menu_text(assets, "options.credits_and_attribution", "Credits & Attribution...");
+    case kOptDone:
       return menu_text(assets, "gui.done", "Done");
-    case MenuScreen::Options:
-      switch (index) {
-        case kOptFov:
-          return generic_label(assets, "options.fov", "FOV", std::to_string(settings.fov));
-        case kOptOnline:
-          return menu_text(assets, "options.online", "Online...");
-        case kOptSkin:
-          return menu_text(assets, "options.skinCustomisation", "Skin Customization...");
-        case kOptSounds:
-          return menu_text(assets, "options.sounds", "Music & Sounds...");
-        case kOptVideo:
-          return menu_text(assets, "options.video", "Video Settings...");
-        case kOptControls:
-          return menu_text(assets, "options.controls", "Controls...");
-        case kOptLanguage:
-          return menu_text(assets, "options.language", "Language...");
-        case kOptChat:
-          return menu_text(assets, "options.chat", "Chat Settings...");
-        case kOptPacks:
-          return menu_text(assets, "options.resourcepack", "Resource Packs...");
-        case kOptAccessibility:
-          return menu_text(assets, "options.accessibility", "Accessibility Settings...");
-        case kOptTelemetry:
-          return menu_text(assets, "options.telemetry", "Telemetry Data...");
-        case kOptCredits:
-          return menu_text(assets, "options.credits_and_attribution",
-                           "Credits & Attribution...");
-        case kOptDone:
-          return menu_text(assets, "gui.done", "Done");
-        default:
-          return {};
-      }
-    case MenuScreen::Accessibility:
-      switch (index) {
-        case kAccNarrator:
-          return cycle_label(assets, "options.narrator", "Narrator", "options.narrator.off", "OFF");
-        case kAccControls:
-          return menu_text(assets, "options.controls", "Controls...");
-        case kAccCaptions:
-          return toggle_label(assets, "options.showSubtitles", "Closed Captions", false);
-        case kAccHighContrast:
-          return toggle_label(assets, "options.accessibility.high_contrast", "High Contrast",
-                              false);
-        case kAccMenuBlur:
-          return percent_label(assets, "options.accessibility.menu_background_blurriness",
-                               "Menu Background Blur", 50);
-        case kAccTextOpacity:
-          return percent_label(assets, "options.accessibility.text_background_opacity",
-                               "Text Background Opacity", 100);
-        case kAccTextBackground:
-          return cycle_label(assets, "options.accessibility.text_background", "Text Background",
-                             "options.accessibility.text_background.chat", "Chat");
-        case kAccChatOpacity:
-          return percent_label(assets, "options.chat.opacity", "Chat Text Opacity", 100);
-        case kAccLineSpacing:
-          return percent_label(assets, "options.chat.line_spacing", "Line Spacing", 100);
-        case kAccChatDelay:
-          return menu_text(assets, "options.chat.delay_none", "Chat Delay: None");
-        case kAccNotificationTime:
-          return percent_label(assets, "options.notifications.display_time", "Notification Time",
-                               100);
-        case kAccViewBobbing:
-          return toggle_label(assets, "options.viewBobbing", "View Bobbing", true);
-        case kAccDistortion:
-          return percent_label(assets, "options.screenEffectScale", "Distortion Effects", 100);
-        case kAccFovEffects:
-          return percent_label(assets, "options.fovEffectScale", "FOV Effects", 100);
-        case kAccDarkness:
-          return percent_label(assets, "options.darknessEffectScale", "Darkness Pulsing", 100);
-        case kAccDamageTilt:
-          return percent_label(assets, "options.damageTiltStrength", "Damage Tilt", 100);
-        case kAccGlintSpeed:
-          return percent_label(assets, "options.glintSpeed", "Glint Speed", 50);
-        case kAccGlintStrength:
-          return percent_label(assets, "options.glintStrength", "Glint Strength", 100);
-        case kAccHideFlashes:
-          return toggle_label(assets, "options.hideLightningFlashes", "Hide Sky Flashes", false);
-        case kAccMonochromeLogo:
-          return toggle_label(assets, "options.darkMojangStudiosBackgroundColor", "Monochrome Logo",
-                              false);
-        case kAccPanoramaSpeed:
-          return percent_label(assets, "options.accessibility.panorama_speed",
-                               "Panorama Scroll Speed", settings.panorama_speed);
-        case kAccHideSplash:
-          return toggle_label(assets, "options.hideSplashTexts", "Hide Splash Texts",
-                              settings.hide_splash);
-        case kAccNarratorHotkey:
-          return toggle_label(assets, "options.accessibility.narrator_hotkey", "Narrator Hotkey",
-                              true);
-        case kAccRotateMinecart:
-          return toggle_label(assets, "options.rotateWithMinecart", "Rotate with Minecarts", false);
-        case kAccBlockOutline:
-          return toggle_label(assets, "options.accessibility.high_contrast_block_outline",
-                              "High Contrast Block Outlines", false);
-        case kAccReduceMotion:
-          return generic_label(assets, "", "Reduce Motion", on_off_text(assets, settings.reduce_motion));
-        case kAccGuide:
-          return menu_text(assets, "options.accessibility.link", "Accessibility Guide");
-        case kAccDone:
-          return menu_text(assets, "gui.done", "Done");
-        default:
-          return {};
-      }
-    case MenuScreen::Video:
-      switch (index) {
-        case kVideoResolution:
-          return cycle_label(assets, "options.fullscreen.resolution", "Fullscreen Resolution",
-                             "options.fullscreen.current", "Current");
-        case kVideoFramerate:
-          return generic_label(assets, "options.framerateLimit", "Max Framerate",
-                               format_template(menu_text(assets, "options.framerate", "%s fps"),
-                                               {"120"}));
-        case kVideoVsync:
-          return toggle_label(assets, "options.vsync", "VSync", true);
-        case kVideoInactivityFps:
-          return cycle_label(assets, "options.inactivityFpsLimit", "Reduce fps when",
-                             "options.inactivityFpsLimit.minimized", "Minimized");
-        case kVideoGuiScale:
-          return generic_label(assets, "options.guiScale", "GUI Scale",
-                               settings.gui_scale <= 0
-                                   ? menu_text(assets, "options.guiScale.auto", "Auto")
-                                   : std::to_string(settings.gui_scale));
-        case kVideoFullscreen:
-          return toggle_label(assets, "options.fullscreen", "Fullscreen", settings.fullscreen);
-        case kVideoExclusiveFullscreen:
-          return toggle_label(assets, "options.exclusiveFullscreen", "Exclusive Fullscreen",
-                              false);
-        case kVideoBrightness:
-          return percent_label(assets, "options.gamma", "Brightness", 50);
-        case kVideoGraphicsApi:
-          return cycle_label(assets, "options.graphicsApi", "Graphics API",
-                             "options.graphicsApi.default", "Default");
-        case kVideoGraphicsPreset:
-          return cycle_label(assets, "options.graphics", "Graphics", "options.graphics.fancy",
-                             "Fancy");
-        case kVideoBiomeBlend:
-          return generic_label(assets, "options.biomeBlendRadius", "Biome Blend", "2x2");
-        case kVideoRenderDistance:
-          return generic_label(assets, "options.renderDistance", "Render Distance", "12");
-        case kVideoChunkBuilder:
-          return cycle_label(assets, "options.prioritizeChunkUpdates", "Chunk Builder",
-                             "options.prioritizeChunkUpdates.none", "Threaded");
-        case kVideoSimulationDistance:
-          return generic_label(assets, "options.simulationDistance", "Simulation Distance", "12");
-        case kVideoSmoothLighting:
-          return toggle_label(assets, "options.ao", "Smooth Lighting", true);
-        case kVideoClouds:
-          return cycle_label(assets, "options.renderClouds", "Clouds", "options.clouds.fancy",
-                             "Fancy");
-        case kVideoParticles:
-          return cycle_label(assets, "options.particles", "Particles", "options.particles.all",
-                             "All");
-        case kVideoMipmaps:
-          return generic_label(assets, "options.mipmapLevels", "Mipmap Levels", "4");
-        case kVideoEntityShadows:
-          return toggle_label(assets, "options.entityShadows", "Entity Shadows", true);
-        case kVideoEntityDistance:
-          return percent_label(assets, "options.entityDistanceScaling", "Entity Distance", 100);
-        case kVideoMenuBlur:
-          return percent_label(assets, "options.accessibility.menu_background_blurriness",
-                               "Menu Background Blur", 50);
-        case kVideoCloudDistance:
-          return percent_label(assets, "options.renderCloudsDistance", "Cloud Distance", 100);
-        case kVideoSeeThroughLeaves:
-          return toggle_label(assets, "options.cutoutLeaves", "See-Through Leaves", false);
-        case kVideoImprovedTransparency:
-          return toggle_label(assets, "options.improvedTransparency", "Improved Transparency",
-                              false);
-        case kVideoTextureFiltering:
-          return cycle_label(assets, "options.textureFiltering", "Texture Filtering",
-                             "options.textureFiltering.none", "None");
-        case kVideoAnisotropic:
-          return generic_label(assets, "options.maxAnisotropy", "Anisotropic Filtering", "OFF");
-        case kVideoWeatherRadius:
-          return percent_label(assets, "options.weatherRadius", "Weather Effect Radius", 100);
-        case kVideoAutosave:
-          return toggle_label(assets, "options.autosaveIndicator", "Autosave Indicator", true);
-        case kVideoVignette:
-          return toggle_label(assets, "options.vignette", "Show Vignette", true);
-        case kVideoAttackIndicator:
-          return cycle_label(assets, "options.attackIndicator", "Attack Indicator",
-                             "options.attackIndicator.crosshair", "Crosshair");
-        case kVideoChunkFade:
-          return generic_label(assets, "options.chunkFade", "Chunk Fade Time", "None");
-        case kVideoDone:
-          return menu_text(assets, "gui.done", "Done");
-        default:
-          return {};
-      }
+    default:
+      return {};
+    }
+  case MenuScreen::Accessibility:
+    switch (index) {
+    case kAccNarrator:
+      return cycle_label(assets, "options.narrator", "Narrator", "options.narrator.off", "OFF");
+    case kAccControls:
+      return menu_text(assets, "options.controls", "Controls...");
+    case kAccCaptions:
+      return toggle_label(assets, "options.showSubtitles", "Closed Captions", false);
+    case kAccHighContrast:
+      return toggle_label(assets, "options.accessibility.high_contrast", "High Contrast", false);
+    case kAccMenuBlur:
+      return percent_label(assets, "options.accessibility.menu_background_blurriness",
+                           "Menu Background Blur", 50);
+    case kAccTextOpacity:
+      return percent_label(assets, "options.accessibility.text_background_opacity",
+                           "Text Background Opacity", 100);
+    case kAccTextBackground:
+      return cycle_label(assets, "options.accessibility.text_background", "Text Background",
+                         "options.accessibility.text_background.chat", "Chat");
+    case kAccChatOpacity:
+      return percent_label(assets, "options.chat.opacity", "Chat Text Opacity", 100);
+    case kAccLineSpacing:
+      return percent_label(assets, "options.chat.line_spacing", "Line Spacing", 100);
+    case kAccChatDelay:
+      return menu_text(assets, "options.chat.delay_none", "Chat Delay: None");
+    case kAccNotificationTime:
+      return percent_label(assets, "options.notifications.display_time", "Notification Time", 100);
+    case kAccViewBobbing:
+      return toggle_label(assets, "options.viewBobbing", "View Bobbing", true);
+    case kAccDistortion:
+      return percent_label(assets, "options.screenEffectScale", "Distortion Effects", 100);
+    case kAccFovEffects:
+      return percent_label(assets, "options.fovEffectScale", "FOV Effects", 100);
+    case kAccDarkness:
+      return percent_label(assets, "options.darknessEffectScale", "Darkness Pulsing", 100);
+    case kAccDamageTilt:
+      return percent_label(assets, "options.damageTiltStrength", "Damage Tilt", 100);
+    case kAccGlintSpeed:
+      return percent_label(assets, "options.glintSpeed", "Glint Speed", 50);
+    case kAccGlintStrength:
+      return percent_label(assets, "options.glintStrength", "Glint Strength", 100);
+    case kAccHideFlashes:
+      return toggle_label(assets, "options.hideLightningFlashes", "Hide Sky Flashes", false);
+    case kAccMonochromeLogo:
+      return toggle_label(assets, "options.darkMojangStudiosBackgroundColor", "Monochrome Logo",
+                          false);
+    case kAccPanoramaSpeed:
+      return percent_label(assets, "options.accessibility.panorama_speed", "Panorama Scroll Speed",
+                           settings.panorama_speed);
+    case kAccHideSplash:
+      return toggle_label(assets, "options.hideSplashTexts", "Hide Splash Texts",
+                          settings.hide_splash);
+    case kAccNarratorHotkey:
+      return toggle_label(assets, "options.accessibility.narrator_hotkey", "Narrator Hotkey", true);
+    case kAccRotateMinecart:
+      return toggle_label(assets, "options.rotateWithMinecart", "Rotate with Minecarts", false);
+    case kAccBlockOutline:
+      return toggle_label(assets, "options.accessibility.high_contrast_block_outline",
+                          "High Contrast Block Outlines", false);
+    case kAccReduceMotion:
+      return generic_label(assets, "", "Reduce Motion",
+                           on_off_text(assets, settings.reduce_motion));
+    case kAccGuide:
+      return menu_text(assets, "options.accessibility.link", "Accessibility Guide");
+    case kAccDone:
+      return menu_text(assets, "gui.done", "Done");
+    default:
+      return {};
+    }
+  case MenuScreen::Video:
+    switch (index) {
+    case kVideoResolution:
+      return cycle_label(assets, "options.fullscreen.resolution", "Fullscreen Resolution",
+                         "options.fullscreen.current", "Current");
+    case kVideoFramerate:
+      return generic_label(
+          assets, "options.framerateLimit", "Max Framerate",
+          format_template(menu_text(assets, "options.framerate", "%s fps"), {"120"}));
+    case kVideoVsync:
+      return toggle_label(assets, "options.vsync", "VSync", true);
+    case kVideoInactivityFps:
+      return cycle_label(assets, "options.inactivityFpsLimit", "Reduce fps when",
+                         "options.inactivityFpsLimit.minimized", "Minimized");
+    case kVideoGuiScale:
+      return generic_label(assets, "options.guiScale", "GUI Scale",
+                           settings.gui_scale <= 0
+                               ? menu_text(assets, "options.guiScale.auto", "Auto")
+                               : std::to_string(settings.gui_scale));
+    case kVideoFullscreen:
+      return toggle_label(assets, "options.fullscreen", "Fullscreen", settings.fullscreen);
+    case kVideoExclusiveFullscreen:
+      return toggle_label(assets, "options.exclusiveFullscreen", "Exclusive Fullscreen", false);
+    case kVideoBrightness:
+      return percent_label(assets, "options.gamma", "Brightness", 50);
+    case kVideoGraphicsApi:
+      return cycle_label(assets, "options.graphicsApi", "Graphics API",
+                         "options.graphicsApi.default", "Default");
+    case kVideoGraphicsPreset:
+      return cycle_label(assets, "options.graphics", "Graphics", "options.graphics.fancy", "Fancy");
+    case kVideoBiomeBlend:
+      return generic_label(assets, "options.biomeBlendRadius", "Biome Blend", "2x2");
+    case kVideoRenderDistance:
+      return generic_label(assets, "options.renderDistance", "Render Distance", "12");
+    case kVideoChunkBuilder:
+      return cycle_label(assets, "options.prioritizeChunkUpdates", "Chunk Builder",
+                         "options.prioritizeChunkUpdates.none", "Threaded");
+    case kVideoSimulationDistance:
+      return generic_label(assets, "options.simulationDistance", "Simulation Distance", "12");
+    case kVideoSmoothLighting:
+      return toggle_label(assets, "options.ao", "Smooth Lighting", true);
+    case kVideoClouds:
+      return cycle_label(assets, "options.renderClouds", "Clouds", "options.clouds.fancy", "Fancy");
+    case kVideoParticles:
+      return cycle_label(assets, "options.particles", "Particles", "options.particles.all", "All");
+    case kVideoMipmaps:
+      return generic_label(assets, "options.mipmapLevels", "Mipmap Levels", "4");
+    case kVideoEntityShadows:
+      return toggle_label(assets, "options.entityShadows", "Entity Shadows", true);
+    case kVideoEntityDistance:
+      return percent_label(assets, "options.entityDistanceScaling", "Entity Distance", 100);
+    case kVideoMenuBlur:
+      return percent_label(assets, "options.accessibility.menu_background_blurriness",
+                           "Menu Background Blur", 50);
+    case kVideoCloudDistance:
+      return percent_label(assets, "options.renderCloudsDistance", "Cloud Distance", 100);
+    case kVideoSeeThroughLeaves:
+      return toggle_label(assets, "options.cutoutLeaves", "See-Through Leaves", false);
+    case kVideoImprovedTransparency:
+      return toggle_label(assets, "options.improvedTransparency", "Improved Transparency", false);
+    case kVideoTextureFiltering:
+      return cycle_label(assets, "options.textureFiltering", "Texture Filtering",
+                         "options.textureFiltering.none", "None");
+    case kVideoAnisotropic:
+      return generic_label(assets, "options.maxAnisotropy", "Anisotropic Filtering", "OFF");
+    case kVideoWeatherRadius:
+      return percent_label(assets, "options.weatherRadius", "Weather Effect Radius", 100);
+    case kVideoAutosave:
+      return toggle_label(assets, "options.autosaveIndicator", "Autosave Indicator", true);
+    case kVideoVignette:
+      return toggle_label(assets, "options.vignette", "Show Vignette", true);
+    case kVideoAttackIndicator:
+      return cycle_label(assets, "options.attackIndicator", "Attack Indicator",
+                         "options.attackIndicator.crosshair", "Crosshair");
+    case kVideoChunkFade:
+      return generic_label(assets, "options.chunkFade", "Chunk Fade Time", "None");
+    case kVideoDone:
+      return menu_text(assets, "gui.done", "Done");
+    default:
+      return {};
+    }
   }
   return {};
 }
@@ -1952,9 +1925,8 @@ void vanilla_title(SDL_Surface* target, SDL_Renderer* renderer, const MenuResour
   blit_image(renderer, resources, resources.wordmark,
              gui.sx(static_cast<float>(gui.width / 2 - 128)), gui.sy(30.0f),
              static_cast<float>(256 * s), static_cast<float>(44 * s), s);
-  blit_image(renderer, resources, resources.edition,
-             gui.sx(static_cast<float>(gui.width / 2 - 64)), gui.sy(67.0f),
-             static_cast<float>(128 * s), static_cast<float>(14 * s), s);
+  blit_image(renderer, resources, resources.edition, gui.sx(static_cast<float>(gui.width / 2 - 64)),
+             gui.sy(67.0f), static_cast<float>(128 * s), static_cast<float>(14 * s), s);
 
   if (!assets.splash.empty() && !settings.hide_splash) {
     // SplashRenderer: pulse = 1.8 - |sin(seconds * 2pi)| * 0.1, scaled so the
@@ -1971,8 +1943,7 @@ void vanilla_title(SDL_Surface* target, SDL_Renderer* renderer, const MenuResour
                "Minecraft 26.3", static_cast<float>(s), Rgb8{0xFF, 0xFF, 0xFF});
   constexpr std::string_view kCopyright = "Copyright Mojang AB. Do not distribute!";
   const float copyright_w = vanilla_width(assets, kCopyright, static_cast<float>(s));
-  vanilla_text(renderer, resources,
-               gui.sx(static_cast<float>(gui.width)) - copyright_w - 2.0f * s,
+  vanilla_text(renderer, resources, gui.sx(static_cast<float>(gui.width)) - copyright_w - 2.0f * s,
                gui.sy(static_cast<float>(gui.height - 10)), kCopyright, static_cast<float>(s),
                Rgb8{0xFF, 0xFF, 0xFF});
 }
@@ -1987,17 +1958,16 @@ void vanilla_heading(const MenuResources& resources, const Gui& gui, std::string
   const int s = gui.scale;
   const int heading_w =
       static_cast<int>(std::lround(vanilla_width(assets, heading, static_cast<float>(s))));
-  vanilla_text(gui.renderer, resources,
-               static_cast<float>(gui.tx((gui.width - heading_w / s) / 2)),
+  vanilla_text(gui.renderer, resources, static_cast<float>(gui.tx((gui.width - heading_w / s) / 2)),
                gui.sy(static_cast<float>(top)), heading, static_cast<float>(s),
                Rgb8{0xFF, 0xFF, 0xFF});
 }
 
 void vanilla_search_field(const MenuResources& resources, const Gui& gui, const RectPx& field,
                           bool focused) {
-  SDL_Texture* texture =
-      focused && resources.text_field_highlighted != nullptr ? resources.text_field_highlighted
-                                                             : resources.text_field;
+  SDL_Texture* texture = focused && resources.text_field_highlighted != nullptr
+                             ? resources.text_field_highlighted
+                             : resources.text_field;
   if (texture == nullptr)
     return;
   blit_nine(gui.renderer, resources, texture, field, static_cast<float>(gui.scale), 1.0f);
@@ -2020,11 +1990,11 @@ void vanilla_list_panel(SDL_Renderer* renderer, const MenuResources& resources, 
   bool uniform = background.valid() && background.width > 0 && background.height > 0 &&
                  background.rgba.size() >= 4;
   if (uniform) {
-    const std::uint8_t r = background.rgba[0], g = background.rgba[1],
-                      b = background.rgba[2], a = background.rgba[3];
+    const std::uint8_t r = background.rgba[0], g = background.rgba[1], b = background.rgba[2],
+                       a = background.rgba[3];
     for (std::size_t i = 4; i + 4 <= background.rgba.size(); i += 4) {
-      if (background.rgba[i] != r || background.rgba[i + 1] != g ||
-          background.rgba[i + 2] != b || background.rgba[i + 3] != a) {
+      if (background.rgba[i] != r || background.rgba[i + 1] != g || background.rgba[i + 2] != b ||
+          background.rgba[i + 3] != a) {
         uniform = false;
         break;
       }
@@ -2037,9 +2007,8 @@ void vanilla_list_panel(SDL_Renderer* renderer, const MenuResources& resources, 
   }
   if (!uniform)
     blit(renderer, resources.list_background, x, y, width, height);
-  blit(renderer, resources.header_separator, x,
-       static_cast<float>(gui.ty(top) - 2 * gui.scale), width,
-       static_cast<float>(2 * gui.scale));
+  blit(renderer, resources.header_separator, x, static_cast<float>(gui.ty(top) - 2 * gui.scale),
+       width, static_cast<float>(2 * gui.scale));
   blit(renderer, resources.footer_separator, x, static_cast<float>(gui.ty(bottom)), width,
        static_cast<float>(2 * gui.scale));
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
@@ -2047,8 +2016,8 @@ void vanilla_list_panel(SDL_Renderer* renderer, const MenuResources& resources, 
 
 // SelectWorldScreen's header sits 8 below the top of its 49-high strip, with the
 // search field under the title.
-void vanilla_select_world(const MenuResources& resources, const Gui& gui,
-                          const MenuLayout& layout, const MenuState& state) {
+void vanilla_select_world(const MenuResources& resources, const Gui& gui, const MenuLayout& layout,
+                          const MenuState& state) {
   const MenuAssets& assets = *resources.assets;
   vanilla_heading(resources, gui, menu_text(assets, "selectWorld.title", "Select World"), 8);
   vanilla_search_field(resources, gui, layout.fields[0], state.field == 2);
@@ -2100,16 +2069,14 @@ void vanilla_list_screen(const MenuResources& resources, const Gui& gui, const M
     for (int i = direct ? 1 : 0; i < (worlds && state.dialog == ServerDialog::Edit ? 1 : 2); ++i) {
       const auto& r = layout.fields[i];
       const std::string field_label =
-          worlds ? (i ? menu_text(assets, "selectWorld.enterSeed",
-                                  "Seed for the world generator")
+          worlds ? (i ? menu_text(assets, "selectWorld.enterSeed", "Seed for the world generator")
                       : menu_text(assets, "selectWorld.enterName", "World Name"))
                  : (i ? menu_text(assets, "addServer.enterIp", "Server Address")
                       : menu_text(assets, "addServer.enterName", "Server Name"));
       draw(r.x, r.y - 12 * s, field_label, 200, grey);
-      SDL_Texture* field_texture =
-          state.field == i && resources.text_field_highlighted != nullptr
-              ? resources.text_field_highlighted
-              : resources.text_field;
+      SDL_Texture* field_texture = state.field == i && resources.text_field_highlighted != nullptr
+                                       ? resources.text_field_highlighted
+                                       : resources.text_field;
       blit_nine(gui.renderer, resources, field_texture, r, static_cast<float>(s), 1.0f);
       std::string value = i ? state.address : state.name;
       if (state.field == i)
@@ -2130,8 +2097,7 @@ void vanilla_list_screen(const MenuResources& resources, const Gui& gui, const M
       draw(field.x + 4 * s, field.y + 6 * s, state.filter + (focused ? "_" : ""), 192, white);
     else
       draw(field.x + 4 * s, field.y + 6 * s,
-           menu_text(assets, "gui.selectWorld.search", "Search..."), 192,
-           Rgb8{0x70, 0x70, 0x70});
+           menu_text(assets, "gui.selectWorld.search", "Search..."), 192, Rgb8{0x70, 0x70, 0x70});
   } else {
     vanilla_heading(resources, gui, menu_text(assets, "multiplayer.title", "Play Multiplayer"),
                     state.status.empty() ? 12 : 4);
@@ -2158,8 +2124,8 @@ void vanilla_list_screen(const MenuResources& resources, const Gui& gui, const M
 // edge, drawn with the real scroller_background and scroller sprites. Its x is
 // getRight()-6; the list widget is screen-width, so the bar sits at the
 // window's right edge like vanilla's.
-void draw_scrollbar(SDL_Renderer* renderer, const MenuResources& resources, const Gui& gui,
-                    int top, int bottom, int content_height, int scroll) {
+void draw_scrollbar(SDL_Renderer* renderer, const MenuResources& resources, const Gui& gui, int top,
+                    int bottom, int content_height, int scroll) {
   const int view_height = std::max(0, bottom - top);
   const int max_scroll = std::max(0, content_height - view_height);
   if (view_height <= 0 || max_scroll <= 0)
@@ -2176,10 +2142,10 @@ void draw_scrollbar(SDL_Renderer* renderer, const MenuResources& resources, cons
   const float thumb_h = std::clamp(static_cast<float>(view_height) * view_height /
                                        static_cast<float>(std::max(view_height, content_height)),
                                    2.0f, static_cast<float>(view_height));
-  const float thumb_y = static_cast<float>(top) +
-                        static_cast<float>(std::clamp(scroll, 0, max_scroll)) /
-                            static_cast<float>(max_scroll) *
-                            (static_cast<float>(view_height) - thumb_h);
+  const float thumb_y =
+      static_cast<float>(top) + static_cast<float>(std::clamp(scroll, 0, max_scroll)) /
+                                    static_cast<float>(max_scroll) *
+                                    (static_cast<float>(view_height) - thumb_h);
   const RectPx thumb{x, gui.sy(thumb_y), w, thumb_h * s};
   blit_nine(renderer, resources, resources.scroller, thumb, s, 1.0f);
 }
@@ -2188,8 +2154,7 @@ void draw_scrollbar(SDL_Renderer* renderer, const MenuResources& resources, cons
 // list panel with its two separator strips, section headers, and the right-edge
 // scrollbar. Widgets themselves are drawn by the common widget pass.
 void vanilla_option_list_screen(SDL_Renderer* renderer, const MenuResources& resources,
-                                const Gui& gui, const MenuLayout& layout,
-                                const MenuState& state) {
+                                const Gui& gui, const MenuLayout& layout, const MenuState& state) {
   const MenuAssets& assets = *resources.assets;
   const int s = gui.scale;
   vanilla_list_panel(renderer, resources, gui, 33, gui.height - 33);
@@ -2204,8 +2169,7 @@ void vanilla_option_list_screen(SDL_Renderer* renderer, const MenuResources& res
         const int text_w =
             static_cast<int>(std::lround(vanilla_width(assets, heading, static_cast<float>(s))));
         const int y = entry_y + 2 + entry.padding_top;
-        vanilla_text(renderer, resources,
-                     static_cast<float>(gui.tx((gui.width - text_w / s) / 2)),
+        vanilla_text(renderer, resources, static_cast<float>(gui.tx((gui.width - text_w / s) / 2)),
                      static_cast<float>(gui.sy(static_cast<float>(y))), heading,
                      static_cast<float>(s), Rgb8{0xFF, 0xFF, 0xFF});
       }
@@ -2223,19 +2187,17 @@ void vanilla_option_list_screen(SDL_Renderer* renderer, const MenuResources& res
 // title and a focused 200x15 search box, an 18-row list with a 270-wide centred
 // selection, the 53-high footer with the accuracy warning, Font Settings...
 // and Done, and a real right-edge scrollbar.
-void vanilla_language_screen(SDL_Renderer* renderer, const MenuResources& resources,
-                             const Gui& gui, const MenuLayout& layout,
-                             const MenuState& state) {
+void vanilla_language_screen(SDL_Renderer* renderer, const MenuResources& resources, const Gui& gui,
+                             const MenuLayout& layout, const MenuState& state) {
   const MenuAssets& assets = *resources.assets;
   const int s = gui.scale;
   vanilla_list_panel(renderer, resources, gui, 36, gui.height - 53);
   vanilla_heading(resources, gui, menu_text(assets, "options.language.title", "Language"), 4);
 
   // Search field: active EditBox is highlighted; hint only while unfocused.
-  SDL_Texture* field_texture =
-      state.search_focused && resources.text_field_highlighted != nullptr
-          ? resources.text_field_highlighted
-          : resources.text_field;
+  SDL_Texture* field_texture = state.search_focused && resources.text_field_highlighted != nullptr
+                                   ? resources.text_field_highlighted
+                                   : resources.text_field;
   const RectPx& field = layout.fields[0];
   blit_nine(renderer, resources, field_texture, field, static_cast<float>(s), 1.0f);
   const float text_x = field.x + 4.0f * s;
@@ -2284,15 +2246,14 @@ void vanilla_language_screen(SDL_Renderer* renderer, const MenuResources& resour
         language.name + (language.region.empty() ? std::string() : " (" + language.region + ")");
     const int label_w =
         static_cast<int>(std::lround(vanilla_width(assets, label, static_cast<float>(s))));
-    vanilla_text(renderer, resources,
-                 static_cast<float>(gui.tx(gui.width / 2)) - label_w / 2.0f,
+    vanilla_text(renderer, resources, static_cast<float>(gui.tx(gui.width / 2)) - label_w / 2.0f,
                  gui.sy(static_cast<float>(row_y_logical + 4)), label, static_cast<float>(s),
                  Rgb8{0xFF, 0xFF, 0xFF});
   }
   SDL_SetRenderClipRect(renderer, nullptr);
 
-  const int content_height = std::max(gui.height - 53 - 36,
-                                      static_cast<int>(filtered.size()) * row_h + 4);
+  const int content_height =
+      std::max(gui.height - 53 - 36, static_cast<int>(filtered.size()) * row_h + 4);
   draw_scrollbar(renderer, resources, gui, 36, gui.height - 53, content_height,
                  state.scroll * row_h);
 
@@ -2302,15 +2263,13 @@ void vanilla_language_screen(SDL_Renderer* renderer, const MenuResources& resour
   if (!warning.empty()) {
     const int warning_w =
         static_cast<int>(std::lround(vanilla_width(assets, warning, static_cast<float>(s))));
-    vanilla_text(renderer, resources,
-                 static_cast<float>(gui.tx((gui.width - warning_w / s) / 2)),
+    vanilla_text(renderer, resources, static_cast<float>(gui.tx((gui.width - warning_w / s) / 2)),
                  gui.sy(static_cast<float>(gui.height - 45)), warning, static_cast<float>(s),
                  Rgb8{0xBA, 0xBA, 0xBA});
   }
   (void)text_x;
   (void)text_y;
 }
-
 
 // Vanilla tooltip box: dark purple outer border, near-black body, white text.
 void draw_tooltip_box(SDL_Renderer* renderer, const MenuResources& resources, const Gui& gui,
@@ -2376,18 +2335,18 @@ void vanilla_tooltips(SDL_Renderer* renderer, const MenuResources& resources,
       return;
     std::string text;
     switch (index) {
-      case 2:
-        text = menu_text(assets, "menu.online", "Minecraft Realms") + ": " + unavailable_text(assets);
-        break;
-      case 3:
-        text = menu_text(assets, "gui.friends.open", "Friends") + ": " + unavailable_text(assets);
-        break;
-      case 4:
-        text = menu_text(assets, "narrator.button.language", "Language");
-        break;
-      default:
-        text = menu_text(assets, "narrator.button.accessibility", "Accessibility");
-        break;
+    case 2:
+      text = menu_text(assets, "menu.online", "Minecraft Realms") + ": " + unavailable_text(assets);
+      break;
+    case 3:
+      text = menu_text(assets, "gui.friends.open", "Friends") + ": " + unavailable_text(assets);
+      break;
+    case 4:
+      text = menu_text(assets, "narrator.button.language", "Language");
+      break;
+    default:
+      text = menu_text(assets, "narrator.button.accessibility", "Accessibility");
+      break;
     }
     place(index, text);
     return;
@@ -2395,8 +2354,8 @@ void vanilla_tooltips(SDL_Renderer* renderer, const MenuResources& resources,
   // Every other disabled control explains itself. Hover is tracked even on a
   // disabled widget, and a selection left over from before the screen changed
   // is handled below as well.
-  const int index = state.hovered >= 0 ? state.hovered
-                     : (state.selected >= 0 ? state.selected : -1);
+  const int index =
+      state.hovered >= 0 ? state.hovered : (state.selected >= 0 ? state.selected : -1);
   if (index < 0 || !menu_button_unsupported(state.screen, index))
     return;
   const std::string caption = disabled_button_caption(assets, state.screen, index);
@@ -2405,9 +2364,9 @@ void vanilla_tooltips(SDL_Renderer* renderer, const MenuResources& resources,
   place(index, caption + ": " + unavailable_text(assets));
 }
 
-void vanilla_screen(SDL_Surface* target, SDL_Renderer* renderer,
-                    const MenuResources& resources, const MenuLayout& layout, const Gui& gui,
-                    const MenuState& state, const MenuSettings& settings) {
+void vanilla_screen(SDL_Surface* target, SDL_Renderer* renderer, const MenuResources& resources,
+                    const MenuLayout& layout, const Gui& gui, const MenuState& state,
+                    const MenuSettings& settings) {
   const MenuAssets& assets = *resources.assets;
   const int s = layout.scale;
   const float speed_scale =
@@ -2418,30 +2377,29 @@ void vanilla_screen(SDL_Surface* target, SDL_Renderer* renderer,
     // A submenu sits on the game's blurred, dimmed panorama, with no title art.
     vanilla_backdrop(target, resources, state.animation_seconds, speed_scale);
     switch (state.screen) {
-      case MenuScreen::SelectWorld:
-      case MenuScreen::Multiplayer:
-        vanilla_list_screen(resources, gui, layout, state);
-        break;
-      case MenuScreen::Language:
-        vanilla_language_screen(renderer, resources, gui, layout, state);
-        break;
-      case MenuScreen::Options:
-        vanilla_heading(resources, gui, menu_text(assets, "options.title", "Options"), 12);
-        break;
-      case MenuScreen::Accessibility:
-        vanilla_heading(resources, gui,
-                        menu_text(assets, "options.accessibility.title",
-                                  "Accessibility Settings"),
-                        12);
-        vanilla_option_list_screen(renderer, resources, gui, layout, state);
-        break;
-      case MenuScreen::Video:
-        vanilla_heading(resources, gui, menu_text(assets, "options.videoTitle", "Video Settings"),
-                        12);
-        vanilla_option_list_screen(renderer, resources, gui, layout, state);
-        break;
-      case MenuScreen::Title:
-        break;
+    case MenuScreen::SelectWorld:
+    case MenuScreen::Multiplayer:
+      vanilla_list_screen(resources, gui, layout, state);
+      break;
+    case MenuScreen::Language:
+      vanilla_language_screen(renderer, resources, gui, layout, state);
+      break;
+    case MenuScreen::Options:
+      vanilla_heading(resources, gui, menu_text(assets, "options.title", "Options"), 12);
+      break;
+    case MenuScreen::Accessibility:
+      vanilla_heading(resources, gui,
+                      menu_text(assets, "options.accessibility.title", "Accessibility Settings"),
+                      12);
+      vanilla_option_list_screen(renderer, resources, gui, layout, state);
+      break;
+    case MenuScreen::Video:
+      vanilla_heading(resources, gui, menu_text(assets, "options.videoTitle", "Video Settings"),
+                      12);
+      vanilla_option_list_screen(renderer, resources, gui, layout, state);
+      break;
+    case MenuScreen::Title:
+      break;
     }
   }
 
@@ -2549,8 +2507,8 @@ bool create_menu_resources(SDL_Renderer* renderer, const MenuAssets& assets, int
     const Image& glyphs = assets.font.image;
     const int cell_w = std::max(1, glyphs.width / 16);
     const int cell_h = std::max(1, glyphs.height / 16);
-    const int width = std::max(
-        1, static_cast<int>(std::lround(vanilla_width(assets, assets.splash, 1.0f))));
+    const int width =
+        std::max(1, static_cast<int>(std::lround(vanilla_width(assets, assets.splash, 1.0f))));
     const int height = 9; // the game's line height
     std::vector<std::uint8_t> line(static_cast<std::size_t>(width) * height * 4, 0);
     float pen = 0.0f;
@@ -2577,8 +2535,8 @@ bool create_menu_resources(SDL_Renderer* renderer, const MenuAssets& assets, int
       }
       pen += code_advance(assets, code);
     }
-    resources.splash = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
-                                         SDL_TEXTUREACCESS_STATIC, width, height);
+    resources.splash = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+                                         width, height);
     if (resources.splash != nullptr) {
       resources.splash_width = width;
       resources.splash_height = height;
@@ -2599,8 +2557,7 @@ bool create_menu_resources(SDL_Renderer* renderer, const MenuAssets& assets, int
     w = std::max(2, w);
     h = std::max(2, h);
     if (w > max_w || h > max_h) {
-      const double scale = std::min(static_cast<double>(max_w) / w,
-                                    static_cast<double>(max_h) / h);
+      const double scale = std::min(static_cast<double>(max_w) / w, static_cast<double>(max_h) / h);
       w = std::max(2, static_cast<int>(std::lround(w * scale)));
       h = std::max(2, static_cast<int>(std::lround(h * scale)));
     }
@@ -2609,8 +2566,8 @@ bool create_menu_resources(SDL_Renderer* renderer, const MenuAssets& assets, int
   const auto add_layer = [&](std::pair<int, int> size, PanoramaLayer* layer) {
     layer->raster_width = size.first;
     layer->raster_height = size.second;
-    layer->raster.assign(
-        static_cast<std::size_t>(layer->raster_width) * layer->raster_height * 4, 0);
+    layer->raster.assign(static_cast<std::size_t>(layer->raster_width) * layer->raster_height * 4,
+                         0);
     layer->width = width;
     layer->height = height;
     layer->frame.assign(static_cast<std::size_t>(width) * height * 4, 0);
@@ -2757,13 +2714,14 @@ void draw_menu(SDL_Renderer* renderer, SDL_Surface* target, int width, int heigh
                const MenuState& state, const MenuResources* resources,
                const MenuSettings* settings) {
 #if defined(PLUSMC_HAVE_SDL3)
-  const MenuLayout layout = menu_layout(width, height, state.screen, state.dialog, state.scroll,
-                                        state.option_scroll);
+  const MenuLayout layout =
+      menu_layout(width, height, state.screen, state.dialog, state.scroll, state.option_scroll);
   const int scale = layout.scale;
   const int logical_w = width / scale;
   const int logical_h = height / scale;
-  const Gui gui{renderer, scale, (width - logical_w * scale) / 2, (height - logical_h * scale) / 2,
-                logical_w, logical_h};
+  const Gui gui{
+      renderer,  scale,    (width - logical_w * scale) / 2, (height - logical_h * scale) / 2,
+      logical_w, logical_h};
   if (resources == nullptr || target == nullptr || resources->panorama.frame.empty() ||
       resources->assets == nullptr || !resources->assets->vanilla) {
     // No fallback exists: without the player's own textures there is no menu to
@@ -2771,8 +2729,7 @@ void draw_menu(SDL_Renderer* renderer, SDL_Surface* target, int width, int heigh
     return;
   }
   MenuSettings defaults;
-  vanilla_screen(target, renderer, *resources, layout, gui, state,
-                 settings ? *settings : defaults);
+  vanilla_screen(target, renderer, *resources, layout, gui, state, settings ? *settings : defaults);
 #else
   (void)renderer;
   (void)target;

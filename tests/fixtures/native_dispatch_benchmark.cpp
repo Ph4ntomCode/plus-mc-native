@@ -75,8 +75,7 @@ void count_command(void* data, pmc_command* command) {
 // benchmark's listener distributions.
 void ordered_event(void* data, pmc_event* event) {
   auto& listener = *static_cast<OrderedListener*>(data);
-  const std::string text = std::to_string(listener.index) + ":" +
-                           std::to_string(event->cancel);
+  const std::string text = std::to_string(listener.index) + ":" + std::to_string(event->cancel);
   listener.state->api->reply(listener.state->api->host, event->reply, text.c_str());
   if (listener.index == 0)
     event->cancel = 1;
@@ -109,12 +108,23 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void on_unload(void* data) { delete static_cast<State*>(data); }
+void on_unload(void* data) {
+  delete static_cast<State*>(data);
+}
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "native-dispatch-benchmark", "1.0.0", "tests",
-    "Native event dispatch benchmark fixture", &on_load, nullptr, nullptr, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "native-dispatch-benchmark",
+                               "1.0.0",
+                               "tests",
+                               "Native event dispatch benchmark fixture",
+                               &on_load,
+                               nullptr,
+                               nullptr,
+                               &on_unload};
 
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

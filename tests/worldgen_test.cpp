@@ -675,7 +675,6 @@ void test_biome_search() {
   report("biome search targets", checked);
 }
 
-
 // The per-thread memo is direct-mapped: a hash collision replaces the slot and
 // recomputes the next time.  A collision must never leak the evicted target's
 // answer, and the memoized selection must agree with the uncached reference.

@@ -46,8 +46,7 @@ int main(int argc, char** argv) {
   const std::filesystem::path dir(argv[2]);
   std::vector<mc::bridge::Refusal> refused;
   std::vector<std::string> warnings;
-  std::vector<mc::bridge::PluginManifest> plugins =
-      mc::bridge::discover(dir, &refused, &warnings);
+  std::vector<mc::bridge::PluginManifest> plugins = mc::bridge::discover(dir, &refused, &warnings);
   if (plugins.empty() && refused.empty())
     warnings.push_back("no plugin jars in " + dir.string());
 

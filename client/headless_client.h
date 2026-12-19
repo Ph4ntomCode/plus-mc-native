@@ -7,12 +7,14 @@
 #include <vector>
 
 #include "chunk_data.h"
-#include "companion.h"
 #include "chunk_store.h"
+#include "companion.h"
 #include "entity_store.h"
 #include "inventory.h"
 
-namespace mc::account { class LoginStream; }
+namespace mc::account {
+class LoginStream;
+}
 
 namespace mc::net {
 class Connection;
@@ -105,7 +107,9 @@ struct PositionSnapshot {
 // authority and reconciliation are 14C.
 class LiveSession {
 public:
-  const auto& pack_lines() const { return companion_.lines(); }
+  const auto& pack_lines() const {
+    return companion_.lines();
+  }
   struct Spawn {
     double x = 0, y = 0, z = 0;
     float yaw = 0, pitch = 0;
@@ -122,12 +126,12 @@ public:
 
   struct PollResult {
     int packets = 0;
-    int chunks = 0;      // chunk-data packets applied
-    int pruned = 0;      // columns dropped (cache-centre move or force-unload)
-    int centre_moves = 0; // centre packets that actually moved the centre
-    int batches = 0;     // chunk batches finished
-    int block_updates = 0; // block updates that changed a held cell
-    int acks = 0;        // block-interaction sequence acks
+    int chunks = 0;            // chunk-data packets applied
+    int pruned = 0;            // columns dropped (cache-centre move or force-unload)
+    int centre_moves = 0;      // centre packets that actually moved the centre
+    int batches = 0;           // chunk batches finished
+    int block_updates = 0;     // block updates that changed a held cell
+    int acks = 0;              // block-interaction sequence acks
     int inventory_packets = 0; // container content / slot packets applied
     int windows_opened = 0;    // open_screen packets applied (a chest, a furnace)
     int windows_closed = 0;    // container_close packets that ended the window
@@ -144,14 +148,13 @@ public:
   // Connects, logs in, configures and reads the spawn batch into `store`, then
   // acknowledges the batch and sends Player Loaded. On failure returns false
   // with `error` and leaves no connection open.
-  bool open(const HeadlessOptions& options, ChunkStore* store, Spawn* spawn,
-            std::string* error);
+  bool open(const HeadlessOptions& options, ChunkStore* store, Spawn* spawn, std::string* error);
 
   // Reads packets for at most `budget_ms` (and `max_packets`), applying them to
   // `store` and appending changed columns to `dirty`. A budget of 0 drains what
   // is already queued without waiting for more.
-  PollResult poll(ChunkStore* store, std::vector<std::pair<int, int>>* dirty,
-                  double budget_ms, int max_packets);
+  PollResult poll(ChunkStore* store, std::vector<std::pair<int, int>>* dirty, double budget_ms,
+                  int max_packets);
 
   // True when a packet is waiting right now (no wait).
   bool readable() const;
@@ -173,8 +176,12 @@ public:
   // has seen. A packet never carries the client tick it describes (777 has no
   // tick field), so the frame loop reconciles against the tick its last report
   // described; `PollResult::teleported` says one arrived this poll.
-  const PositionSnapshot& last_position() const { return last_position_; }
-  int position_packets() const { return position_packets_; }
+  const PositionSnapshot& last_position() const {
+    return last_position_;
+  }
+  int position_packets() const {
+    return position_packets_;
+  }
 
   // The wire's ServerboundPlayerAction ordinals this client sends: the dig
   // starts, and a survival release finishes it (creative breaks on the start).
@@ -192,36 +199,74 @@ public:
   bool set_creative_slot(int hotbar_slot, int item_id, int count);
   bool set_held_slot(int hotbar_slot);
 
-  bool alive() const { return alive_; }
-  const std::string& error() const { return error_; }
-  int view_distance() const { return spawn_.view_distance; }
-  int radius() const { return spawn_.radius; }
-  int chunks_received() const { return chunks_received_; }
-  int batches_finished() const { return batches_finished_; }
-  int positions_sent() const { return positions_sent_; }
-  int block_updates() const { return block_updates_; }
-  int acks() const { return acks_; }
+  bool alive() const {
+    return alive_;
+  }
+  const std::string& error() const {
+    return error_;
+  }
+  int view_distance() const {
+    return spawn_.view_distance;
+  }
+  int radius() const {
+    return spawn_.radius;
+  }
+  int chunks_received() const {
+    return chunks_received_;
+  }
+  int batches_finished() const {
+    return batches_finished_;
+  }
+  int positions_sent() const {
+    return positions_sent_;
+  }
+  int block_updates() const {
+    return block_updates_;
+  }
+  int acks() const {
+    return acks_;
+  }
   // The entities this client is currently paired with, as the relay reported
   // them. The store is keyed by id and ordered by it; nothing here is predicted.
-  const EntityStore& entities() const { return entities_; }
-  int entity_spawns() const { return entity_spawns_; }
-  int entity_removals() const { return entity_removals_; }
-  int entity_moves() const { return entity_moves_; }
-  int entity_data() const { return entity_data_; }
+  const EntityStore& entities() const {
+    return entities_;
+  }
+  int entity_spawns() const {
+    return entity_spawns_;
+  }
+  int entity_removals() const {
+    return entity_removals_;
+  }
+  int entity_moves() const {
+    return entity_moves_;
+  }
+  int entity_data() const {
+    return entity_data_;
+  }
   // The player menu as the server described it (container_set_content and
   // container_set_slot): slots 36..44 are the hotbar the HUD draws.
-  const PlayerInventory& inventory() const { return inventory_; }
+  const PlayerInventory& inventory() const {
+    return inventory_;
+  }
   // The player's own vitals, updated from set_health (health, food, saturation)
   // and set_experience (progress, level, total). Air is local (max_air 300).
-  const PlayerVitals& vitals() const { return vitals_; }
+  const PlayerVitals& vitals() const {
+    return vitals_;
+  }
   // Local air tracking for a caller that knows the player's head is underwater.
   void set_air(int air, int max_air = 300);
   // The block menu the server opened over it (14C, the container screens): its
   // id, menu type, title and slots while open, and cleared once the server
   // closes it or the client does.
-  const ContainerWindow& container() const { return container_; }
-  int windows_opened() const { return windows_opened_; }
-  int windows_closed() const { return windows_closed_; }
+  const ContainerWindow& container() const {
+    return container_;
+  }
+  int windows_opened() const {
+    return windows_opened_;
+  }
+  int windows_closed() const {
+    return windows_closed_;
+  }
   // Sends container_close for the open window and forgets it locally; the
   // server's own close is idempotent. False when no window is open.
   bool close_container();
@@ -266,13 +311,25 @@ public:
   // PICKUP_ALL: the double-click gather, which tops the cursor up with this
   // slot's item from the whole menu.
   bool gather_from_slot(int slot);
-  int packets_sent_blocks() const { return next_sequence_ - 1; }
-  int ignored_packets() const { return ignored_packets_; }
-  const Spawn& spawn() const { return spawn_; }
+  int packets_sent_blocks() const {
+    return next_sequence_ - 1;
+  }
+  int ignored_packets() const {
+    return ignored_packets_;
+  }
+  const Spawn& spawn() const {
+    return spawn_;
+  }
   // The centre the server last set (the player's chunk, as the server sees it).
-  bool have_centre() const { return have_centre_; }
-  int centre_x() const { return centre_x_; }
-  int centre_z() const { return centre_z_; }
+  bool have_centre() const {
+    return have_centre_;
+  }
+  int centre_x() const {
+    return centre_x_;
+  }
+  int centre_z() const {
+    return centre_z_;
+  }
   void close();
 
 private:

@@ -94,7 +94,7 @@ struct BlockRead {
 };
 
 class ProjectionCache {
- public:
+public:
   // The engine implements this. `blocks` has exactly `blocks_per_chunk()`
   // entries, laid out y-major, then z, then x relative to the chunk:
   //
@@ -105,19 +105,16 @@ class ProjectionCache {
   // loaded (out of range, not generated, world unloaded): the cache then
   // reports `loaded == false` and does not serve the old data.
   class Provider {
-   public:
+  public:
     virtual ~Provider() = default;
-    virtual bool load_chunk(std::uint64_t world_id, ChunkPos pos,
-                            std::span<BlockStateId> blocks,
+    virtual bool load_chunk(std::uint64_t world_id, ChunkPos pos, std::span<BlockStateId> blocks,
                             std::uint64_t* generation) = 0;
   };
 
   ProjectionCache(Provider& provider, ProjectionConfig config)
       : provider_(provider), config_(normalize(config)) {
-    blocks_per_chunk_ =
-        static_cast<std::size_t>(config_.chunk_height) * 16u * 16u;
-    blocks_.assign(config_.chunk_capacity * blocks_per_chunk_,
-                   kUnloadedBlockState);
+    blocks_per_chunk_ = static_cast<std::size_t>(config_.chunk_height) * 16u * 16u;
+    blocks_.assign(config_.chunk_capacity * blocks_per_chunk_, kUnloadedBlockState);
     slots_.resize(config_.chunk_capacity);
     scratch_.reserve(config_.chunk_capacity);
     free_buffers_.reserve(config_.chunk_capacity);
@@ -129,18 +126,36 @@ class ProjectionCache {
   ProjectionCache(const ProjectionCache&) = delete;
   ProjectionCache& operator=(const ProjectionCache&) = delete;
 
-  const ProjectionConfig& config() const { return config_; }
-  std::size_t chunk_capacity() const { return config_.chunk_capacity; }
-  std::size_t resident_chunks() const { return occupied_; }
-  std::size_t blocks_per_chunk() const { return blocks_per_chunk_; }
-  int chunk_height() const { return config_.chunk_height; }
-  int min_y() const { return config_.min_y; }
+  const ProjectionConfig& config() const {
+    return config_;
+  }
+  std::size_t chunk_capacity() const {
+    return config_.chunk_capacity;
+  }
+  std::size_t resident_chunks() const {
+    return occupied_;
+  }
+  std::size_t blocks_per_chunk() const {
+    return blocks_per_chunk_;
+  }
+  int chunk_height() const {
+    return config_.chunk_height;
+  }
+  int min_y() const {
+    return config_.min_y;
+  }
 
   // Telemetry, monotonically increasing. `misses` counts every read that
   // needed the provider, including reads of chunks that are not loaded.
-  std::size_t chunk_loads() const { return chunk_loads_; }
-  std::size_t hits() const { return hits_; }
-  std::size_t misses() const { return misses_; }
+  std::size_t chunk_loads() const {
+    return chunk_loads_;
+  }
+  std::size_t hits() const {
+    return hits_;
+  }
+  std::size_t misses() const {
+    return misses_;
+  }
 
   // The eviction focus for one world. The last sixteen worlds are remembered;
   // beyond that the oldest entry is replaced. A world with no entry uses the
@@ -164,8 +179,7 @@ class ProjectionCache {
 
   BlockRead get_block(std::uint64_t world_id, BlockPos pos) {
     BlockRead read;
-    if (pos.y < config_.min_y ||
-        pos.y >= config_.min_y + config_.chunk_height)
+    if (pos.y < config_.min_y || pos.y >= config_.min_y + config_.chunk_height)
       return read;
 
     const ChunkPos chunk = chunk_of(pos);
@@ -176,8 +190,8 @@ class ProjectionCache {
       Slot& entry = slots_[index];
       if (entry.valid && entry.generation >= entry.required) {
         ++hits_;
-        read.state = blocks_[entry.buffer * blocks_per_chunk_ +
-                             local_index(local_x, pos.y, local_z)];
+        read.state =
+            blocks_[entry.buffer * blocks_per_chunk_ + local_index(local_x, pos.y, local_z)];
         read.loaded = true;
         read.hit = true;
         return read;
@@ -189,11 +203,8 @@ class ProjectionCache {
     Slot& entry = slots_[slot];
     std::uint64_t generation = 0;
     const std::size_t base = entry.buffer * blocks_per_chunk_;
-    const bool loaded =
-        provider_.load_chunk(world_id, chunk,
-                             std::span<BlockStateId>(&blocks_[base],
-                                                     blocks_per_chunk_),
-                             &generation);
+    const bool loaded = provider_.load_chunk(
+        world_id, chunk, std::span<BlockStateId>(&blocks_[base], blocks_per_chunk_), &generation);
     ++chunk_loads_;
     if (!loaded) {
       entry.valid = false;
@@ -219,8 +230,7 @@ class ProjectionCache {
     if (index == kNoSlot)
       return;
     Slot& entry = slots_[index];
-    entry.required =
-        std::max(entry.required, entry.generation + std::uint64_t{1});
+    entry.required = std::max(entry.required, entry.generation + std::uint64_t{1});
     entry.valid = false;
   }
 
@@ -232,7 +242,7 @@ class ProjectionCache {
     return ChunkPos{floor_div_16(pos.x), floor_div_16(pos.z)};
   }
 
- private:
+private:
   static constexpr std::size_t kNoSlot = std::numeric_limits<std::size_t>::max();
 
   struct Slot {
@@ -258,12 +268,10 @@ class ProjectionCache {
     config.chunk_height = std::clamp(config.chunk_height, 1, 1024);
     config.view_distance = std::clamp(config.view_distance, 0, 32);
     if (config.chunk_capacity == 0) {
-      const std::size_t side =
-          static_cast<std::size_t>(config.view_distance) + 2;
+      const std::size_t side = static_cast<std::size_t>(config.view_distance) + 2;
       config.chunk_capacity = side * side;
     }
-    config.chunk_capacity = std::clamp<std::size_t>(config.chunk_capacity, 4,
-                                                    4096);
+    config.chunk_capacity = std::clamp<std::size_t>(config.chunk_capacity, 4, 4096);
     return config;
   }
 
@@ -275,18 +283,16 @@ class ProjectionCache {
   }
 
   static std::uint64_t hash(std::uint64_t world_id, ChunkPos chunk) {
-    const std::uint64_t x =
-        static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk.x));
-    const std::uint64_t z =
-        static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk.z));
+    const std::uint64_t x = static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk.x));
+    const std::uint64_t z = static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunk.z));
     return mix(world_id ^ (x << 32) ^ z);
   }
 
   std::size_t local_index(int local_x, int y, int local_z) const {
-    return ((static_cast<std::size_t>(y - config_.min_y) * 16u +
-             static_cast<std::size_t>(local_z)) *
-                16u +
-            static_cast<std::size_t>(local_x));
+    return (
+        (static_cast<std::size_t>(y - config_.min_y) * 16u + static_cast<std::size_t>(local_z)) *
+            16u +
+        static_cast<std::size_t>(local_x));
   }
 
   // Open addressing, linear probing. Entries are never erased individually;
@@ -297,8 +303,7 @@ class ProjectionCache {
       const Slot& entry = slots_[slot];
       if (!entry.occupied)
         return kNoSlot;
-      if (entry.world == world_id && entry.cx == chunk.x &&
-          entry.cz == chunk.z)
+      if (entry.world == world_id && entry.cx == chunk.x && entry.cz == chunk.z)
         return slot;
       slot = (slot + 1) % config_.chunk_capacity;
     }
@@ -340,8 +345,7 @@ class ProjectionCache {
       if (!entry.occupied)
         continue;
       const ChunkPos center = center_of(entry.world);
-      const int distance =
-          std::max(std::abs(entry.cx - center.x), std::abs(entry.cz - center.z));
+      const int distance = std::max(std::abs(entry.cx - center.x), std::abs(entry.cz - center.z));
       if (distance > farthest) {
         farthest = distance;
         victim = i;
@@ -365,8 +369,7 @@ class ProjectionCache {
     }
     occupied_ = 0;
     for (const Slot& entry : scratch_) {
-      const std::size_t slot =
-          probe_for_empty(entry.world, ChunkPos{entry.cx, entry.cz});
+      const std::size_t slot = probe_for_empty(entry.world, ChunkPos{entry.cx, entry.cz});
       slots_[slot] = entry;
       ++occupied_;
     }
@@ -394,4 +397,4 @@ class ProjectionCache {
   std::size_t misses_ = 0;
 };
 
-}  // namespace mc::bridge
+} // namespace mc::bridge

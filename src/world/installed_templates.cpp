@@ -15,8 +15,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
-#include <utility>
 #include <type_traits>
+#include <utility>
 
 namespace mc::world {
 namespace {
@@ -41,8 +41,8 @@ const content::InstalledJar* source() {
     for (const auto& root : content::game_roots()) {
       for (const Candidate& candidate : kCandidates) {
         auto reader = std::make_unique<content::InstalledJar>();
-        const auto path = root / "versions" / candidate.version /
-                          (std::string(candidate.version) + ".jar");
+        const auto path =
+            root / "versions" / candidate.version / (std::string(candidate.version) + ".jar");
         if (reader->open(path, &error, candidate.sha1))
           return reader;
       }
@@ -318,8 +318,7 @@ PieceLayoutPtr empty_piece() {
   return empty;
 }
 FossilLayoutPtr empty_fossil() {
-  static const FossilLayoutPtr empty =
-      std::make_shared<const std::vector<WgFossilBlock>>();
+  static const FossilLayoutPtr empty = std::make_shared<const std::vector<WgFossilBlock>>();
   return empty;
 }
 
@@ -342,8 +341,7 @@ void fill_stats(TemplateCache& c, InstalledTemplateCacheStats* out) {
   out->used = c.used;
 }
 
-template <typename T, size_t N>
-std::size_t registry_index(const T& t, const T (&registry)[N]) {
+template <typename T, size_t N> std::size_t registry_index(const T& t, const T (&registry)[N]) {
   const auto* match =
       std::lower_bound(std::begin(registry), std::end(registry), t.block_offset,
                        [](const T& row, uint32_t offset) { return row.block_offset < offset; });
@@ -458,8 +456,7 @@ PieceLayoutPtr installed_piece(const WgPieceTemplate& t) {
   if (index >= std::size(kWgPieceTemplates))
     return empty_piece();
   const CacheKey key{false, index};
-  return lookup_cached<PieceLayout>(
-      key, [&]() { return decode(kWgPieceTemplates[index]); });
+  return lookup_cached<PieceLayout>(key, [&]() { return decode(kWgPieceTemplates[index]); });
 }
 
 FossilLayoutPtr installed_fossil(const WgFossilTemplate& t) {

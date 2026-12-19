@@ -18,10 +18,10 @@ struct ServerProfile {
   std::string host = "127.0.0.1";
   std::uint16_t port = 25565;
   std::string description;
-  std::string author_key; // Locally selected public verification key.
-  std::string catalog;    // Locally selected signed catalog file.
-  std::string catalog_key; // Locally selected catalog root public key.
-  std::string pack_signer; // Last verified package signer returned by plusmc-launch.
+  std::string author_key;              // Locally selected public verification key.
+  std::string catalog;                 // Locally selected signed catalog file.
+  std::string catalog_key;             // Locally selected catalog root public key.
+  std::string pack_signer;             // Last verified package signer returned by plusmc-launch.
   std::string last_status = "unknown"; // unknown, online, no-content, offline
   std::string last_error;
   std::string pack_id;
@@ -61,9 +61,7 @@ std::filesystem::path server_profile_path(const std::filesystem::path& cache,
 std::string active_revision(const std::filesystem::path& profile);
 std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profile);
 
-bool load_servers(const std::filesystem::path& path, ServerStore* store,
-                  std::string* error);
-bool save_servers(const std::filesystem::path& path, const ServerStore& store,
-                  std::string* error);
+bool load_servers(const std::filesystem::path& path, ServerStore* store, std::string* error);
+bool save_servers(const std::filesystem::path& path, const ServerStore& store, std::string* error);
 
 } // namespace mc::launcher

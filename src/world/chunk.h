@@ -299,8 +299,12 @@ struct Chunk {
     __atomic_fetch_add(&block_revision, 1, __ATOMIC_RELEASE);
   }
 #else
-  uint64_t block_revision_snapshot() const { return block_revision; }
-  void bump_block_revision() { ++block_revision; }
+  uint64_t block_revision_snapshot() const {
+    return block_revision;
+  }
+  void bump_block_revision() {
+    ++block_revision;
+  }
 #endif
   // The store's LRU stamp for this column (`MemoryWorld`): the tick of the last
   // read or borrow. It lives on the column rather than in a side map so a read

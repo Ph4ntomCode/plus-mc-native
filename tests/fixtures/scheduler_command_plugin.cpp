@@ -15,8 +15,7 @@ void write_marker(const State& state, const char* name, const char* value) {
   const char* directory = state.api->data_dir(state.api->host);
   if (directory == nullptr)
     return;
-  std::ofstream marker(std::filesystem::path(directory) / name,
-                       std::ios::binary | std::ios::trunc);
+  std::ofstream marker(std::filesystem::path(directory) / name, std::ios::binary | std::ios::trunc);
   marker << value;
 }
 
@@ -43,11 +42,22 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void on_unload(void* data) { delete static_cast<State*>(data); }
+void on_unload(void* data) {
+  delete static_cast<State*>(data);
+}
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "scheduler-command", "1.0.0", "tests",
-    "Runtime command scheduler fixture", &on_load, nullptr, nullptr, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "scheduler-command",
+                               "1.0.0",
+                               "tests",
+                               "Runtime command scheduler fixture",
+                               &on_load,
+                               nullptr,
+                               nullptr,
+                               &on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

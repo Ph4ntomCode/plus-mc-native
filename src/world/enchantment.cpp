@@ -243,8 +243,7 @@ int process_durability_change(const ItemStack& stack, int amount, bool armor, in
     return 0;
   if (remaining == 0)
     return 0;
-  static const GeneratedEnchantment* const unbreaking =
-      enchantment_by_name("minecraft:unbreaking");
+  static const GeneratedEnchantment* const unbreaking = enchantment_by_name("minecraft:unbreaking");
   if (unbreaking == nullptr)
     return amount;
   int level = stack.enchantment_level(enchantment_id_of(*unbreaking));

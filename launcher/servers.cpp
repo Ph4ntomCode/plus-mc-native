@@ -15,12 +15,10 @@ namespace {
 
 std::string trim(std::string_view value) {
   std::size_t begin = 0;
-  while (begin < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[begin])) != 0)
+  while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0)
     ++begin;
   std::size_t end = value.size();
-  while (end > begin &&
-         std::isspace(static_cast<unsigned char>(value[end - 1])) != 0)
+  while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0)
     --end;
   return std::string(value.substr(begin, end - begin));
 }
@@ -38,24 +36,24 @@ std::string quote_value(std::string_view value) {
   std::string out = "\"";
   for (const char ch : value) {
     switch (ch) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        out.push_back(ch);
-        break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      out.push_back(ch);
+      break;
     }
   }
   out += '"';
@@ -76,23 +74,23 @@ bool unquote_value(std::string_view value, std::string* out) {
     if (i + 2 >= text.size())
       return false;
     switch (text[++i]) {
-      case '\\':
-        out->push_back('\\');
-        break;
-      case '"':
-        out->push_back('"');
-        break;
-      case 'n':
-        out->push_back('\n');
-        break;
-      case 'r':
-        out->push_back('\r');
-        break;
-      case 't':
-        out->push_back('\t');
-        break;
-      default:
-        return false;
+    case '\\':
+      out->push_back('\\');
+      break;
+    case '"':
+      out->push_back('"');
+      break;
+    case 'n':
+      out->push_back('\n');
+      break;
+    case 'r':
+      out->push_back('\r');
+      break;
+    case 't':
+      out->push_back('\t');
+      break;
+    default:
+      return false;
     }
   }
   return true;
@@ -129,11 +127,9 @@ bool parse_int64(std::string_view value, std::int64_t* out) {
 }
 
 std::int64_t file_time_seconds(const std::filesystem::file_time_type& time) {
-  const auto system_time = std::chrono::system_clock::now() +
-                           (time - std::filesystem::file_time_type::clock::now());
-  return std::chrono::duration_cast<std::chrono::seconds>(
-             system_time.time_since_epoch())
-      .count();
+  const auto system_time =
+      std::chrono::system_clock::now() + (time - std::filesystem::file_time_type::clock::now());
+  return std::chrono::duration_cast<std::chrono::seconds>(system_time.time_since_epoch()).count();
 }
 
 } // namespace
@@ -208,8 +204,8 @@ std::string profile_directory_name(std::string_view host, std::uint16_t port) {
   constexpr char hex[] = "0123456789ABCDEF";
   std::string name;
   for (const unsigned char ch : host) {
-    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-        (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_') {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+        ch == '.' || ch == '-' || ch == '_') {
       name += static_cast<char>(ch);
     } else {
       name += '%';
@@ -278,8 +274,7 @@ std::vector<RevisionInfo> installed_revisions(const std::filesystem::path& profi
   return revisions;
 }
 
-bool load_servers(const std::filesystem::path& path, ServerStore* store,
-                  std::string* error) {
+bool load_servers(const std::filesystem::path& path, ServerStore* store, std::string* error) {
   if (store == nullptr) {
     if (error != nullptr)
       *error = "no server store destination";
@@ -421,15 +416,13 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store,
   return true;
 }
 
-bool save_servers(const std::filesystem::path& path, const ServerStore& store,
-                  std::string* error) {
+bool save_servers(const std::filesystem::path& path, const ServerStore& store, std::string* error) {
   std::error_code directory_error;
   if (!path.parent_path().empty()) {
     std::filesystem::create_directories(path.parent_path(), directory_error);
     if (directory_error) {
       if (error != nullptr)
-        *error = "cannot create " + path.parent_path().string() + ": " +
-                 directory_error.message();
+        *error = "cannot create " + path.parent_path().string() + ": " + directory_error.message();
       return false;
     }
   }

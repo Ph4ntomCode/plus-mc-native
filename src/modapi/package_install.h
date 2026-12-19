@@ -9,9 +9,8 @@
 namespace mc::modapi::detail {
 
 // Reserve scratch space without deleting or borrowing another writer's path.
-inline bool reserve_package_directory(const std::filesystem::path& destination,
-                                      const char* suffix, std::filesystem::path* reserved,
-                                      std::string* error) {
+inline bool reserve_package_directory(const std::filesystem::path& destination, const char* suffix,
+                                      std::filesystem::path* reserved, std::string* error) {
   namespace fs = std::filesystem;
   const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
   for (unsigned int attempt = 0; attempt != 100; ++attempt) {

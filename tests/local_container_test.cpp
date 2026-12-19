@@ -23,7 +23,7 @@ void check(bool ok, const char* what) {
     std::fprintf(stderr, "FAIL: %s\n", what);
   }
 }
-}  // namespace
+} // namespace
 
 int main() {
   constexpr int kClickPickup = 0;
@@ -47,7 +47,8 @@ int main() {
   const auto stone = mc::world::ItemRegistry::instance().id_of("minecraft:stone");
   const auto dirt = mc::world::ItemRegistry::instance().id_of("minecraft:dirt");
   check(stone.has_value() && dirt.has_value(), "stone and dirt registry entries exist");
-  if (!stone || !dirt) return 1;
+  if (!stone || !dirt)
+    return 1;
   inventory.hotbar(0) = ItemStack{*stone, 10};
   inventory.hotbar(1) = ItemStack{};
 
@@ -56,7 +57,8 @@ int main() {
 
   auto chest = mc::world::default_block_state("minecraft:chest");
   check(chest.has_value(), "chest block state exists");
-  if (!chest) return 1;
+  if (!chest)
+    return 1;
   int x = static_cast<int>(std::floor(player.x));
   int y = static_cast<int>(std::floor(player.y)) + 2;
   int z = static_cast<int>(std::floor(player.z));
@@ -70,8 +72,7 @@ int main() {
   check(window.slots.size() == 27 + 36, "chest window has 63 slots");
 
   window.slots[0] = ItemStack{*dirt, 8};
-  check(window.slots[0].item == *dirt && window.slots[0].count == 8,
-        "seeded slot 0 holds 8 dirt");
+  check(window.slots[0].item == *dirt && window.slots[0].count == 8, "seeded slot 0 holds 8 dirt");
 
   // Left click pickup.
   check(world.click_container_slot(0, 0, kClickPickup), "left-click pickup succeeds");
@@ -120,7 +121,8 @@ int main() {
 
   auto reloaded = LocalSave::read(save.path);
   check(reloaded.has_value(), "saved world reloaded");
-  if (!reloaded) return 1;
+  if (!reloaded)
+    return 1;
   ChunkStore store2;
   PlayerState player2;
   DirtyColumns dirty2;

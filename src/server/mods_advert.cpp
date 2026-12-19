@@ -20,21 +20,31 @@ std::string quoted(const std::string& text) {
   std::string out = "\"";
   for (const char c : text) {
     switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (static_cast<unsigned char>(c) < 0x20) {
-          static const char* kHex = "0123456789abcdef";
-          const unsigned char u = static_cast<unsigned char>(c);
-          out += "\\u00";
-          out += kHex[u >> 4];
-          out += kHex[u & 0x0F];
-        } else {
-          out += c;
-        }
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(c) < 0x20) {
+        static const char* kHex = "0123456789abcdef";
+        const unsigned char u = static_cast<unsigned char>(c);
+        out += "\\u00";
+        out += kHex[u >> 4];
+        out += kHex[u & 0x0F];
+      } else {
+        out += c;
+      }
     }
   }
   out += '"';
@@ -68,7 +78,7 @@ bool is_publishable_url(std::string_view url) {
   const std::size_t authority_end = url.find_first_of("/?#", after_scheme);
   const std::string_view authority = url.substr(
       after_scheme, authority_end == std::string_view::npos ? std::string_view::npos
-                                                          : authority_end - after_scheme);
+                                                            : authority_end - after_scheme);
   if (authority.find('@') != std::string_view::npos)
     return false;
   return !authority.empty();
@@ -79,8 +89,7 @@ std::string manifest_json(const Advert& advert) {
   packs.reserve(advert.packs.size());
   for (const auto& pack : advert.packs)
     packs.push_back(&pack);
-  std::sort(packs.begin(), packs.end(),
-            [](const Pack* a, const Pack* b) { return a->id < b->id; });
+  std::sort(packs.begin(), packs.end(), [](const Pack* a, const Pack* b) { return a->id < b->id; });
 
   std::string json = "{\"version\":1,\"delivery\":\"client-v1\",\"channel\":";
   json += quoted(kChannel);

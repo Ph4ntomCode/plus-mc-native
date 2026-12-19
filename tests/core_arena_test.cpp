@@ -152,8 +152,7 @@ void test_overflow_and_bad_alloc() {
   const std::size_t huge = std::numeric_limits<std::size_t>::max();
   check(arena.try_allocate_bytes(huge, 8) == nullptr, "overflow byte request refused");
   check(arena.try_allocate_bytes(huge - 8, 64) == nullptr, "overflow aligned request refused");
-  check(arena.try_allocate_bytes(16, std::size_t(1) << 63) == nullptr,
-        "absurd alignment refused");
+  check(arena.try_allocate_bytes(16, std::size_t(1) << 63) == nullptr, "absurd alignment refused");
   check(arena.try_allocate_bytes(huge - 100, 16) == nullptr,
         "near-maximum byte request refused without rounding overflow");
   bool threw = false;

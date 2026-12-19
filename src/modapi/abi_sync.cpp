@@ -118,18 +118,30 @@ std::string map_type(const std::string& raw, std::string* error) {
       return {};
     return "const " + inner + "*";
   }
-  if (type == "u8") return "uint8_t";
-  if (type == "u16") return "uint16_t";
-  if (type == "u32") return "uint32_t";
-  if (type == "u64") return "uint64_t";
-  if (type == "i8") return "int8_t";
-  if (type == "i16") return "int16_t";
-  if (type == "i32") return "int32_t";
-  if (type == "i64") return "int64_t";
-  if (type == "f32") return "float";
-  if (type == "f64") return "double";
-  if (type == "c_void" || type == "core::ffi::c_void") return "void";
-  if (type == "c_char" || type == "core::ffi::c_char") return "char";
+  if (type == "u8")
+    return "uint8_t";
+  if (type == "u16")
+    return "uint16_t";
+  if (type == "u32")
+    return "uint32_t";
+  if (type == "u64")
+    return "uint64_t";
+  if (type == "i8")
+    return "int8_t";
+  if (type == "i16")
+    return "int16_t";
+  if (type == "i32")
+    return "int32_t";
+  if (type == "i64")
+    return "int64_t";
+  if (type == "f32")
+    return "float";
+  if (type == "f64")
+    return "double";
+  if (type == "c_void" || type == "core::ffi::c_void")
+    return "void";
+  if (type == "c_char" || type == "core::ffi::c_char")
+    return "char";
   // User-defined aliases such as `pmc_client_event_fn` and struct names pass
   // through after shape validation.
   std::size_t i = 0;
@@ -194,8 +206,8 @@ bool split_arguments(const std::string& text, std::vector<std::string>* types, s
   return true;
 }
 
-bool parse_typedef(const std::string& rest, const fs::path& path, int line_number,
-                   TypedefDef* out, std::string* error) {
+bool parse_typedef(const std::string& rest, const fs::path& path, int line_number, TypedefDef* out,
+                   std::string* error) {
   const std::size_t equals = rest.find('=');
   if (equals == std::string::npos) {
     *error = path.string() + ":" + std::to_string(line_number) + ": typedef has no '='";
@@ -438,9 +450,8 @@ bool generate_client_abi_header(const fs::path& source, std::string* output, std
       StructDef definition;
       definition.name = trim(rest.substr(0, brace));
       if (definition.name.empty() ||
-          !std::all_of(definition.name.begin(), definition.name.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '_';
-          })) {
+          !std::all_of(definition.name.begin(), definition.name.end(),
+                       [](unsigned char c) { return std::isalnum(c) || c == '_'; })) {
         *error = source.string() + ":" + std::to_string(line_number) + ": invalid struct name";
         return false;
       }
@@ -460,8 +471,8 @@ bool generate_client_abi_header(const fs::path& source, std::string* output, std
       continue;
     }
 
-    *error = source.string() + ":" + std::to_string(line_number) +
-             ": unsupported declaration: " + line;
+    *error =
+        source.string() + ":" + std::to_string(line_number) + ": unsupported declaration: " + line;
     return false;
   }
   if (open_struct >= 0) {
@@ -482,8 +493,8 @@ bool generate_client_abi_header(const fs::path& source, std::string* output, std
     if (definition.name == "pmc_client_module")
       has_module = true;
   if (!has_version || !has_module) {
-    *error = source.string() +
-             ": client ABI must define PMC_CLIENT_ABI_VERSION and pmc_client_module";
+    *error =
+        source.string() + ": client ABI must define PMC_CLIENT_ABI_VERSION and pmc_client_module";
     return false;
   }
 
@@ -612,8 +623,8 @@ bool sync_client_abi_files(const fs::path& abi, const fs::path& header, bool che
   existing = normalize_line_endings(existing);
   if (check) {
     if (existing != generated) {
-      local.error = "header out of date: " + header.string() +
-                    "\n  regenerate with: plusmc-mod sync-headers";
+      local.error =
+          "header out of date: " + header.string() + "\n  regenerate with: plusmc-mod sync-headers";
       if (result)
         *result = local;
       return false;

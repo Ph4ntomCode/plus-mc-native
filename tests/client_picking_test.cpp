@@ -52,8 +52,7 @@ std::int32_t state_id(const char* name) {
 
 // A column at (cx, cz) with one section at world y 0..15, air everywhere except
 // `stone`, which holds world cells.
-mc::client::DecodedChunk column(int cx, int cz,
-                                const std::vector<std::array<int, 3>>& stone) {
+mc::client::DecodedChunk column(int cx, int cz, const std::vector<std::array<int, 3>>& stone) {
   mc::client::DecodedChunk chunk;
   chunk.x = cx;
   chunk.z = cz;
@@ -168,8 +167,7 @@ void check_pick_cost() {
       ++hits;
   }
   const double us =
-      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
-          .count() /
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() /
       kCasts;
   std::printf("picks: %.2f us per cast over %d casts (%d hit)\n", us, kCasts, hits);
   check(us < 50.0, "a pick stays far under a frame's budget");

@@ -15,16 +15,15 @@
 namespace {
 
 void usage(const char* program) {
-  std::printf(
-      "usage: %s [--settings PATH] [--size WxH] [--render-smoke PATH] [--frames N]\n"
-      "\n"
-      "  --settings PATH       preferences file (default: ~/.plusmc/launcher.toml)\n"
-      "  --size WxH            window and render size (minimum 900x700)\n"
-      "  --render-smoke PATH   render one frame to a PPM without opening a window\n"
-      "  --frames N            render N frames and exit (default: run until closed)\n"
-      "  --view NAME           start on home, mods, profile, activity or settings\n"
-      "  --help                show this message\n",
-      program);
+  std::printf("usage: %s [--settings PATH] [--size WxH] [--render-smoke PATH] [--frames N]\n"
+              "\n"
+              "  --settings PATH       preferences file (default: ~/.plusmc/launcher.toml)\n"
+              "  --size WxH            window and render size (minimum 900x700)\n"
+              "  --render-smoke PATH   render one frame to a PPM without opening a window\n"
+              "  --frames N            render N frames and exit (default: run until closed)\n"
+              "  --view NAME           start on home, mods, profile, activity or settings\n"
+              "  --help                show this message\n",
+              program);
 }
 
 bool parse_positive(const char* value, int* out) {
@@ -100,10 +99,13 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.initial_view = argv[++i];
-      if (options.initial_view == "mods") options.initial_view = "content";
+      if (options.initial_view == "mods")
+        options.initial_view = "content";
       if (options.initial_view != "home" && options.initial_view != "activity" &&
-          options.initial_view != "profile" && options.initial_view != "content" && options.initial_view != "settings") {
-        std::fprintf(stderr, "%s: --view needs home, mods, profile, activity or settings\n", argv[0]);
+          options.initial_view != "profile" && options.initial_view != "content" &&
+          options.initial_view != "settings") {
+        std::fprintf(stderr, "%s: --view needs home, mods, profile, activity or settings\n",
+                     argv[0]);
         return 2;
       }
     } else {

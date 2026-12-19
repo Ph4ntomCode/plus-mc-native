@@ -57,8 +57,8 @@ int32_t map_id(int protocol, int32_t canonical_id, int32_t canonical_count, cons
 
 // The inverse of one of the maps above, selected the same way: the canonical
 // id whose target id is `target`, or -1. `canonical_count` is the map's length.
-int32_t reverse_id(int protocol, int32_t target, int32_t canonical_count,
-                   const int32_t* to_262, const int32_t* to_2612) {
+int32_t reverse_id(int protocol, int32_t target, int32_t canonical_count, const int32_t* to_262,
+                   const int32_t* to_2612) {
   if (target < 0)
     return -1;
   const int32_t* map = protocol == 775 ? to_2612 : (protocol == 776 ? to_262 : nullptr);
@@ -304,14 +304,9 @@ void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack, int
 }
 
 bool read_item_stack(int protocol, mc::net::Reader& r, mc::world::ItemStack* out) {
-  const ProjectedItemMaps maps{protocol_context(protocol),
-                               reverse_item,
-                               reverse_component,
-                               reverse_enchantment,
-                               reverse_potion,
-                               reverse_mob_effect,
-                               reverse_trim_material,
-                               reverse_trim_pattern};
+  const ProjectedItemMaps maps{protocol_context(protocol), reverse_item,        reverse_component,
+                               reverse_enchantment,        reverse_potion,      reverse_mob_effect,
+                               reverse_trim_material,      reverse_trim_pattern};
   return mc::translation::read_projected_item_stack(r, maps, out);
 }
 

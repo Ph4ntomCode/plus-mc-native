@@ -4,14 +4,14 @@
 #include <cstddef>
 #include <utility>
 
+#include "translation/item_stack_read.h"
+#include "translation/particle_ids.h"
 #include "translation/t1_blocks.generated.h"
 #include "translation/t1_item_components.generated.h"
 #include "translation/t1_mob_metadata.generated.h"
-#include "translation/t1_villager_registries.generated.h"
-#include "translation/item_stack_read.h"
-#include "translation/t1_wire.h"
-#include "translation/particle_ids.h"
 #include "translation/t1_registries.generated.h"
+#include "translation/t1_villager_registries.generated.h"
+#include "translation/t1_wire.h"
 #include "world/block_states.h"
 
 namespace mc::translation::t1 {
@@ -39,21 +39,18 @@ static_assert(sizeof(kCanonicalTo12111) / sizeof(kCanonicalTo12111[0]) ==
 static_assert(kCanonicalBlockStateCount == mc::world::kBlockStateCount);
 static_assert(sizeof(kCanonicalItemTo12111) / sizeof(kCanonicalItemTo12111[0]) ==
               kCanonicalItemCount);
-static_assert(sizeof(kCanonicalEntityTypeTo12111) /
-                  sizeof(kCanonicalEntityTypeTo12111[0]) ==
+static_assert(sizeof(kCanonicalEntityTypeTo12111) / sizeof(kCanonicalEntityTypeTo12111[0]) ==
               kCanonicalEntityTypeCount);
 static_assert(sizeof(kCanonicalMenuTo12111) / sizeof(kCanonicalMenuTo12111[0]) ==
               kCanonicalMenuCount);
-static_assert(sizeof(kCanonicalDataComponentTo12111) == sizeof(int32_t) *
-              kCanonicalDataComponentCount);
+static_assert(sizeof(kCanonicalDataComponentTo12111) ==
+              sizeof(int32_t) * kCanonicalDataComponentCount);
 static_assert(sizeof(kCanonicalPotionTo12111) == sizeof(int32_t) * kCanonicalPotionCount);
 static_assert(sizeof(kCanonicalMobEffectTo12111) == sizeof(int32_t) * kCanonicalMobEffectCount);
-static_assert(sizeof(kCanonicalEnchantmentTo12111) == sizeof(int32_t) *
-              kCanonicalEnchantmentCount);
-static_assert(sizeof(kCanonicalTrimMaterialTo12111) == sizeof(int32_t) *
-              kCanonicalTrimMaterialCount);
-static_assert(sizeof(kCanonicalTrimPatternTo12111) == sizeof(int32_t) *
-              kCanonicalTrimPatternCount);
+static_assert(sizeof(kCanonicalEnchantmentTo12111) == sizeof(int32_t) * kCanonicalEnchantmentCount);
+static_assert(sizeof(kCanonicalTrimMaterialTo12111) ==
+              sizeof(int32_t) * kCanonicalTrimMaterialCount);
+static_assert(sizeof(kCanonicalTrimPatternTo12111) == sizeof(int32_t) * kCanonicalTrimPatternCount);
 
 // A registry map is indexed by the canonical id and stores -1 for an entry
 // 1.21.11 does not have; a negative id is dropped, never substituted.
@@ -174,14 +171,9 @@ const mc::world::BlockStateTable& block_states() {
 }
 
 bool read_item_stack(mc::net::Reader& r, mc::world::ItemStack* out) {
-  static const ProjectedItemMaps maps{nullptr,
-                                     reverse_item,
-                                     reverse_component,
-                                     reverse_enchantment,
-                                     reverse_potion,
-                                     reverse_mob_effect,
-                                     reverse_trim_material,
-                                     reverse_trim_pattern};
+  static const ProjectedItemMaps maps{
+      nullptr,        reverse_item,       reverse_component,     reverse_enchantment,
+      reverse_potion, reverse_mob_effect, reverse_trim_material, reverse_trim_pattern};
   return mc::translation::read_projected_item_stack(r, maps, out);
 }
 
@@ -246,8 +238,7 @@ void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack) {
     ++added;
   }
 
-  const int32_t enchantments_component =
-      target_component_id(mc::world::kComponentEnchantmentsId);
+  const int32_t enchantments_component = target_component_id(mc::world::kComponentEnchantmentsId);
   if (stack.has_enchantments() && enchantments_component >= 0) {
     std::vector<mc::world::ItemEnchantment> projected;
     projected.reserve(stack.enchantments.size());
@@ -267,8 +258,7 @@ void write_item_stack(mc::net::Writer& w, const mc::world::ItemStack& stack) {
     }
   }
 
-  const int32_t potion_component =
-      target_component_id(mc::world::kComponentPotionContentsId);
+  const int32_t potion_component = target_component_id(mc::world::kComponentPotionContentsId);
   if (stack.potion_contents && potion_component >= 0) {
     mc::net::Writer potion;
     if (write_target_potion_contents(potion, *stack.potion_contents)) {
@@ -373,8 +363,7 @@ void write_entity_data_effect_ambience(mc::net::Writer& w, bool ambience) {
   w.u8(ambience ? 1 : 0);
 }
 
-bool write_entity_data_villager(mc::net::Writer& w, uint8_t type, uint8_t profession,
-                                int level) {
+bool write_entity_data_villager(mc::net::Writer& w, uint8_t type, uint8_t profession, int level) {
   const int32_t type_id = mapped_villager_id(kVillagerTypeIds, kVillagerTypeCount, type);
   const int32_t profession_id =
       mapped_villager_id(kVillagerProfessionIds, kVillagerProfessionCount, profession);

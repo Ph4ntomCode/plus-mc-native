@@ -212,13 +212,15 @@ void Login::step(const Request& override_request, const BrowserGrant* grant) {
     if (grant) {
       if (!safe(grant->code) || !safe(grant->verifier) || !safe(grant->redirect))
         return;
-      r = request(base + "token", "grant_type=authorization_code&client_id=" + encode(client) +
-                                      "&code=" + encode(grant->code) +
-                                      "&code_verifier=" + encode(grant->verifier) +
-                                      "&redirect_uri=" + encode(grant->redirect), {});
+      r = request(base + "token",
+                  "grant_type=authorization_code&client_id=" + encode(client) +
+                      "&code=" + encode(grant->code) + "&code_verifier=" + encode(grant->verifier) +
+                      "&redirect_uri=" + encode(grant->redirect),
+                  {});
       if (r.status != 200) {
-        error = r.status == 0 ? "Cannot reach Microsoft. Check your connection."
-                              : "Microsoft sign-in failed. Check the app ID and macOS redirect URI.";
+        error = r.status == 0
+                    ? "Cannot reach Microsoft. Check your connection."
+                    : "Microsoft sign-in failed. Check the app ID and macOS redirect URI.";
         return;
       }
     } else {
@@ -228,7 +230,8 @@ void Login::step(const Request& override_request, const BrowserGrant* grant) {
       }
       r = request(base + "token",
                   "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&client_id=" +
-                      encode(client) + "&device_code=" + encode(device), {});
+                      encode(client) + "&device_code=" + encode(device),
+                  {});
     }
     if (r.status == 400) {
       auto reason = field(pj::J::parse(r.body), "error");

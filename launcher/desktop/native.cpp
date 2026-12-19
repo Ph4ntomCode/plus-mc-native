@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "account.h"
-#include "settings.h"
-#include "servers.h"
-#include "json.hpp"
 #include "../../src/converter/report_json.h"
+#include "account.h"
+#include "json.hpp"
+#include "servers.h"
+#include "settings.h"
 #include "woodland.h"
 #include <cstring>
 #include <memory>
@@ -23,7 +23,8 @@ extern "C" bool set_preferences(const char* path, const char* name, bool night,
   try {
     Settings settings;
     std::string error;
-    if (!load_settings(path, &settings, &error)) return false;
+    if (!load_settings(path, &settings, &error))
+      return false;
     if (client_id) {
       settings.microsoft_client_id = client_id;
     } else {
@@ -31,7 +32,9 @@ extern "C" bool set_preferences(const char* path, const char* name, bool night,
       settings.offline_name = name;
     }
     return save_settings(path, settings, &error);
-  } catch (...) { return false; }
+  } catch (...) {
+    return false;
+  }
 }
 using mc::account::Login;
 extern "C" Login* begin_login(const char* app) noexcept {
@@ -39,11 +42,15 @@ extern "C" Login* begin_login(const char* app) noexcept {
     auto login = std::make_unique<Login>();
     login->client = app;
     return login.release();
-  } catch (...) { return nullptr; }
+  } catch (...) {
+    return nullptr;
+  }
 }
-extern "C" void end_login(Login* login) { delete login; }
-extern "C" int login_step(Login* login, char* out, const char* code,
-                          const char* verifier, const char* redirect) noexcept {
+extern "C" void end_login(Login* login) {
+  delete login;
+}
+extern "C" int login_step(Login* login, char* out, const char* code, const char* verifier,
+                          const char* redirect) noexcept {
   try {
     if (code) {
       const mc::account::BrowserGrant grant{code, verifier, redirect};
@@ -62,17 +69,24 @@ extern "C" int login_step(Login* login, char* out, const char* code,
       result = login->code + " " + login->verification_uri;
       delay = login->interval;
     }
-    if (result.size() >= 16384) return -1;
-    std::memcpy(out, result.c_str(), result.size()+1);
+    if (result.size() >= 16384)
+      return -1;
+    std::memcpy(out, result.c_str(), result.size() + 1);
     return delay;
-  } catch (...) { return -1; }
+  } catch (...) {
+    return -1;
+  }
 }
 extern "C" void fox_pixels(unsigned char* out) {
-  for (auto& row : kFox) for (int x = 0; x < 16; ++x) {
-    const int index = row[x] - '0';
-    auto pixel = kFoxColours[index ? index - 1 : 0];
-    *out++ = pixel.r; *out++ = pixel.g; *out++ = pixel.b; *out++ = index ? 255 : 0;
-  }
+  for (auto& row : kFox)
+    for (int x = 0; x < 16; ++x) {
+      const int index = row[x] - '0';
+      auto pixel = kFoxColours[index ? index - 1 : 0];
+      *out++ = pixel.r;
+      *out++ = pixel.g;
+      *out++ = pixel.b;
+      *out++ = index ? 255 : 0;
+    }
 }
 
 // Read the same server store and verified revision markers as the game. Reload
@@ -85,18 +99,23 @@ extern "C" bool server_store(const char* root, const char* edit, char* out, size
     ServerStore store;
     Settings settings;
     std::string error;
-    if (!load_servers(path, &store, &error) || !load_settings(dir / "launcher.toml", &settings, &error))
+    if (!load_servers(path, &store, &error) ||
+        !load_settings(dir / "launcher.toml", &settings, &error))
       return false;
     if (edit) {
       const auto change = pj::J::parse(edit);
       auto* server = find_server(store, change.at("server").as_string());
-      if (!server) return false;
+      if (!server)
+        return false;
       store.selected = server_key(*server);
-      if (change.has("key")) server->author_key = change.at("key").as_string();
-      if (change.has("catalog")) server->catalog = change.at("catalog").as_string();
+      if (change.has("key"))
+        server->author_key = change.at("key").as_string();
+      if (change.has("catalog"))
+        server->catalog = change.at("catalog").as_string();
       if (change.has("catalog_key"))
         server->catalog_key = change.at("catalog_key").as_string();
-      if (change.has("signer")) server->pack_signer = change.at("signer").as_string();
+      if (change.has("signer"))
+        server->pack_signer = change.at("signer").as_string();
       if (change.has("revision")) {
         server->pack_sha256 = change.at("revision").as_string();
         server->pack_id = change.at("id").as_string();
@@ -105,18 +124,26 @@ extern "C" bool server_store(const char* root, const char* edit, char* out, size
         server->last_status = server->pack_sha256.empty() ? "no-content" : "online";
         server->last_error.clear();
       }
-      if (!save_servers(path, store, &error)) return false;
+      if (!save_servers(path, store, &error))
+        return false;
     }
-    const auto cache = settings.cache_path.empty() ? default_cache_path().string() : settings.cache_path;
-    std::string result = "{\"cache\":" + json_quote(cache) + ",\"selected\":" + json_quote(store.selected) + ",\"servers\":[";
+    const auto cache =
+        settings.cache_path.empty() ? default_cache_path().string() : settings.cache_path;
+    std::string result = "{\"cache\":" + json_quote(cache) +
+                         ",\"selected\":" + json_quote(store.selected) + ",\"servers\":[";
     for (const auto& server : store.servers) {
-      if (&server != &store.servers.front()) result += ',';
+      if (&server != &store.servers.front())
+        result += ',';
       result += "{\"name\":" + json_quote(server.name) + ",\"host\":" + json_quote(server.host) +
-                ",\"port\":" + std::to_string(server.port) + ",\"key\":" + json_quote(server.author_key) +
-                ",\"catalog\":" + json_quote(server.catalog) + ",\"catalog_key\":" +
-                json_quote(server.catalog_key) + ",\"signer\":" + json_quote(server.pack_signer) +
-                ",\"status\":" + json_quote(server.last_status) + ",\"id\":" + json_quote(server.pack_id) +
-                ",\"version\":" + json_quote(server.pack_version) + ",\"revision\":" + json_quote(server.pack_sha256) +
+                ",\"port\":" + std::to_string(server.port) +
+                ",\"key\":" + json_quote(server.author_key) +
+                ",\"catalog\":" + json_quote(server.catalog) +
+                ",\"catalog_key\":" + json_quote(server.catalog_key) +
+                ",\"signer\":" + json_quote(server.pack_signer) +
+                ",\"status\":" + json_quote(server.last_status) +
+                ",\"id\":" + json_quote(server.pack_id) +
+                ",\"version\":" + json_quote(server.pack_version) +
+                ",\"revision\":" + json_quote(server.pack_sha256) +
                 ",\"required\":" + (server.pack_required ? "true" : "false") + "}";
     }
     result += "],\"revisions\":[";
@@ -124,14 +151,19 @@ extern "C" bool server_store(const char* root, const char* edit, char* out, size
     if (auto* server = selected_server(store)) {
       const auto revisions = installed_revisions(server_profile_path(cache, *server));
       for (const auto& revision : revisions) {
-        if (&revision != &revisions.front()) result += ',';
+        if (&revision != &revisions.front())
+          result += ',';
         result += json_quote(revision.sha256);
-        if (revision.active) active = revision.sha256;
+        if (revision.active)
+          active = revision.sha256;
       }
     }
     result += "],\"active\":" + json_quote(active) + "}";
-    if (result.size() >= size) return false;
+    if (result.size() >= size)
+      return false;
     std::memcpy(out, result.c_str(), result.size() + 1);
     return true;
-  } catch (...) { return false; }
+  } catch (...) {
+    return false;
+  }
 }

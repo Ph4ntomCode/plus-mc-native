@@ -8,7 +8,8 @@
 // and drained in order, and a projection never serves the pre-write block
 // after an invalidation.
 //
-// Run: c++ -std=c++20 -Wall -Wextra -I src tests/world_sync_test.cpp -o /tmp/world_sync_test && /tmp/world_sync_test
+// Run: c++ -std=c++20 -Wall -Wextra -I src tests/world_sync_test.cpp -o /tmp/world_sync_test &&
+// /tmp/world_sync_test
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -26,9 +27,9 @@ using mc::bridge::BlockPos;
 using mc::bridge::BlockRead;
 using mc::bridge::BlockStateId;
 using mc::bridge::ChunkPos;
+using mc::bridge::kUnloadedBlockState;
 using mc::bridge::ProjectionCache;
 using mc::bridge::ProjectionConfig;
-using mc::bridge::kUnloadedBlockState;
 using mc::bridge::Weather;
 using mc::bridge::WorldSync;
 using mc::bridge::WriteRecord;
@@ -37,18 +38,21 @@ using mc::bridge::WriteStatus;
 int failures = 0;
 
 void expect(bool condition, const char* name, const char* what, int line) {
-  if (condition) return;
+  if (condition)
+    return;
   ++failures;
   std::printf("FAIL %s: %s (line %d)\n", name, what, line);
 }
 
 #define EXPECT(cond, name) expect((cond), name, #cond, __LINE__)
 
-void pass(const char* name) { std::printf("PASS %s\n", name); }
+void pass(const char* name) {
+  std::printf("PASS %s\n", name);
+}
 
 // An in-memory engine with a fixed chunk height and no eviction.
 class FakeWorld : public ProjectionCache::Provider {
- public:
+public:
   explicit FakeWorld(int height) : height_(height) {}
 
   using Key = std::tuple<std::uint64_t, int, int>;
@@ -61,15 +65,12 @@ class FakeWorld : public ProjectionCache::Provider {
     const ChunkPos chunk = ProjectionCache::chunk_of(pos);
     const int local_x = pos.x - chunk.x * 16;
     const int local_z = pos.z - chunk.z * 16;
-    return ((static_cast<std::size_t>(pos.y) * 16u +
-             static_cast<std::size_t>(local_z)) *
-                16u +
+    return ((static_cast<std::size_t>(pos.y) * 16u + static_cast<std::size_t>(local_z)) * 16u +
             static_cast<std::size_t>(local_x));
   }
 
   // Creates a present chunk filled with `state`.
-  void ensure(std::uint64_t world_id, int cx, int cz,
-              BlockStateId state = 1) {
+  void ensure(std::uint64_t world_id, int cx, int cz, BlockStateId state = 1) {
     Chunk& chunk = chunks_[key(world_id, ChunkPos{cx, cz})];
     chunk.present = true;
     chunk.blocks.assign(static_cast<std::size_t>(height_) * 16u * 16u, state);
@@ -89,18 +90,20 @@ class FakeWorld : public ProjectionCache::Provider {
 
   std::size_t total_loads() const {
     std::size_t total = 0;
-    for (const auto& entry : chunks_) total += entry.second.loads;
+    for (const auto& entry : chunks_)
+      total += entry.second.loads;
     return total;
   }
 
-  bool load_chunk(std::uint64_t world_id, ChunkPos pos,
-                  std::span<BlockStateId> blocks,
+  bool load_chunk(std::uint64_t world_id, ChunkPos pos, std::span<BlockStateId> blocks,
                   std::uint64_t* generation) override {
     const auto it = chunks_.find(key(world_id, pos));
-    if (it == chunks_.end() || !it->second.present) return false;
+    if (it == chunks_.end() || !it->second.present)
+      return false;
     Chunk& chunk = it->second;
     const std::size_t count = blocks.size();
-    for (std::size_t i = 0; i < count; ++i) blocks[i] = chunk.blocks[i];
+    for (std::size_t i = 0; i < count; ++i)
+      blocks[i] = chunk.blocks[i];
     *generation = chunk.generation;
     ++chunk.loads;
     return true;
@@ -109,7 +112,8 @@ class FakeWorld : public ProjectionCache::Provider {
   bool apply(const WriteRecord& record) {
     const ChunkPos pos = ProjectionCache::chunk_of(record.pos);
     const auto it = chunks_.find(key(record.world_id, pos));
-    if (it == chunks_.end() || !it->second.present) return false;
+    if (it == chunks_.end() || !it->second.present)
+      return false;
     Chunk& chunk = it->second;
     chunk.blocks[index(record.pos)] = record.state;
     // The engine's contents changed: every future load must carry a newer
@@ -121,13 +125,16 @@ class FakeWorld : public ProjectionCache::Provider {
   BlockStateId block(std::uint64_t world_id, BlockPos pos) const {
     const ChunkPos chunk = ProjectionCache::chunk_of(pos);
     const auto it = chunks_.find(key(world_id, chunk));
-    if (it == chunks_.end() || !it->second.present) return kUnloadedBlockState;
+    if (it == chunks_.end() || !it->second.present)
+      return kUnloadedBlockState;
     return it->second.blocks[index(pos)];
   }
 
-  int height() const { return height_; }
+  int height() const {
+    return height_;
+  }
 
- private:
+private:
   struct Chunk {
     std::vector<BlockStateId> blocks;
     std::uint64_t generation = 0;
@@ -149,11 +156,8 @@ ProjectionConfig small_config(int chunks = 16) {
 }
 
 struct Fixture {
-  explicit Fixture(std::size_t queue = WorldSync::kDefaultQueueCapacity,
-                   int cache_chunks = 16)
-      : world(32),
-        cache(world, small_config(cache_chunks)),
-        sync(cache, queue) {}
+  explicit Fixture(std::size_t queue = WorldSync::kDefaultQueueCapacity, int cache_chunks = 16)
+      : world(32), cache(world, small_config(cache_chunks)), sync(cache, queue) {}
 
   FakeWorld world;
   ProjectionCache cache;
@@ -189,12 +193,10 @@ void test_write_invalidates_and_reloads() {
   EXPECT(fixture.cache.chunk_loads() == 1, "write-invalidates");
 
   WriteRecord drained[4];
-  const std::size_t count =
-      fixture.sync.drain(std::span<WriteRecord>(drained), 4);
+  const std::size_t count = fixture.sync.drain(std::span<WriteRecord>(drained), 4);
   EXPECT(count == 1, "write-invalidates");
   EXPECT(fixture.sync.pending() == 0, "write-invalidates");
-  EXPECT(drained[0].previous == 1 && drained[0].state == 7,
-         "write-invalidates");
+  EXPECT(drained[0].previous == 1 && drained[0].state == 7, "write-invalidates");
 
   // Drain invalidated the chunk in the cache. Before the engine applies the
   // batch the stale provider contents must not be served.
@@ -254,33 +256,30 @@ void test_dirty_chunk_writes() {
 
 void test_dirty_chunk_limit() {
   Fixture fixture(WorldSync::kDefaultQueueCapacity, 128);
-  for (int chunk = 0; chunk < 64; ++chunk) fixture.world.ensure(1, chunk, 0);
+  for (int chunk = 0; chunk < 64; ++chunk)
+    fixture.world.ensure(1, chunk, 0);
   for (int chunk = 0; chunk < 64; ++chunk) {
-    const auto result =
-        fixture.sync.set_block(1, BlockPos{chunk * 16 + 1, 0, 1}, 2);
+    const auto result = fixture.sync.set_block(1, BlockPos{chunk * 16 + 1, 0, 1}, 2);
     EXPECT(result.ok(), "dirty-limit");
   }
   EXPECT(fixture.sync.dirty_chunks() == 64, "dirty-limit");
 
   fixture.world.ensure(1, 64, 0);
-  const auto refused =
-      fixture.sync.set_block(1, BlockPos{64 * 16 + 1, 0, 1}, 2);
+  const auto refused = fixture.sync.set_block(1, BlockPos{64 * 16 + 1, 0, 1}, 2);
   EXPECT(refused.status == WriteStatus::TooManyDirtyChunks, "dirty-limit");
   EXPECT(fixture.sync.pending() == 64, "dirty-limit");
 
   WriteRecord batch[64];
   EXPECT(fixture.sync.drain(batch, 64) == 64, "dirty-limit");
   EXPECT(fixture.sync.dirty_chunks() == 0, "dirty-limit");
-  EXPECT(fixture.sync.set_block(1, BlockPos{64 * 16 + 1, 0, 1}, 2).ok(),
-         "dirty-limit");
+  EXPECT(fixture.sync.set_block(1, BlockPos{64 * 16 + 1, 0, 1}, 2).ok(), "dirty-limit");
   pass("dirty-limit");
 }
 
 void test_write_refusals() {
   Fixture fixture;
   fixture.world.ensure(1, 0, 0);
-  const auto sentinel =
-      fixture.sync.set_block(1, BlockPos{0, 0, 0}, kUnloadedBlockState);
+  const auto sentinel = fixture.sync.set_block(1, BlockPos{0, 0, 0}, kUnloadedBlockState);
   EXPECT(sentinel.status == WriteStatus::BadState, "refusals");
   EXPECT(fixture.sync.pending() == 0, "refusals");
 
@@ -302,8 +301,7 @@ void test_queue_full() {
   fixture.world.ensure(1, 0, 0);
   for (int x = 0; x < 4; ++x) {
     const auto result =
-        fixture.sync.set_block(1, BlockPos{x, 0, 0},
-                               static_cast<BlockStateId>(10 + x));
+        fixture.sync.set_block(1, BlockPos{x, 0, 0}, static_cast<BlockStateId>(10 + x));
     EXPECT(result.ok(), "queue-full");
   }
   EXPECT(fixture.sync.pending() == 4, "queue-full");
@@ -315,16 +313,14 @@ void test_queue_full() {
   WriteRecord drained[4];
   std::size_t count = fixture.sync.drain(drained, 2);
   EXPECT(count == 2 && fixture.sync.pending() == 2, "queue-full");
-  const std::size_t rest = fixture.sync.drain(
-      std::span<WriteRecord>(drained).subspan(2), 2);
+  const std::size_t rest = fixture.sync.drain(std::span<WriteRecord>(drained).subspan(2), 2);
   EXPECT(rest == 2 && fixture.sync.pending() == 0, "queue-full");
   for (std::size_t i = 0; i < 4; ++i) {
     EXPECT(fixture.world.apply(drained[i]), "queue-full");
   }
   for (int x = 0; x < 4; ++x) {
     const BlockRead read = fixture.sync.get_block(1, BlockPos{x, 0, 0});
-    EXPECT(read.loaded && read.state == static_cast<BlockStateId>(10 + x),
-           "queue-full");
+    EXPECT(read.loaded && read.state == static_cast<BlockStateId>(10 + x), "queue-full");
   }
   // A drained queue accepts writes again.
   EXPECT(fixture.sync.set_block(1, BlockPos{8, 0, 0}, 20).ok(), "queue-full");
@@ -348,7 +344,8 @@ void test_thousand_writes() {
     WriteRecord batch[128];
     for (;;) {
       const std::size_t count = fixture.sync.drain(batch, 128);
-      if (count == 0) break;
+      if (count == 0)
+        break;
       for (std::size_t i = 0; i < count; ++i) {
         EXPECT(fixture.world.apply(batch[i]), "thousand-writes");
         ++applied;
@@ -371,7 +368,8 @@ void test_thousand_writes() {
     ++accepted;
     expected[std::make_tuple(x, y, z)] = state;
     order.emplace_back(x, y, z);
-    if ((i + 1) % 64 == 0) drain_and_apply();
+    if ((i + 1) % 64 == 0)
+      drain_and_apply();
   }
   drain_and_apply();
   EXPECT(accepted == 1000, "thousand-writes");
@@ -384,13 +382,13 @@ void test_thousand_writes() {
     const int y = std::get<1>(entry.first);
     const int z = std::get<2>(entry.first);
     const BlockRead read = fixture.sync.get_block(1, BlockPos{x, y, z});
-    if (!read.loaded || read.state != entry.second) ++drifted;
+    if (!read.loaded || read.state != entry.second)
+      ++drifted;
   }
   EXPECT(drifted == 0, "thousand-writes");
   std::printf("INFO thousand-writes: %zu writes, %zu cache loads, %zu provider "
               "loads, %zu drifted\n",
-              accepted, fixture.cache.chunk_loads(), fixture.world.total_loads(),
-              drifted);
+              accepted, fixture.cache.chunk_loads(), fixture.world.total_loads(), drifted);
   pass("thousand-writes");
 }
 
@@ -423,8 +421,7 @@ void test_weather() {
   std::string error;
   EXPECT(fixture.sync.weather(3) == Weather::Clear, "weather");
   EXPECT(fixture.sync.weather_ticks(3) == 0, "weather");
-  EXPECT(!fixture.sync.set_weather(3, Weather::Thunder, 100, &error),
-         "weather");
+  EXPECT(!fixture.sync.set_weather(3, Weather::Thunder, 100, &error), "weather");
   EXPECT(fixture.sync.weather(3) == Weather::Clear, "weather");
 
   EXPECT(fixture.sync.set_weather(3, Weather::Rain, 1200, &error), "weather");
@@ -446,8 +443,7 @@ void test_weather() {
 void test_world_capacity() {
   Fixture fixture;
   for (std::uint64_t world = 1; world <= WorldSync::kMaxWorlds; ++world) {
-    EXPECT(fixture.sync.set_day_time(world, static_cast<std::int64_t>(world),
-                                     nullptr),
+    EXPECT(fixture.sync.set_day_time(world, static_cast<std::int64_t>(world), nullptr),
            "world-capacity");
   }
   std::string error;
@@ -475,16 +471,15 @@ void test_read_budget() {
     const int y = static_cast<int>(random() % 32);
     sum += fixture.sync.get_block(1, BlockPos{x, y, z}).state;
   }
-  const double milliseconds =
-      1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+  const double milliseconds = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
   EXPECT(sum > 0, "read-budget");
   EXPECT(milliseconds < 500.0, "read-budget");
-  std::printf("INFO read-budget: %d reads in %.2f ms CPU (%zu cache loads)\n",
-              kReads, milliseconds, fixture.cache.chunk_loads());
+  std::printf("INFO read-budget: %d reads in %.2f ms CPU (%zu cache loads)\n", kReads, milliseconds,
+              fixture.cache.chunk_loads());
   pass("read-budget");
 }
 
-}  // namespace
+} // namespace
 
 int main() {
   test_read_initial();

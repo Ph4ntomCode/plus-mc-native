@@ -14,8 +14,8 @@ struct State {
 
 void on_command(void* opaque, pmc_command* command) {
   auto* state = static_cast<State*>(opaque);
-  if (state == nullptr || command == nullptr || command->argc < 2 ||
-      command->argv == nullptr || command->argv[1] == nullptr) {
+  if (state == nullptr || command == nullptr || command->argc < 2 || command->argv == nullptr ||
+      command->argv[1] == nullptr) {
     return;
   }
   const std::string operation = command->argv[1];
@@ -39,8 +39,7 @@ void on_command(void* opaque, pmc_command* command) {
     state->api->reply(state->api->host, command->reply, response.c_str());
     return;
   }
-  state->api->reply(state->api->host, command->reply,
-                    "persist: usage /persist <write value|read>");
+  state->api->reply(state->api->host, command->reply, "persist: usage /persist <write value|read>");
 }
 
 int on_load(const pmc_host_api* api, void** plugin_data) {
@@ -52,8 +51,7 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   if (directory == nullptr)
     return 1;
   auto* state = new State{api, std::filesystem::path(directory) / "state.bin"};
-  if (api->command(api->host, "persist", "/persist <write value|read>",
-                   &on_command, state) != 0) {
+  if (api->command(api->host, "persist", "/persist <write value|read>", &on_command, state) != 0) {
     delete state;
     return 1;
   }
@@ -61,12 +59,20 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
   return 0;
 }
 
-void on_unload(void* opaque) { delete static_cast<State*>(opaque); }
+void on_unload(void* opaque) {
+  delete static_cast<State*>(opaque);
+}
 
-const pmc_plugin plugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "data-persistence", "1.0.0",
-    "+MC tests", "Private plugin data persistence fixture", &on_load, nullptr,
-    nullptr, &on_unload};
+const pmc_plugin plugin = {sizeof(pmc_plugin),
+                           PMC_PLUGIN_ABI_VERSION,
+                           "data-persistence",
+                           "1.0.0",
+                           "+MC tests",
+                           "Private plugin data persistence fixture",
+                           &on_load,
+                           nullptr,
+                           nullptr,
+                           &on_unload};
 } // namespace
 
 extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {

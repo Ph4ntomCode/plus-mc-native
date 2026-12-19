@@ -72,9 +72,8 @@ void exercise_dispatch(const std::vector<uint8_t>& pkt) {
   if (!r.varint(&id))
     return;
   const mc::protocol::State states[] = {
-      mc::protocol::State::Handshake, mc::protocol::State::Status,
-      mc::protocol::State::Login,     mc::protocol::State::Configuration,
-      mc::protocol::State::Play};
+      mc::protocol::State::Handshake, mc::protocol::State::Status, mc::protocol::State::Login,
+      mc::protocol::State::Configuration, mc::protocol::State::Play};
   for (const auto state : states) {
     const auto* entry = mc::protocol::serverbound_packet(state, id);
     // A resolved id must carry its canonical name; nothing may appear for an
@@ -317,8 +316,8 @@ int main(int argc, char** argv) {
     }
   }
 
-  std::fprintf(stderr, "corpus files: %zu, iters: %zu, max-len: %zu, seed: %llu\n",
-               corpus.size(), iters, max_len, static_cast<unsigned long long>(seed));
+  std::fprintf(stderr, "corpus files: %zu, iters: %zu, max-len: %zu, seed: %llu\n", corpus.size(),
+               iters, max_len, static_cast<unsigned long long>(seed));
   std::mt19937_64 rng(seed);
   for (size_t i = 0; i < iters; ++i) {
     std::vector<uint8_t> input;

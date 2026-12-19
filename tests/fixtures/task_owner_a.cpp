@@ -19,9 +19,13 @@ std::filesystem::path data_path() {
   return dir == nullptr ? std::filesystem::path{} : std::filesystem::path(dir);
 }
 
-std::filesystem::path plugin_root() { return data_path().parent_path().parent_path(); }
+std::filesystem::path plugin_root() {
+  return data_path().parent_path().parent_path();
+}
 
-void foreign_tick_task(void*) { write_file(data_path() / "foreign-tick-ran.txt", "ran"); }
+void foreign_tick_task(void*) {
+  write_file(data_path() / "foreign-tick-ran.txt", "ran");
+}
 
 void blocker(void*) {
   const auto release = plugin_root() / "owner-b" / "data" / "release-async.txt";
@@ -33,7 +37,9 @@ void blocker(void*) {
              std::filesystem::exists(release) ? "released" : "timeout");
 }
 
-void foreign_async_task(void*) { write_file(data_path() / "foreign-async-ran.txt", "ran"); }
+void foreign_async_task(void*) {
+  write_file(data_path() / "foreign-async-ran.txt", "ran");
+}
 
 int on_load(const pmc_host_api* api, void**) {
   g_api = api;
@@ -46,15 +52,25 @@ void on_enable(void*) {
   const uint64_t async_id = g_api->schedule_async(g_api->host, &foreign_async_task, nullptr);
   write_file(plugin_root() / "owner-a-task-id.txt", std::to_string(tick_id));
   write_file(plugin_root() / "owner-a-async-task-id.txt", std::to_string(async_id));
-  write_file(data_path() / "async-setup.txt",
-             blocker_id != 0 && async_id != 0 ? "ok" : "failed");
+  write_file(data_path() / "async-setup.txt", blocker_id != 0 && async_id != 0 ? "ok" : "failed");
 }
 
-void on_unload(void*) { g_api = nullptr; }
+void on_unload(void*) {
+  g_api = nullptr;
+}
 
-const pmc_plugin plugin = {sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "owner-a", "1.0.0",
-                           "tests", "scheduler ownership A", &on_load, &on_enable, nullptr,
+const pmc_plugin plugin = {sizeof(pmc_plugin),
+                           PMC_PLUGIN_ABI_VERSION,
+                           "owner-a",
+                           "1.0.0",
+                           "tests",
+                           "scheduler ownership A",
+                           &on_load,
+                           &on_enable,
+                           nullptr,
                            &on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &plugin; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &plugin;
+}

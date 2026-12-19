@@ -31,17 +31,17 @@ struct ItemIconAtlas;
 
 struct ContainerScreenStats {
   bool drawn = false;
-  int own_slots = 0;    // the window's own slots (27 for a single chest; 0 for the player inventory)
-  int player_slots = 0; // the player's 36 slots (46 for the player's own inventory screen)
-  int slots = 0;        // slot frames actually drawn
-  int items = 0;        // slots that held a stack
-  int icons = 0;        // stacks that drew a real texture
-  int data_slots = 0;      // data slots the window holds (the furnace's four)
-  int flame_pixels = 0;    // the furnace band's flame, filled
-  int progress_pixels = 0; // the furnace band's cooking meter, filled
+  int own_slots = 0; // the window's own slots (27 for a single chest; 0 for the player inventory)
+  int player_slots = 0;       // the player's 36 slots (46 for the player's own inventory screen)
+  int slots = 0;              // slot frames actually drawn
+  int items = 0;              // slots that held a stack
+  int icons = 0;              // stacks that drew a real texture
+  int data_slots = 0;         // data slots the window holds (the furnace's four)
+  int flame_pixels = 0;       // the furnace band's flame, filled
+  int progress_pixels = 0;    // the furnace band's cooking meter, filled
   bool carried_drawn = false; // the cursor stack was drawn
   int hovered_slot = -1;      // highlighted menu slot, or -1
-  long long pixels = 0;    // pixels written
+  long long pixels = 0;       // pixels written
   std::string title;
 };
 
@@ -68,8 +68,7 @@ struct ContainerScreenStats {
 void draw_container_screen(std::uint32_t* pixels, int width, int height,
                            const ContainerWindow& window, const BlockAtlas& atlas,
                            ContainerScreenStats* out, const GuiTextures* gui = nullptr,
-                           int gui_scale = 1,
-                           std::string_view player_inventory_label = {},
+                           int gui_scale = 1, std::string_view player_inventory_label = {},
                            int hovered_slot = -1, int cursor_x = -1, int cursor_y = -1,
                            const ItemIconAtlas* icons = nullptr);
 
@@ -105,21 +104,20 @@ int player_inventory_slot_at_frame(int mouse_x, int mouse_y, int width, int heig
 // The top-left frame pixel of an open block container's panel, using the same
 // real-panel or synthetic fallback geometry as draw_container_screen. Returns
 // false for a closed window, an invalid size, or a negative GUI scale.
-bool container_screen_panel_origin(const ContainerWindow& window, const GuiTextures* gui,
-                                   int width, int height, int gui_scale, int* left, int* top);
+bool container_screen_panel_origin(const ContainerWindow& window, const GuiTextures* gui, int width,
+                                   int height, int gui_scale, int* left, int* top);
 
 // The menu slot under a frame-pixel point for an open ContainerWindow, matching
 // draw_container_screen's real 26.3 panel layout (16x16 Slot.isHovering area) or
 // its 1:1 synthetic fallback (20x20 slot frames). Returns -1 outside every slot,
 // including clicks on the panel background.
 int container_screen_slot_at_frame(const ContainerWindow& window, const GuiTextures* gui,
-                                   int mouse_x, int mouse_y, int width, int height,
-                                   int gui_scale);
+                                   int mouse_x, int mouse_y, int width, int height, int gui_scale);
 
 // The frame-pixel centre of a menu slot, using the same geometry as
 // container_screen_slot_at_frame. Returns false when the slot does not exist.
 bool container_screen_slot_center_frame(const ContainerWindow& window, const GuiTextures* gui,
-                                        int slot, int width, int height, int gui_scale,
-                                        int* out_x, int* out_y);
+                                        int slot, int width, int height, int gui_scale, int* out_x,
+                                        int* out_y);
 
 } // namespace mc::client

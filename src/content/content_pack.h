@@ -45,12 +45,24 @@ public:
   // Reads `<dir>/content.json`, then verifies every referenced file.
   bool load(const std::filesystem::path& dir, ContentPackReport* report);
 
-  bool ready() const { return ready_; }
-  const std::string& name() const { return name_; }
-  int version() const { return version_; }
-  std::size_t asset_count() const { return assets_.size(); }
-  std::uint64_t total_bytes() const { return total_bytes_; }
-  const std::vector<ContentAsset>& assets() const { return assets_; }
+  bool ready() const {
+    return ready_;
+  }
+  const std::string& name() const {
+    return name_;
+  }
+  int version() const {
+    return version_;
+  }
+  std::size_t asset_count() const {
+    return assets_.size();
+  }
+  std::uint64_t total_bytes() const {
+    return total_bytes_;
+  }
+  const std::vector<ContentAsset>& assets() const {
+    return assets_;
+  }
 
   // Lookup by the hash a client asked for. Only hashes in the verified manifest
   // resolve: the store is not a general file server.
@@ -58,7 +70,9 @@ public:
 
   // The manifest as the client receives it: ids, hashes and sizes, sorted by
   // id, with no filesystem path and no server-local detail in it.
-  const std::string& manifest_json() const { return manifest_json_; }
+  const std::string& manifest_json() const {
+    return manifest_json_;
+  }
 
   // Reads a verified asset's bytes. The hash is re-checked on every read, so a
   // file swapped under a running server is refused rather than served.

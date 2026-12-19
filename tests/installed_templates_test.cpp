@@ -61,8 +61,8 @@ std::string sha1_of(const std::vector<std::uint8_t>& bytes) {
 
 std::vector<std::uint8_t> deflate_raw(const std::vector<std::uint8_t>& plain) {
   z_stream stream{};
-  if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8,
-                   Z_DEFAULT_STRATEGY) != Z_OK)
+  if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) !=
+      Z_OK)
     return {};
   std::vector<std::uint8_t> out(deflateBound(&stream, plain.size()) + 16);
   stream.next_in = const_cast<Bytef*>(plain.empty() ? nullptr : plain.data());
@@ -79,7 +79,7 @@ std::vector<std::uint8_t> deflate_raw(const std::vector<std::uint8_t>& plain) {
 
 struct EntrySpec {
   std::string name;
-  std::vector<std::uint8_t> data; // plain bytes for method 0, compressed bytes when precompressed
+  std::vector<std::uint8_t> data;  // plain bytes for method 0, compressed bytes when precompressed
   std::vector<std::uint8_t> plain; // plain payload when precompressed (for crc/size)
   std::uint16_t method = 0;
   bool descriptor = false;
@@ -123,18 +123,17 @@ Built build_zip(const std::vector<EntrySpec>& specs, const std::string& comment 
                                   : mc::content::InstalledJar::crc32_bytes(
                                         e.precompressed ? e.plain.data() : e.data.data(),
                                         e.precompressed ? e.plain.size() : e.data.size());
-    const std::uint32_t uncomp = e.has_uncomp_override
-                                     ? e.uncomp_override
-                                     : static_cast<std::uint32_t>(
-                                           e.precompressed ? e.plain.size() : e.data.size());
+    const std::uint32_t uncomp =
+        e.has_uncomp_override
+            ? e.uncomp_override
+            : static_cast<std::uint32_t>(e.precompressed ? e.plain.size() : e.data.size());
     std::vector<std::uint8_t> compressed;
     if (e.method == 8 && !e.precompressed)
       compressed = deflate_raw(e.data);
     else
       compressed = e.data;
-    const std::uint32_t comp = e.has_comp_override
-                                   ? e.comp_override
-                                   : static_cast<std::uint32_t>(compressed.size());
+    const std::uint32_t comp =
+        e.has_comp_override ? e.comp_override : static_cast<std::uint32_t>(compressed.size());
     const std::uint16_t flags = static_cast<std::uint16_t>(e.descriptor ? 0x0008u : 0u);
     Built::Info info;
     info.local = built.bytes.size();
@@ -221,12 +220,13 @@ fs::path write_install(const fs::path& root, const std::string& version,
   }
   fs::path profile = jar_path;
   profile.replace_extension(".json");
-  const std::string digest = profile_sha_override.empty() ? sha1_of(jar_bytes)
-                                                          : profile_sha_override;
+  const std::string digest =
+      profile_sha_override.empty() ? sha1_of(jar_bytes) : profile_sha_override;
   {
     std::ofstream out(profile, std::ios::trunc);
     out << "{\"downloads\":{\"client\":{\"sha1\":\"" << digest << "\"}},"
-        << "\"assetIndex\":{\"id\":\"test-index\",\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}}\n";
+        << "\"assetIndex\":{\"id\":\"test-index\",\"sha1\":"
+           "\"0123456789abcdef0123456789abcdef01234567\"}}\n";
   }
   return jar_path;
 }
@@ -237,7 +237,8 @@ bool open_bytes(mc::content::InstalledJar& jar, const fs::path& root, const std:
   const fs::path path = write_install(root, version, bytes);
   std::string local;
   std::string& err = error ? *error : local;
-  return jar.open(path, &err, pass_expected ? std::string_view(sha1_of(bytes)) : std::string_view());
+  return jar.open(path, &err,
+                  pass_expected ? std::string_view(sha1_of(bytes)) : std::string_view());
 }
 
 void adversarial_tests() {
@@ -298,7 +299,8 @@ void adversarial_tests() {
     const fs::path path = write_install(root, "badsha", good.bytes, "deadbeef");
     std::string error;
     CHECK(!jar.open(path, &error));
-    CHECK(!jar.open(write_install(root, "good2", good.bytes), &error, "0000000000000000000000000000000000000000"));
+    CHECK(!jar.open(write_install(root, "good2", good.bytes), &error,
+                    "0000000000000000000000000000000000000000"));
   }
 
   auto reject = [&](const std::string& name, const std::vector<std::uint8_t>& bytes) {
@@ -386,8 +388,7 @@ void adversarial_tests() {
     put32(bad, good.eocd + 12, static_cast<std::uint32_t>(good.cd_size + 1));
     reject("cdsize", bad);
     bad = good.bytes;
-    std::vector<std::uint8_t> extended(bad.begin(),
-                                       bad.begin() + static_cast<long>(good.eocd));
+    std::vector<std::uint8_t> extended(bad.begin(), bad.begin() + static_cast<long>(good.eocd));
     extended.push_back(0);
     extended.insert(extended.end(), bad.begin() + static_cast<long>(good.eocd), bad.end());
     const std::size_t moved_eocd = good.eocd + 1;
@@ -529,8 +530,7 @@ void adversarial_tests() {
     {
       // Rewrite the same inode in place (truncate/write) so size is unchanged
       // while mtime/ctime move.
-      std::ofstream out(path, std::ios::binary | std::ios::in | std::ios::out |
-                                  std::ios::trunc);
+      std::ofstream out(path, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
       out.write(reinterpret_cast<const char*>(changed.data()),
                 static_cast<std::streamsize>(changed.size()));
     }

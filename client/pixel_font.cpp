@@ -151,8 +151,8 @@ void fill(SDL_Renderer* renderer, float x, float y, float w, float h, Rgb8 colou
 
 } // namespace
 
-void draw_text(SDL_Renderer* renderer, int x, int y, std::string_view text, int scale,
-               Rgb8 colour, bool shadow, Rgb8 shadow_colour) {
+void draw_text(SDL_Renderer* renderer, int x, int y, std::string_view text, int scale, Rgb8 colour,
+               bool shadow, Rgb8 shadow_colour) {
   if (scale <= 0)
     return;
   if (shadow) {
@@ -185,8 +185,8 @@ void draw_text(SDL_Renderer* renderer, int x, int y, std::string_view text, int 
   }
 }
 
-void draw_text_rotated(SDL_Renderer* renderer, float cx, float cy, std::string_view text,
-                       int scale, Rgb8 colour, float degrees, bool shadow) {
+void draw_text_rotated(SDL_Renderer* renderer, float cx, float cy, std::string_view text, int scale,
+                       Rgb8 colour, float degrees, bool shadow) {
   if (scale <= 0 || text.empty())
     return;
   const float width = static_cast<float>(text_width(text, scale));

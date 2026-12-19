@@ -8,10 +8,14 @@
 
 namespace {
 void require(bool ok, const std::string& message) {
-  if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
+  if (!ok) {
+    std::cerr << "FAIL: " << message << '\n';
+    std::exit(1);
+  }
 }
 std::string read(const std::filesystem::path& path) {
-  std::ifstream in(path); return {std::istreambuf_iterator<char>(in), {}};
+  std::ifstream in(path);
+  return {std::istreambuf_iterator<char>(in), {}};
 }
 void install(const std::filesystem::path& root, const std::filesystem::path& module,
              const char* name) {
@@ -19,11 +23,11 @@ void install(const std::filesystem::path& root, const std::filesystem::path& mod
   std::filesystem::create_directories(dir);
   std::filesystem::copy_file(module, dir / module.filename(),
                              std::filesystem::copy_options::overwrite_existing);
-  std::ofstream(dir / "+mc-plugin.toml") << "name = \"" << name
-      << "\"\nversion = \"1.0.0\"\napi = 1\nlibrary = \"" << module.filename().string()
-      << "\"\nentry = \"pmc_plugin_entry\"\n";
+  std::ofstream(dir / "+mc-plugin.toml")
+      << "name = \"" << name << "\"\nversion = \"1.0.0\"\napi = 1\nlibrary = \""
+      << module.filename().string() << "\"\nentry = \"pmc_plugin_entry\"\n";
 }
-}
+} // namespace
 
 int main(int argc, char** argv) {
   if (argc != 4) {
@@ -45,8 +49,8 @@ int main(int argc, char** argv) {
 
   const std::string player = "original-player";
   const std::string message = "original-message";
-  const bool chat_cancelled = host.fire(PMC_EVENT_PLAYER_CHAT, &player, &message,
-                                        [](const std::string&) {}, true);
+  const bool chat_cancelled =
+      host.fire(PMC_EVENT_PLAYER_CHAT, &player, &message, [](const std::string&) {}, true);
   require(chat_cancelled, "later plugin's chat veto was suppressed by cancelable mutation");
   const auto observer = root / "event-envelope-b-observer" / "data";
   require(read(observer / "chat-payload.txt") ==

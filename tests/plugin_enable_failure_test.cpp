@@ -23,8 +23,10 @@ void stage_plugin(const std::filesystem::path& module, const std::filesystem::pa
   std::filesystem::copy_file(module, directory / module.filename(),
                              std::filesystem::copy_options::overwrite_existing);
   std::ofstream manifest(directory / "+mc-plugin.toml");
-  manifest << "name = \"" << name << "\"\nversion = \"1.0.0\"\napi = 1\n"
-              "library = \"" << library << "\"\n";
+  manifest << "name = \"" << name
+           << "\"\nversion = \"1.0.0\"\napi = 1\n"
+              "library = \""
+           << library << "\"\n";
   if (dependency != nullptr)
     manifest << "depends = [\"" << dependency << "\"]\n";
   require(static_cast<bool>(manifest), "could not write plugin manifest");
@@ -77,8 +79,7 @@ int main(int argc, char** argv) {
   const auto failed_data = plugins / "a-enable-failure" / "data";
   require(std::filesystem::exists(failed_data / "on-disable-ran"),
           "partial enable cleanup did not call on_disable");
-  require(std::filesystem::exists(failed_data / "on-unload-ran"),
-          "failed plugin was not unloaded");
+  require(std::filesystem::exists(failed_data / "on-unload-ran"), "failed plugin was not unloaded");
   require(!std::filesystem::exists(failed_data / "failed-chat-ran") &&
               !std::filesystem::exists(failed_data / "failed-command-ran"),
           "failed plugin callback ran after its enable failure");
@@ -87,8 +88,7 @@ int main(int argc, char** argv) {
     const bool handled = host.dispatch_command("Guest", {command}, [](const std::string&) {});
     require(!handled, "failed plugin command remained registered: " + command);
   }
-  require(!host.dispatch_command("Guest", {"dependent-command"},
-                                 [](const std::string&) {}),
+  require(!host.dispatch_command("Guest", {"dependent-command"}, [](const std::string&) {}),
           "dependent plugin command remained registered after dependency activation failed");
   std::vector<std::string> replies;
   require(host.dispatch_command("Guest", {"healthy-command"},
@@ -99,8 +99,9 @@ int main(int argc, char** argv) {
 
   const std::string player = "Guest";
   const std::string message = "hello";
-  host.fire(PMC_EVENT_PLAYER_CHAT, &player, &message,
-            [&](const std::string& line) { replies.push_back(line); }, false);
+  host.fire(
+      PMC_EVENT_PLAYER_CHAT, &player, &message,
+      [&](const std::string& line) { replies.push_back(line); }, false);
   require(std::filesystem::exists(plugins / "z-healthy-control" / "data" / "healthy-chat-ran"),
           "healthy plugin event listener stopped working");
   require(!std::filesystem::exists(failed_data / "failed-chat-ran"),

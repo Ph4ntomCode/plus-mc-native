@@ -73,8 +73,7 @@ std::string find_asset_cache(const std::string& root, const std::string& version
 bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSummary* summary);
 
 bool read_asset_cache(const std::string& cache_dir, const std::string& where,
-                      AssetCacheManifest* manifest,
-                      std::string* error);
+                      AssetCacheManifest* manifest, std::string* error);
 
 const AssetCacheFile* find_asset_cache_file(const AssetCacheManifest& manifest,
                                             const std::string& path);

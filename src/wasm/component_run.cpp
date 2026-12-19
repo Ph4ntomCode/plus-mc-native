@@ -585,19 +585,58 @@ bool read_variant_value(Cursor* cursor, const std::vector<CompType>& types, Comp
   // shapes; a differently shaped variant stays opaque and is refused when a
   // tracked member tries to flatten it.
   static constexpr const char* kArgumentCases[] = {
-      "bool",          "float",          "double",         "integer",
-      "long",          "string",         "entities",       "entity",
-      "players",       "game-profile",   "block-pos",      "column-pos",
-      "position3d",    "position2d",     "block-state",    "block-predicate",
-      "item",          "item-predicate", "color",          "component",
-      "style",         "message",        "nbt-compound-tag", "nbt-tag",
-      "nbt-path",      "objective",      "objective-criteria", "operation",
-      "particle",      "angle",          "rotation",       "scoreboard-slot",
-      "score-holder",  "swizzle",        "team",           "item-slot",
-      "resource-location", "mob-effect", "function",       "entity-anchor",
-      "int-range",     "float-range",    "dimension",      "gamemode",
-      "difficulty",    "time",           "resource",       "resource-or-tag",
-      "resource-or-tag-key", "resource-key", "template-mirror", "template-rotation",
+      "bool",
+      "float",
+      "double",
+      "integer",
+      "long",
+      "string",
+      "entities",
+      "entity",
+      "players",
+      "game-profile",
+      "block-pos",
+      "column-pos",
+      "position3d",
+      "position2d",
+      "block-state",
+      "block-predicate",
+      "item",
+      "item-predicate",
+      "color",
+      "component",
+      "style",
+      "message",
+      "nbt-compound-tag",
+      "nbt-tag",
+      "nbt-path",
+      "objective",
+      "objective-criteria",
+      "operation",
+      "particle",
+      "angle",
+      "rotation",
+      "scoreboard-slot",
+      "score-holder",
+      "swizzle",
+      "team",
+      "item-slot",
+      "resource-location",
+      "mob-effect",
+      "function",
+      "entity-anchor",
+      "int-range",
+      "float-range",
+      "dimension",
+      "gamemode",
+      "difficulty",
+      "time",
+      "resource",
+      "resource-or-tag",
+      "resource-or-tag-key",
+      "resource-key",
+      "template-mirror",
+      "template-rotation",
       "uuid",
   };
   if (labels.size() == std::size(kArgumentCases)) {
@@ -609,8 +648,7 @@ bool read_variant_value(Cursor* cursor, const std::vector<CompType>& types, Comp
         return payloads[index] && payload_types[index] == value;
       };
       matches = !payloads[0] && payload_is(1, CompValue::BoundsF32) &&
-                payload_is(2, CompValue::BoundsF64) &&
-                payload_is(3, CompValue::BoundsI32) &&
+                payload_is(2, CompValue::BoundsF64) && payload_is(3, CompValue::BoundsI32) &&
                 payload_is(4, CompValue::BoundsI64) && payload_is(5, CompValue::I32);
       for (std::size_t i = 6; matches && i < 32; ++i)
         matches = !payloads[i];
@@ -2409,13 +2447,11 @@ std::string compiled_core_host(const CoreImportInfo& import) {
       return "command_sender_get_name";
     if (import.name == "[method]command-sender.send-message" && signature == "(i32,i32)->()")
       return "command_sender_send_message";
-    if (import.name == "[method]command-sender.send-system-message" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[method]command-sender.send-system-message" && signature == "(i32,i32)->()")
       return "command_sender_send_system_message";
     if (import.name == "[method]command-sender.send-error" && signature == "(i32,i32)->()")
       return "command_sender_send_error";
-    if (import.name == "[method]command-sender.set-success-count" &&
-        signature == "(i32,i32)->()")
+    if (import.name == "[method]command-sender.set-success-count" && signature == "(i32,i32)->()")
       return "command_sender_set_success_count";
     if (import.name == "[method]command-sender.is-player" && signature == "(i32)->(i32)")
       return "command_sender_is_player";
@@ -2438,11 +2474,9 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     if (import.name == "[method]command-sender.should-broadcast-console-to-ops" &&
         signature == "(i32)->(i32)")
       return "command_sender_should_broadcast_console_to_ops";
-    if (import.name == "[method]command-sender.should-track-output" &&
-        signature == "(i32)->(i32)")
+    if (import.name == "[method]command-sender.should-track-output" && signature == "(i32)->(i32)")
       return "command_sender_should_track_output";
-    if (import.name == "[method]consumed-args.get-value" &&
-        signature == "(i32,i32,i32,i32)->()")
+    if (import.name == "[method]consumed-args.get-value" && signature == "(i32,i32,i32,i32)->()")
       return "consumed_args_get_value";
     if (import.name == "[resource-drop]command-sender" && signature == "(i32)->()")
       return "resource_drop_command_sender";
@@ -2475,8 +2509,7 @@ std::string compiled_core_host(const CoreImportInfo& import) {
     if (import.name == "[method]server.get-player-count-in-world" &&
         signature == "(i32,i32)->(i32)")
       return "server_player_count_in_world";
-    if (import.name == "[method]server.get-players-in-world" &&
-        signature == "(i32,i32,i32)->()")
+    if (import.name == "[method]server.get-players-in-world" && signature == "(i32,i32,i32)->()")
       return "server_players_in_world";
     if (import.name == "[method]server.has-world" && signature == "(i32,i32,i32)->(i32)")
       return "pumpkin_server_has_world";
@@ -2684,13 +2717,12 @@ bool build_compiled_core_calls(const CoreModuleInfo& module, std::vector<ExportC
     std::string named = import.name;
     for (char& character : named)
       character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
-    const bool other_export =
-        named.find("handle-command") != std::string::npos ||
-        named.find("handle_command") != std::string::npos ||
-        named.find("handle-event") != std::string::npos ||
-        named.find("handle_event") != std::string::npos ||
-        named.find("handle-task") != std::string::npos ||
-        named.find("handle_task") != std::string::npos;
+    const bool other_export = named.find("handle-command") != std::string::npos ||
+                              named.find("handle_command") != std::string::npos ||
+                              named.find("handle-event") != std::string::npos ||
+                              named.find("handle_event") != std::string::npos ||
+                              named.find("handle-task") != std::string::npos ||
+                              named.find("handle_task") != std::string::npos;
     if (!other_export)
       has_task_return = true;
   }
@@ -2852,8 +2884,7 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
     // `task.return`, which the host awaits before answering the sender.
     std::uint32_t command_index = 0;
     std::string command_name;
-    if (find_core_export(module,
-                         {"handle-command", "handle_command", "[async]handle-command"},
+    if (find_core_export(module, {"handle-command", "handle_command", "[async]handle-command"},
                          &command_index, &command_name)) {
       CoreSignature command_signature;
       if (!module.signature_of(command_index, &command_signature)) {
@@ -2889,8 +2920,7 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
     // list; both are optional so a component without one still loads.
     std::uint32_t suggestion_index = 0;
     std::string suggestion_name;
-    if (find_core_export(module,
-                         {"handle-command-suggestion", "handle_command_suggestion"},
+    if (find_core_export(module, {"handle-command-suggestion", "handle_command_suggestion"},
                          &suggestion_index, &suggestion_name)) {
       CoreSignature suggestion_signature;
       if (!module.signature_of(suggestion_index, &suggestion_signature)) {
@@ -2903,10 +2933,10 @@ bool prepare_compiled_core(const ComponentScan& scan, PreparedComponent* out, st
         out->command_suggestion_callback = suggestion_index;
         std::uint32_t post_index = 0;
         std::string post_name;
-        if (find_core_export(module,
-                             {"cabi_post_handle-command-suggestion",
-                              "cabi_post_handle_command_suggestion"},
-                             &post_index, &post_name)) {
+        if (find_core_export(
+                module,
+                {"cabi_post_handle-command-suggestion", "cabi_post_handle_command_suggestion"},
+                &post_index, &post_name)) {
           CoreSignature post_signature;
           if (module.signature_of(post_index, &post_signature) &&
               core_signature_text(post_signature) == "(i32)->()") {
@@ -3249,20 +3279,17 @@ bool pumpkin_binding(const std::string& interface_name, const std::string& membe
     expected = "(i32)->(f32)";
   } else if (adapter == "player_get_gamemode" || adapter == "player_get_world" ||
              adapter == "player_is_sneaking" || adapter == "player_is_sprinting" ||
-             adapter == "player_is_on_ground" ||
-             adapter == "player_get_permission_level" ||
-             adapter == "player_get_camera_entity_id" ||
-             adapter == "player_get_selected_slot" || adapter == "player_is_flying" ||
-             adapter == "player_has_open_inventory" || adapter == "player_get_ping" ||
-             adapter == "player_get_locale" ||
+             adapter == "player_is_on_ground" || adapter == "player_get_permission_level" ||
+             adapter == "player_get_camera_entity_id" || adapter == "player_get_selected_slot" ||
+             adapter == "player_is_flying" || adapter == "player_has_open_inventory" ||
+             adapter == "player_get_ping" || adapter == "player_get_locale" ||
              adapter == "player_get_experience_level" ||
              adapter == "player_get_experience_points") {
     // Self handle in, enum, world handle, bool, slot or experience value out.
     expected = "(i32)->(i32)";
   } else if (adapter == "player_get_health" || adapter == "player_get_max_health" ||
              adapter == "player_get_saturation" || adapter == "player_get_exhaustion" ||
-             adapter == "player_get_absorption" ||
-             adapter == "player_get_experience_progress") {
+             adapter == "player_get_absorption" || adapter == "player_get_experience_progress") {
     // Self handle in, f32 health, vitals or experience progress out.
     expected = "(i32)->(f32)";
   } else if (adapter == "player_get_food_level") {

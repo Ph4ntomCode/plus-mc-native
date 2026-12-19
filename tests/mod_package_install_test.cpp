@@ -25,8 +25,9 @@ int main() {
   using mc::modapi::detail::install_package_path;
   fs::path root;
   std::string error;
-  require(mc::modapi::detail::reserve_package_directory(fs::temp_directory_path() / "plusmc-install",
-                                                       "-", &root, &error), error);
+  require(mc::modapi::detail::reserve_package_directory(
+              fs::temp_directory_path() / "plusmc-install", "-", &root, &error),
+          error);
   try {
     // Mutating the on-disk archive after verification must not change the
     // bytes subsequently extracted from the verified in-memory snapshot.
@@ -103,25 +104,31 @@ int main() {
           require(!fs::exists(destination), "rollback failure unexpectedly installed a package");
           fs::path recovery;
           for (const auto& entry : fs::directory_iterator(root))
-            if (entry.path().filename().string().starts_with(destination.filename().string() + ".previous-"))
+            if (entry.path().filename().string().starts_with(destination.filename().string() +
+                                                             ".previous-"))
               recovery = entry.path() / "package";
           require(!recovery.empty(), "rollback failure lost the recovery backup");
-          require(error.find(recovery.string()) != std::string::npos, "recovery location missing from error");
+          require(error.find(recovery.string()) != std::string::npos,
+                  "recovery location missing from error");
           require(read(payload(recovery)) == "old-package", "backup lost prior package bytes");
           if (directory)
-            require(read(recovery / "data" / "state") == "private-state", "backup lost private data");
+            require(read(recovery / "data" / "state") == "private-state",
+                    "backup lost private data");
           fs::rename(recovery, destination);
           fs::remove(recovery.parent_path());
         } else {
           require(error.find("previous package restored") != std::string::npos, error);
-          require(read(payload(destination)) == "old-package", "rollback did not restore prior bytes");
+          require(read(payload(destination)) == "old-package",
+                  "rollback did not restore prior bytes");
           if (directory)
-            require(read(destination / "data" / "state") == "private-state", "rollback lost private data");
+            require(read(destination / "data" / "state") == "private-state",
+                    "rollback lost private data");
         }
       }
       error.clear();
       require(install_package_path(staged, destination, true, &error), error);
-      require(read(payload(destination)) == "new-package", "normal retry did not install new package");
+      require(read(payload(destination)) == "new-package",
+              "normal retry did not install new package");
       require(!fs::exists(staged), "successful install retained staged path");
       for (const auto& entry : fs::directory_iterator(root))
         require(entry.path().filename().string().find(".previous-") == std::string::npos,

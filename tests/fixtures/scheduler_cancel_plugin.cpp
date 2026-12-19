@@ -17,14 +17,17 @@ void write_marker(const char* name, const char* value) {
   const char* directory = g_api->data_dir(g_api->host);
   if (directory == nullptr)
     return;
-  std::ofstream marker(std::filesystem::path(directory) / name,
-                       std::ios::binary | std::ios::trunc);
+  std::ofstream marker(std::filesystem::path(directory) / name, std::ios::binary | std::ios::trunc);
   marker << value;
 }
 
-void scheduled_task(void*) { write_marker("ran.txt", "ran"); }
+void scheduled_task(void*) {
+  write_marker("ran.txt", "ran");
+}
 
-void same_tick_task(void*) { write_marker("same-tick-ran.txt", "ran"); }
+void same_tick_task(void*) {
+  write_marker("same-tick-ran.txt", "ran");
+}
 
 void cancel_same_tick(void*) {
   const int once = g_api->cancel(g_api->host, same_tick_once);
@@ -71,9 +74,18 @@ void on_enable(void*) {
   g_api->schedule(g_api->host, 1, 0, &control_task, nullptr);
 }
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "scheduler-cancel", "1.0.0", "tests",
-    "Normal scheduled task cancellation fixture", &on_load, &on_enable, nullptr, nullptr};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "scheduler-cancel",
+                               "1.0.0",
+                               "tests",
+                               "Normal scheduled task cancellation fixture",
+                               &on_load,
+                               &on_enable,
+                               nullptr,
+                               nullptr};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

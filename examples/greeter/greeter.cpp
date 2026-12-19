@@ -162,9 +162,9 @@ void on_entity_death(void* data, pmc_event* event) {
   const bool player_death = event->type == PMC_EVENT_PLAYER_DEATH;
   const char* victim = event->player != nullptr ? event->player : "?";
   std::string line = std::string(player_death ? "player death: " : "death: ") +
-                     (player_death ? std::string(victim) : std::string(type)) +
-                     " #" + std::to_string(event->entity_id) +
-                     " at " + std::to_string(static_cast<int>(std::floor(event->entity_x))) + ", " +
+                     (player_death ? std::string(victim) : std::string(type)) + " #" +
+                     std::to_string(event->entity_id) + " at " +
+                     std::to_string(static_cast<int>(std::floor(event->entity_x))) + ", " +
                      std::to_string(static_cast<int>(std::floor(event->entity_y))) + ", " +
                      std::to_string(static_cast<int>(std::floor(event->entity_z)));
   if (event->killer_name != nullptr)
@@ -411,8 +411,7 @@ int on_setweather_suggestions(void*, const pmc_command_suggestion_request* reque
   if (request->argument_index == 1 && request->completed_count == 1 &&
       request->completed_arguments != nullptr &&
       std::strcmp(request->completed_arguments[0], "clear") == 0) {
-    std::snprintf(suggestions->values, PMC_COMMAND_SUGGESTION_MAX_BYTES,
-                  "dyn_clear_%s", player);
+    std::snprintf(suggestions->values, PMC_COMMAND_SUGGESTION_MAX_BYTES, "dyn_clear_%s", player);
   } else {
     std::snprintf(suggestions->values, PMC_COMMAND_SUGGESTION_MAX_BYTES, "dyn_%s", player);
   }
@@ -1323,8 +1322,7 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
       api->command(api->host, "worldclock", "/worldclock", &on_worldclock_command, greeter) != 0 ||
       api->command(api->host, "setworldtime", "/setworldtime <ticks>", &on_setworldtime_command,
                    greeter) != 0 ||
-      api->command(api->host, "setweather",
-                   "Usage: /setweather <clear | rain | thunder> [ticks]",
+      api->command(api->host, "setweather", "Usage: /setweather <clear | rain | thunder> [ticks]",
                    &on_setweather_command, greeter) != 0 ||
       api->command(api->host, "dm", "/dm <player> <message>", &on_dm_command, greeter) != 0 ||
       api->command(api->host, "broadcast", "/broadcast <message>", &on_broadcast_command,
@@ -1347,8 +1345,7 @@ int plugin_load(const pmc_host_api* api, void** plugin_data) {
   constexpr std::size_t suggestion_api_end =
       offsetof(pmc_host_api, command_suggestions) + sizeof(api->command_suggestions);
   if (api->struct_size >= suggestion_api_end && api->command_suggestions != nullptr &&
-      api->command_suggestions(api->host, "setweather", &on_setweather_suggestions,
-                               greeter) != 0) {
+      api->command_suggestions(api->host, "setweather", &on_setweather_suggestions, greeter) != 0) {
     delete greeter;
     return 1;
   }

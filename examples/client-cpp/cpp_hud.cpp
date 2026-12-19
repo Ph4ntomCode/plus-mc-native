@@ -20,13 +20,11 @@ public:
           host_.log("cpp-hud frame " + std::to_string(event.value.tick));
         }) != 0)
       return -1;
-    if (ON_EVENT(host_, PMC_CLIENT_EVENT_SERVER_JOIN, {
-          host_.log("cpp-hud server join: " + event.value.player);
-        }) != 0)
+    if (ON_EVENT(host_, PMC_CLIENT_EVENT_SERVER_JOIN,
+                 { host_.log("cpp-hud server join: " + event.value.player); }) != 0)
       return -1;
-    if (ON_EVENT(host_, PMC_CLIENT_EVENT_SERVER_LEAVE, {
-          host_.log("cpp-hud server leave: " + event.value.player);
-        }) != 0)
+    if (ON_EVENT(host_, PMC_CLIENT_EVENT_SERVER_LEAVE,
+                 { host_.log("cpp-hud server leave: " + event.value.player); }) != 0)
       return -1;
     if (ON_TICK(host_, {
           ++ticks_;
@@ -39,12 +37,15 @@ public:
     return 0;
   }
 
-  void enable() { host_.log("cpp-hud enable"); }
-  void disable() { host_.log("cpp-hud disable"); }
+  void enable() {
+    host_.log("cpp-hud enable");
+  }
+  void disable() {
+    host_.log("cpp-hud disable");
+  }
 };
 
 extern "C" PMC_CLIENT_EXPORT const pmc_client_module* pmc_client_mod_entry(void) {
-  static const auto descriptor =
-      plusmc::client::entry<cpp_hud>::descriptor("cpp-hud", "1.0.0");
+  static const auto descriptor = plusmc::client::entry<cpp_hud>::descriptor("cpp-hud", "1.0.0");
   return &descriptor;
 }

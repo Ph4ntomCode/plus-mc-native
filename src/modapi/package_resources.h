@@ -12,12 +12,11 @@ namespace mc::modapi::detail {
 // unrelated Java plugins, so keep this rule specific to PlusMC packages.
 inline bool allowed_package_resource(const std::string& path, std::string* error) {
   std::string name = "/" + path;
-  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-  name.erase(std::unique(name.begin(), name.end(), [](char a, char b) {
-    return a == '/' && b == '/';
-  }), name.end());
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  name.erase(
+      std::unique(name.begin(), name.end(), [](char a, char b) { return a == '/' && b == '/'; }),
+      name.end());
   if (name.ends_with(".jar") || name.ends_with(".class") ||
       name.find("/assets/minecraft/") != std::string::npos ||
       name.find("/data/minecraft/") != std::string::npos ||

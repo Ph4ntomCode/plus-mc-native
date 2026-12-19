@@ -17,10 +17,10 @@
 #include <openssl/pem.h>
 
 #include "json.hpp"
-#include "modapi/zip_archive.h"
-#include "modapi/package_resources.h"
-#include "modapi/zip_writer.h"
 #include "modapi/package_install.h"
+#include "modapi/package_resources.h"
+#include "modapi/zip_archive.h"
+#include "modapi/zip_writer.h"
 
 namespace mc::modapi {
 namespace {
@@ -377,8 +377,8 @@ PackReport pack_directory(const PackOptions& options) {
       entries.push_back({name, std::move(bytes)});
 
     fs::path staging_directory;
-    if (!detail::reserve_package_directory(options.output_path, ".pack-tmp-",
-                                           &staging_directory, &report.error))
+    if (!detail::reserve_package_directory(options.output_path, ".pack-tmp-", &staging_directory,
+                                           &report.error))
       return fail(report.error);
     const fs::path temporary = staging_directory / "package";
     const auto discard_staging = [&] {

@@ -557,9 +557,8 @@ std::shared_ptr<const WgSurfaceRuleTree> WgOverworldGenerator::surface_rules() c
     std::lock_guard<std::mutex> lock(build_mutex);
     tree = std::atomic_load(&surface_rules_);
     if (!tree) {
-      tree = table_->dimension == WgDimensionKind::kNether
-                 ? wg_build_nether_rules(state_, seed_)
-                 : wg_build_overworld_rules(state_);
+      tree = table_->dimension == WgDimensionKind::kNether ? wg_build_nether_rules(state_, seed_)
+                                                           : wg_build_overworld_rules(state_);
       std::atomic_store(&surface_rules_, tree);
     }
   }

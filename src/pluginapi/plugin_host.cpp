@@ -9,8 +9,8 @@
 // `schedule`, `reply` or `log` from inside a handler — and with the owning
 // plugin on a thread-local so the log and the error paths can name it.
 #include "pluginapi/plugin_host.h"
-#include "pluginapi/native_worker.h"
 #include "pluginapi/config_document.h"
+#include "pluginapi/native_worker.h"
 
 #include <algorithm>
 #include <array>
@@ -31,8 +31,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <sstream>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -168,7 +168,9 @@ struct LoadedPlugin {
         temporary_library.clear();
     }
   }
-  ~LoadedPlugin() { remove_temporary_library(); }
+  ~LoadedPlugin() {
+    remove_temporary_library();
+  }
 };
 
 struct Listener {
@@ -274,8 +276,7 @@ bool parse_string_array(const std::string& text, std::vector<std::string>* out,
   return true;
 }
 
-bool parse_version(const std::string& text, std::vector<uint64_t>* out,
-                   std::string* error) {
+bool parse_version(const std::string& text, std::vector<uint64_t>* out, std::string* error) {
   std::string value = text;
   if (!value.empty() && (value.front() == 'v' || value.front() == 'V'))
     value.erase(value.begin());
@@ -287,8 +288,8 @@ bool parse_version(const std::string& text, std::vector<uint64_t>* out,
   std::size_t start = 0;
   while (start <= value.size()) {
     const std::size_t dot = value.find('.', start);
-    const std::string part = value.substr(start, dot == std::string::npos ?
-                                                   std::string::npos : dot - start);
+    const std::string part =
+        value.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
     if (part.empty() || !std::all_of(part.begin(), part.end(),
                                      [](unsigned char c) { return std::isdigit(c) != 0; })) {
       *error = "invalid version '" + text + "'";
@@ -309,13 +310,14 @@ bool parse_version(const std::string& text, std::vector<uint64_t>* out,
   return true;
 }
 
-int compare_versions(const std::vector<uint64_t>& left,
-                     const std::vector<uint64_t>& right) {
+int compare_versions(const std::vector<uint64_t>& left, const std::vector<uint64_t>& right) {
   for (std::size_t i = 0; i < std::max(left.size(), right.size()); ++i) {
     const uint64_t l = i < left.size() ? left[i] : 0;
     const uint64_t r = i < right.size() ? right[i] : 0;
-    if (l < r) return -1;
-    if (l > r) return 1;
+    if (l < r)
+      return -1;
+    if (l > r)
+      return 1;
   }
   return 0;
 }
@@ -334,8 +336,8 @@ bool version_satisfies(const std::string& actual_text, const std::string& range,
     any = true;
     std::string op = "=";
     std::string number = token;
-    if (token.rfind(">=", 0) == 0 || token.rfind("<=", 0) == 0 ||
-        token.rfind("==", 0) == 0 || token.rfind("!=", 0) == 0) {
+    if (token.rfind(">=", 0) == 0 || token.rfind("<=", 0) == 0 || token.rfind("==", 0) == 0 ||
+        token.rfind("!=", 0) == 0) {
       op = token.substr(0, 2);
       number = token.substr(2);
     } else if (token.front() == '>' || token.front() == '<' || token.front() == '=') {
@@ -349,9 +351,13 @@ bool version_satisfies(const std::string& actual_text, const std::string& range,
       return false;
     }
     const int cmp = compare_versions(actual, expected);
-    const bool matches = op == ">=" ? cmp >= 0 : op == ">" ? cmp > 0 :
-                         op == "<=" ? cmp <= 0 : op == "<" ? cmp < 0 :
-                         op == "!=" ? cmp != 0 : op == "=" || op == "==" ? cmp == 0 : false;
+    const bool matches = op == ">="                ? cmp >= 0
+                         : op == ">"               ? cmp > 0
+                         : op == "<="              ? cmp <= 0
+                         : op == "<"               ? cmp < 0
+                         : op == "!="              ? cmp != 0
+                         : op == "=" || op == "==" ? cmp == 0
+                                                   : false;
     if (!matches) {
       *error = "version " + actual_text + " is outside '" + range + "'";
       return false;
@@ -373,8 +379,8 @@ bool validate_version_range(const std::string& range, std::string* error) {
   while (stream >> token) {
     any = true;
     std::string number = token;
-    if (token.rfind(">=", 0) == 0 || token.rfind("<=", 0) == 0 ||
-        token.rfind("==", 0) == 0 || token.rfind("!=", 0) == 0)
+    if (token.rfind(">=", 0) == 0 || token.rfind("<=", 0) == 0 || token.rfind("==", 0) == 0 ||
+        token.rfind("!=", 0) == 0)
       number = token.substr(2);
     else if (token.front() == '>' || token.front() == '<' || token.front() == '=')
       number = token.substr(1);
@@ -393,8 +399,7 @@ bool validate_version_range(const std::string& range, std::string* error) {
 }
 
 bool parse_dependency_specs(const std::vector<std::string>& raw,
-                            std::vector<Manifest::Dependency>* out,
-                            std::string* error) {
+                            std::vector<Manifest::Dependency>* out, std::string* error) {
   out->clear();
   for (const std::string& item : raw) {
     const std::string value = trim(item);
@@ -466,12 +471,13 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
       const auto id = key.substr(5);
       std::vector<std::string> fields;
       std::string why;
-      if (id.empty() || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
-                            std::string::npos ||
+      if (id.empty() ||
+          id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos ||
           !parse_string_array(trim(line.substr(eq + 1)), &fields, &why) || fields.size() != 2 ||
-          !fields[0].starts_with("minecraft:") || fields[0].size() >= sizeof(pmc_item_stack::name) ||
-          fields[1].size() > 64 || !std::all_of(fields[1].begin(), fields[1].end(),
-              [](unsigned char c) { return c >= 32 && c < 127; }) ||
+          !fields[0].starts_with("minecraft:") ||
+          fields[0].size() >= sizeof(pmc_item_stack::name) || fields[1].size() > 64 ||
+          !std::all_of(fields[1].begin(), fields[1].end(),
+                       [](unsigned char c) { return c >= 32 && c < 127; }) ||
           out->variants.size() >= 128 ||
           !out->variants.emplace(id, Manifest::Variant{fields[0], fields[1]}).second) {
         *error = path.string() + ":" + std::to_string(number) + ": invalid item variant " + id;
@@ -501,8 +507,10 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
     // older host does not read yet.
   }
   for (const auto& entry : out->variants) {
-    if (out->name == "minecraft" || out->name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-.") !=
-            std::string::npos || out->name.size() + 1 + entry.first.size() >= sizeof(pmc_item_stack::name)) {
+    if (out->name == "minecraft" ||
+        out->name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-.") !=
+            std::string::npos ||
+        out->name.size() + 1 + entry.first.size() >= sizeof(pmc_item_stack::name)) {
       *error = path.string() + ": invalid item namespace or oversized item identifier";
       return false;
     }
@@ -596,8 +604,8 @@ bool config_key_ok(const char* key) {
     return false;
   for (std::size_t i = 0; i < size; ++i) {
     const unsigned char c = static_cast<unsigned char>(key[i]);
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+          c == '-' || c == '.'))
       return false;
   }
   return true;
@@ -973,8 +981,7 @@ struct Host::Impl {
   // copying every listener on every event. Registrations and purges are rare
   // lifecycle operations, so they refresh the corresponding snapshot under
   // `mutex`; a firing event keeps its shared ownership while callbacks run.
-  std::array<std::shared_ptr<const std::vector<Listener>>, kEventBucketCount>
-      listener_snapshots;
+  std::array<std::shared_ptr<const std::vector<Listener>>, kEventBucketCount> listener_snapshots;
   std::vector<Command> commands;
   std::atomic<uint64_t> command_generation{0};
   std::vector<Permission> permissions;
@@ -1167,14 +1174,14 @@ int resolve_permission(Host::Impl& impl, const std::string& player, const std::s
     auto found = impl.permissions.end();
     if (tls_current != nullptr && !tls_current->dispatch_ready.load())
       found = std::find_if(impl.permissions.begin(), impl.permissions.end(),
-                          [&node](const Permission& permission) {
-                            return permission.node == node && permission.owner == tls_current;
-                          });
+                           [&node](const Permission& permission) {
+                             return permission.node == node && permission.owner == tls_current;
+                           });
     if (found == impl.permissions.end())
-      found = std::find_if(impl.permissions.begin(), impl.permissions.end(),
-                          [&node](const Permission& permission) {
-                            return permission.node == node && permission.owner->dispatch_ready.load();
-                          });
+      found = std::find_if(
+          impl.permissions.begin(), impl.permissions.end(), [&node](const Permission& permission) {
+            return permission.node == node && permission.owner->dispatch_ready.load();
+          });
     if (found == impl.permissions.end())
       return -1;
     registered = *found;
@@ -1310,9 +1317,8 @@ int api_command_impl(void* host, const char* name, const char* usage, int op_lev
   // Command roots are single client literals. Whitespace and control bytes
   // cannot be entered or completed as one token, even when they are not a
   // literal space. Refuse them before publishing an unusable command tree.
-  if (command.empty() || std::any_of(command.begin(), command.end(), [](unsigned char c) {
-        return c <= 0x20 || c == 0x7f;
-      })) {
+  if (command.empty() || std::any_of(command.begin(), command.end(),
+                                     [](unsigned char c) { return c <= 0x20 || c == 0x7f; })) {
     mc::log::warn("plugins: [", current_name(), "] invalid command name '", name, "'");
     return -1;
   }
@@ -1328,8 +1334,7 @@ int api_command_impl(void* host, const char* name, const char* usage, int op_lev
   }
   LoadedPlugin* const owner = lifecycle_owner(impl);
   if (owner == nullptr) {
-    mc::log::warn("plugins: [", current_name(),
-                  "] commands can only be registered during on_load");
+    mc::log::warn("plugins: [", current_name(), "] commands can only be registered during on_load");
     return -1;
   }
   std::lock_guard<std::mutex> lock(impl.mutex);
@@ -1351,9 +1356,9 @@ int api_command_impl(void* host, const char* name, const char* usage, int op_lev
       return -1;
     }
   }
-  impl.commands.push_back(
-      Command{command, usage != nullptr ? usage : "", op_level,
-              permission != nullptr ? permission : "", fn, data, nullptr, nullptr, owner, nullptr});
+  impl.commands.push_back(Command{command, usage != nullptr ? usage : "", op_level,
+                                  permission != nullptr ? permission : "", fn, data, nullptr,
+                                  nullptr, owner, nullptr});
   impl.command_generation.fetch_add(1, std::memory_order_relaxed);
   return 0;
 }
@@ -1416,13 +1421,12 @@ int api_command(void* host, const char* name, const char* usage, pmc_command_fn 
 }
 
 int api_command_tree(void* host, const pmc_command_tree* source) {
-  if (host == nullptr || source == nullptr ||
-      source->struct_size < sizeof(pmc_command_tree) || source->callback == nullptr ||
-      source->node_count > 256 || source->alias_count > 16 ||
+  if (host == nullptr || source == nullptr || source->struct_size < sizeof(pmc_command_tree) ||
+      source->callback == nullptr || source->node_count > 256 || source->alias_count > 16 ||
       (source->node_count != 0 && source->nodes == nullptr) ||
       (source->alias_count != 0 && source->aliases == nullptr) ||
-      (source->flags & ~PMC_COMMAND_EXECUTABLE) != 0 ||
-      source->op_level < 0 || source->op_level > 4)
+      (source->flags & ~PMC_COMMAND_EXECUTABLE) != 0 || source->op_level < 0 ||
+      source->op_level > 4)
     return -1;
   Host::Impl& impl = impl_of(host);
   LoadedPlugin* const owner = lifecycle_owner(impl);
@@ -1437,8 +1441,8 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
     if (result->empty())
       return false;
     for (char& c : *result) {
-      if (static_cast<unsigned char>(c) <= 0x20 ||
-          static_cast<unsigned char>(c) == 0x7f || c == 34 || c == 39)
+      if (static_cast<unsigned char>(c) <= 0x20 || static_cast<unsigned char>(c) == 0x7f ||
+          c == 34 || c == 39)
         return false;
       if (root)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -1450,8 +1454,7 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
     return -1;
   for (uint32_t i = 0; i < source->alias_count; ++i) {
     if (!name_copy(source->aliases[i], true, &names[i + 1]) ||
-        std::find(names.begin(), names.begin() + i + 1, names[i + 1]) !=
-            names.begin() + i + 1)
+        std::find(names.begin(), names.begin() + i + 1, names[i + 1]) != names.begin() + i + 1)
       return -1;
   }
   auto tree = std::make_shared<NativeCommandTree>();
@@ -1469,12 +1472,12 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
     pmc_command_node node{};
     std::memcpy(&node, next_node, sizeof(node));
     next_node += node_size;
-    if ((node.parent != UINT32_MAX && node.parent >= i) ||
-        node.type > PMC_COMMAND_GREEDY || (node.flags & ~7u) != 0)
+    if ((node.parent != UINT32_MAX && node.parent >= i) || node.type > PMC_COMMAND_GREEDY ||
+        (node.flags & ~7u) != 0)
       return -1;
     const uint32_t depth = node.parent == UINT32_MAX ? 1 : depths[node.parent] + 1;
-    if (depth > 32 || (node.parent != UINT32_MAX &&
-                      tree->nodes[node.parent].type == PMC_COMMAND_GREEDY))
+    if (depth > 32 ||
+        (node.parent != UINT32_MAX && tree->nodes[node.parent].type == PMC_COMMAND_GREEDY))
       return -1;
     const bool bounded = (node.flags & (PMC_COMMAND_HAS_MIN | PMC_COMMAND_HAS_MAX)) != 0;
     const bool integer = node.type == PMC_COMMAND_INT32 || node.type == PMC_COMMAND_INT64;
@@ -1483,17 +1486,19 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
       return -1;
     const bool has_min = (node.flags & PMC_COMMAND_HAS_MIN) != 0;
     const bool has_max = (node.flags & PMC_COMMAND_HAS_MAX) != 0;
-    if (integer && ((has_min && has_max && node.min_integer > node.max_integer) ||
-        (node.type == PMC_COMMAND_INT32 &&
-         ((has_min && (node.min_integer < INT32_MIN || node.min_integer > INT32_MAX)) ||
-          (has_max && (node.max_integer < INT32_MIN || node.max_integer > INT32_MAX))))))
+    if (integer &&
+        ((has_min && has_max && node.min_integer > node.max_integer) ||
+         (node.type == PMC_COMMAND_INT32 &&
+          ((has_min && (node.min_integer < INT32_MIN || node.min_integer > INT32_MAX)) ||
+           (has_max && (node.max_integer < INT32_MIN || node.max_integer > INT32_MAX))))))
       return -1;
-    if (decimal && ((has_min && !std::isfinite(node.min_decimal)) ||
-                   (has_max && !std::isfinite(node.max_decimal)) ||
-                   (has_min && has_max && node.min_decimal > node.max_decimal) ||
-                   (node.type == PMC_COMMAND_FLOAT &&
-                    ((has_min && std::abs(node.min_decimal) > std::numeric_limits<float>::max()) ||
-                     (has_max && std::abs(node.max_decimal) > std::numeric_limits<float>::max())))))
+    if (decimal &&
+        ((has_min && !std::isfinite(node.min_decimal)) ||
+         (has_max && !std::isfinite(node.max_decimal)) ||
+         (has_min && has_max && node.min_decimal > node.max_decimal) ||
+         (node.type == PMC_COMMAND_FLOAT &&
+          ((has_min && std::abs(node.min_decimal) > std::numeric_limits<float>::max()) ||
+           (has_max && std::abs(node.max_decimal) > std::numeric_limits<float>::max())))))
       return -1;
     NativeCommandNode copied;
     if (!name_copy(node.name, false, &copied.name))
@@ -1510,15 +1515,16 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
     copied.max_integer = node.max_integer;
     // Float bounds are rounded once and shared by parsing and advertisement.
     copied.min_decimal = node.type == PMC_COMMAND_FLOAT
-        ? static_cast<double>(static_cast<float>(node.min_decimal)) : node.min_decimal;
+                             ? static_cast<double>(static_cast<float>(node.min_decimal))
+                             : node.min_decimal;
     copied.max_decimal = node.type == PMC_COMMAND_FLOAT
-        ? static_cast<double>(static_cast<float>(node.max_decimal)) : node.max_decimal;
+                             ? static_cast<double>(static_cast<float>(node.max_decimal))
+                             : node.max_decimal;
     executable = executable || (node.flags & PMC_COMMAND_EXECUTABLE) != 0;
     tree->nodes.push_back(std::move(copied));
     depths.push_back(depth);
   }
-  if (!executable || (source->permission != nullptr &&
-                      !valid_permission_node(source->permission)))
+  if (!executable || (source->permission != nullptr && !valid_permission_node(source->permission)))
     return -1;
   std::lock_guard<std::mutex> lock(impl.mutex);
   if (source->permission != nullptr &&
@@ -1531,9 +1537,16 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
         std::find(names.begin(), names.end(), existing.name) != names.end())
       return -1;
   for (const std::string& name : names) {
-    Command command{name, "", source->op_level,
+    Command command{name,
+                    "",
+                    source->op_level,
                     source->permission != nullptr ? source->permission : "",
-                    source->callback, source->plugin_data, nullptr, nullptr, owner, tree};
+                    source->callback,
+                    source->plugin_data,
+                    nullptr,
+                    nullptr,
+                    owner,
+                    tree};
     impl.commands.push_back(std::move(command));
   }
   impl.command_generation.fetch_add(1, std::memory_order_relaxed);
@@ -1542,8 +1555,8 @@ int api_command_tree(void* host, const pmc_command_tree* source) {
 
 // Brigadier's supported scalar subset. Consume exactly the same spelling as
 // the advertised parser, retaining decoded quoted/greedy values for argv.
-bool native_node_value(const NativeCommandNode& node, std::string_view input,
-                       std::size_t* cursor, std::string* value) {
+bool native_node_value(const NativeCommandNode& node, std::string_view input, std::size_t* cursor,
+                       std::string* value) {
   std::size_t pos = *cursor;
   const std::size_t begin = pos;
   if (node.type == PMC_COMMAND_GREEDY) {
@@ -1588,8 +1601,8 @@ bool native_node_value(const NativeCommandNode& node, std::string_view input,
       return false;
   } else if (node.type == PMC_COMMAND_WORD || node.type == PMC_COMMAND_QUOTED) {
     for (const unsigned char c : *value)
-      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '+'))
+      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '-' || c == '.' || c == '+'))
         return false;
   } else {
     for (char c : *value)
@@ -1607,8 +1620,8 @@ bool native_node_value(const NativeCommandNode& node, std::string_view input,
       char* end = nullptr;
       errno = 0;
       const double parsed = node.type == PMC_COMMAND_FLOAT
-          ? static_cast<double>(std::strtof(value->c_str(), &end))
-          : std::strtod(value->c_str(), &end);
+                                ? static_cast<double>(std::strtof(value->c_str(), &end))
+                                : std::strtod(value->c_str(), &end);
       if (end != value->data() + value->size() || !std::isfinite(parsed) ||
           ((node.flags & PMC_COMMAND_HAS_MIN) && parsed < node.min_decimal) ||
           ((node.flags & PMC_COMMAND_HAS_MAX) && parsed > node.max_decimal))
@@ -1630,7 +1643,7 @@ bool native_tree_walk(const NativeCommandTree& tree, uint32_t parent, std::strin
       return true;
     }
     return parent == UINT32_MAX ? tree.executable
-        : (tree.nodes[parent].flags & PMC_COMMAND_EXECUTABLE) != 0;
+                                : (tree.nodes[parent].flags & PMC_COMMAND_EXECUTABLE) != 0;
   }
   // Literal branches take precedence, matching Brigadier and the client.
   for (int pass = 0; pass < 2; ++pass) {
@@ -2116,8 +2129,11 @@ int api_config_set_json(void* host, const char* path, const char* json) {
   if (!config::parse_json(json, &value, &why))
     return PMC_CONFIG_INVALID;
   std::lock_guard<std::mutex> lock(owner->config_mutex);
-  ConfigValue root; root.type = ConfigValue::Type::kObject; root.object = owner->config;
-  if (!config::set_pointer(&root, path, std::move(value))) return PMC_CONFIG_INVALID;
+  ConfigValue root;
+  root.type = ConfigValue::Type::kObject;
+  root.object = owner->config;
+  if (!config::set_pointer(&root, path, std::move(value)))
+    return PMC_CONFIG_INVALID;
   return publish_config(owner, std::move(root));
 }
 
@@ -2468,11 +2484,10 @@ int api_inventory_set(void* host, const char* player, int32_t slot, const char* 
   }
 }
 
-int api_inventory_stack_get(void* host, const char* player, int32_t slot,
-                            pmc_item_stack* out, pmc_item_enchantment* enchantments,
-                            uint32_t capacity) {
-  if (!host || !player || !*player || !out || out->struct_size < sizeof(*out) ||
-      capacity > 32 || (capacity && !enchantments) || slot < 0 || slot > 40)
+int api_inventory_stack_get(void* host, const char* player, int32_t slot, pmc_item_stack* out,
+                            pmc_item_enchantment* enchantments, uint32_t capacity) {
+  if (!host || !player || !*player || !out || out->struct_size < sizeof(*out) || capacity > 32 ||
+      (capacity && !enchantments) || slot < 0 || slot > 40)
     return PMC_STACK_INVALID;
   StackReader read;
   {
@@ -2528,8 +2543,8 @@ int api_inventory_stack_get(void* host, const char* player, int32_t slot,
 
 int api_inventory_stack_replace(void* host, const char* player, int32_t slot,
                                 const pmc_item_stack* stack,
-                                const pmc_item_enchantment* enchantments,
-                                uint32_t count, uint64_t* receipt_id) {
+                                const pmc_item_enchantment* enchantments, uint32_t count,
+                                uint64_t* receipt_id) {
   if (!host || !player || !*player || !stack || stack->struct_size < sizeof(*stack) ||
       !receipt_id || slot < 0 || slot > 40 || count > 32 || (count && !enchantments) ||
       stack->enchantment_count != count || !std::memchr(stack->name, 0, sizeof(stack->name)))
@@ -2563,7 +2578,7 @@ int api_inventory_stack_replace(void* host, const char* player, int32_t slot,
   {
     std::lock_guard<std::mutex> lock(impl.mutex);
     const auto owned = std::count_if(impl.stack_receipts.begin(), impl.stack_receipts.end(),
-                                    [](const auto& entry) { return entry.owner == tls_current; });
+                                     [](const auto& entry) { return entry.owner == tls_current; });
     if (owned >= 128)
       return PMC_STACK_LIMIT;
     write = impl.inventory_stack_write;
@@ -2585,7 +2600,7 @@ int api_inventory_stack_replace(void* host, const char* player, int32_t slot,
     }
     std::lock_guard<std::mutex> lock(impl.mutex);
     impl.stack_receipts.erase(std::remove_if(impl.stack_receipts.begin(), impl.stack_receipts.end(),
-                                           [id](const auto& entry) { return entry.id == id; }),
+                                             [id](const auto& entry) { return entry.id == id; }),
                               impl.stack_receipts.end());
     return result;
   }
@@ -2598,10 +2613,10 @@ int api_inventory_stack_status(void* host, uint64_t id, int consume) {
     return PMC_STACK_INVALID;
   auto& impl = impl_of(host);
   std::lock_guard<std::mutex> lock(impl.mutex);
-  const auto found = std::find_if(impl.stack_receipts.begin(), impl.stack_receipts.end(),
-                                 [id](const auto& entry) {
-                                   return entry.id == id && entry.owner == tls_current;
-                                 });
+  const auto found =
+      std::find_if(impl.stack_receipts.begin(), impl.stack_receipts.end(), [id](const auto& entry) {
+        return entry.id == id && entry.owner == tls_current;
+      });
   if (found == impl.stack_receipts.end())
     return PMC_STACK_UNKNOWN_RECEIPT;
   const auto receipt = found->receipt;
@@ -2622,10 +2637,10 @@ int api_inventory_stack_status(void* host, uint64_t id, int consume) {
 // ---- loading ----------------------------------------------------------------
 
 LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manifest& manifest,
-                                    LoadedPlugin* replaces,
-                                    const std::filesystem::path& replacement_library) {
-  const std::filesystem::path library = replacement_library.empty()
-      ? resolve_library(dir, manifest.library) : replacement_library;
+                                   LoadedPlugin* replaces,
+                                   const std::filesystem::path& replacement_library) {
+  const std::filesystem::path library =
+      replacement_library.empty() ? resolve_library(dir, manifest.library) : replacement_library;
   if (library.empty()) {
     mc::log::error("plugins: ", manifest.name, ": cannot find library '", manifest.library, "' in ",
                    dir.string());
@@ -2700,11 +2715,9 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
   // any future appended fields.
   pmc_plugin descriptor_snapshot{};
   std::size_t complete_prefix = descriptor_header_size;
-#define PMC_DESCRIPTOR_COMPLETE_FIELD(field)                                  \
-  if (descriptor_size >= offsetof(pmc_plugin, field) +                         \
-                             sizeof(descriptor_snapshot.field))              \
-    complete_prefix = offsetof(pmc_plugin, field) +                           \
-                      sizeof(descriptor_snapshot.field)
+#define PMC_DESCRIPTOR_COMPLETE_FIELD(field)                                                       \
+  if (descriptor_size >= offsetof(pmc_plugin, field) + sizeof(descriptor_snapshot.field))          \
+  complete_prefix = offsetof(pmc_plugin, field) + sizeof(descriptor_snapshot.field)
   PMC_DESCRIPTOR_COMPLETE_FIELD(version);
   PMC_DESCRIPTOR_COMPLETE_FIELD(author);
   PMC_DESCRIPTOR_COMPLETE_FIELD(description);
@@ -2784,8 +2797,8 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
   }
 
   std::string config_why;
-  if (!read_config(std::filesystem::path(plugin->data_dir), &plugin->config,
-                   &config_why, &plugin->config_path, &plugin->config_is_json)) {
+  if (!read_config(std::filesystem::path(plugin->data_dir), &plugin->config, &config_why,
+                   &plugin->config_path, &plugin->config_is_json)) {
     mc::log::error("plugins: ", plugin->name, ": ", config_why);
     close_library(handle);
     ++failed;
@@ -2964,7 +2977,7 @@ void Host::Impl::pump(uint64_t ticks) {
     {
       std::lock_guard<std::mutex> lock(mutex);
       const auto found = std::find_if(tasks.begin(), tasks.end(),
-                                     [&run](const Task& task) { return task.id == run.id; });
+                                      [&run](const Task& task) { return task.id == run.id; });
       if (found == tasks.end() || found->cancelled)
         continue;
     }
@@ -2986,7 +2999,7 @@ void Host::Impl::pump(uint64_t ticks) {
     {
       std::lock_guard<std::mutex> lock(mutex);
       const auto found = std::find_if(tasks.begin(), tasks.end(),
-                                     [&run](const Task& task) { return task.id == run.id; });
+                                      [&run](const Task& task) { return task.id == run.id; });
       if (found != tasks.end() && found->repeat == 0)
         found->cancelled = true;
     }
@@ -3005,7 +3018,8 @@ void Host::Impl::async_loop() {
     {
       std::unique_lock<std::mutex> lock(async_mutex);
       auto runnable = [](const AsyncTask& queued) {
-        if (queued.cancelled || queued.owner->dispatch_ready.load() || queued.owner->worker_failed.load())
+        if (queued.cancelled || queued.owner->dispatch_ready.load() ||
+            queued.owner->worker_failed.load())
           return true;
         std::lock_guard<std::mutex> state_lock(queued.owner->state_mutex);
         return queued.owner->retiring;
@@ -3389,8 +3403,8 @@ bool Host::load_directory(const std::string& dir, std::string* error) {
         const auto version = loaded_versions.find(dependency.name);
         if (version == loaded_versions.end() ||
             !version_satisfies(version->second, dependency.range, &why)) {
-          mc::log::error("plugins: ", candidate.manifest.name, " depends on '",
-                         dependency.name, " ", dependency.range, "', but version ",
+          mc::log::error("plugins: ", candidate.manifest.name, " depends on '", dependency.name,
+                         " ", dependency.range, "', but version ",
                          version == loaded_versions.end() ? "(unknown)" : version->second,
                          " is incompatible: ", why);
           deps_ok = false;
@@ -3434,10 +3448,9 @@ void Host::enable_all() {
     {
       std::lock_guard<std::mutex> lock(impl_->mutex);
       for (const std::string& dependency : plugin->depends) {
-        const auto found = std::find_if(impl_->plugins.begin(), impl_->plugins.end(),
-                                        [&dependency](const auto& candidate) {
-                                          return candidate->name == dependency;
-                                        });
+        const auto found = std::find_if(
+            impl_->plugins.begin(), impl_->plugins.end(),
+            [&dependency](const auto& candidate) { return candidate->name == dependency; });
         if (found == impl_->plugins.end() || !(*found)->enabled || (*found)->disabled) {
           unavailable_dependency = dependency;
           break;
@@ -3492,9 +3505,7 @@ void Host::Impl::purge_owner(LoadedPlugin* owner) {
 void Host::Impl::purge_async_owner(LoadedPlugin* owner) {
   std::lock_guard<std::mutex> lock(async_mutex);
   async_tasks.erase(std::remove_if(async_tasks.begin(), async_tasks.end(),
-                                   [owner](const AsyncTask& task) {
-                                     return task.owner == owner;
-                                   }),
+                                   [owner](const AsyncTask& task) { return task.owner == owner; }),
                     async_tasks.end());
   if (async_tasks.empty() && !async_running)
     async_idle_cv.notify_all();
@@ -3514,26 +3525,23 @@ void Host::Impl::purge_owner_locked(LoadedPlugin* owner) {
     it = stack_receipts.erase(it);
   }
   for (auto& bucket : listener_buckets) {
-    bucket.erase(std::remove_if(bucket.begin(), bucket.end(),
-                                [owner](const Listener& listener) {
-                                  return listener.owner == owner;
-                                }),
-                 bucket.end());
+    bucket.erase(
+        std::remove_if(bucket.begin(), bucket.end(),
+                       [owner](const Listener& listener) { return listener.owner == owner; }),
+        bucket.end());
   }
   for (std::size_t i = 0; i < listener_buckets.size(); ++i)
-    listener_snapshots[i] =
-        std::make_shared<const std::vector<Listener>>(listener_buckets[i]);
+    listener_snapshots[i] = std::make_shared<const std::vector<Listener>>(listener_buckets[i]);
   const auto commands_before = commands.size();
   commands.erase(std::remove_if(commands.begin(), commands.end(),
                                 [owner](const Command& command) { return command.owner == owner; }),
                  commands.end());
   if (commands.size() != commands_before)
     command_generation.fetch_add(1, std::memory_order_relaxed);
-  permissions.erase(std::remove_if(permissions.begin(), permissions.end(),
-                                  [owner](const Permission& permission) {
-                                    return permission.owner == owner;
-                                  }),
-                   permissions.end());
+  permissions.erase(
+      std::remove_if(permissions.begin(), permissions.end(),
+                     [owner](const Permission& permission) { return permission.owner == owner; }),
+      permissions.end());
   tasks.erase(std::remove_if(tasks.begin(), tasks.end(),
                              [owner](const Task& task) { return task.owner == owner; }),
               tasks.end());
@@ -3663,8 +3671,7 @@ void Host::Impl::reload_one(const std::string& name) {
         continue;
       if (std::find(loaded->depends.begin(), loaded->depends.end(), name) !=
           loaded->depends.end()) {
-        mc::log::error("plugins: cannot reload ", name, ": ", loaded->name,
-                       " depends on it");
+        mc::log::error("plugins: cannot reload ", name, ": ", loaded->name, " depends on it");
         return;
       }
     }
@@ -3708,8 +3715,8 @@ void Host::Impl::reload_one(const std::string& name) {
           if (!dependency.range.empty()) {
             std::string why;
             if (!version_satisfies(loaded->descriptor_version, dependency.range, &why)) {
-              mc::log::error("plugins: reload ", name, " failed: dependency '",
-                             dependency.name, " ", dependency.range, "' rejects loaded version ",
+              mc::log::error("plugins: reload ", name, " failed: dependency '", dependency.name,
+                             " ", dependency.range, "' rejects loaded version ",
                              loaded->descriptor_version, ": ", why);
               return;
             }
@@ -3741,8 +3748,8 @@ void Host::Impl::reload_one(const std::string& name) {
   std::filesystem::path staged;
   std::error_code copy_ec;
   for (int attempt = 0; attempt < 32; ++attempt) {
-    staged = source.parent_path() / (".pmc-reload-" +
-        std::to_string(replacement_id.fetch_add(1)) + source.extension().string());
+    staged = source.parent_path() / (".pmc-reload-" + std::to_string(replacement_id.fetch_add(1)) +
+                                     source.extension().string());
     if (std::filesystem::copy_file(source, staged, std::filesystem::copy_options::none, copy_ec))
       break;
     if (copy_ec != std::errc::file_exists)
@@ -4020,8 +4027,7 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
   // starts an empty argument, while a partial word is replaced in-place.
   std::size_t start = text.size();
   if (!text.empty() && !std::isspace(static_cast<unsigned char>(text.back()))) {
-    while (start > 0 &&
-           !std::isspace(static_cast<unsigned char>(text[start - 1])))
+    while (start > 0 && !std::isspace(static_cast<unsigned char>(text[start - 1])))
       --start;
   }
   std::vector<std::string> words;
@@ -4065,10 +4071,15 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
     bool escaped = false;
     for (std::size_t i = start; i < text.size(); ++i) {
       const char c = text[i];
-      if (escaped) { escaped = false; continue; }
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
       if (quote != 0) {
-        if (c == 92) escaped = true;
-        else if (c == quote) quote = 0;
+        if (c == 92)
+          escaped = true;
+        else if (c == quote)
+          quote = 0;
       } else if (c == 34 || c == 39) {
         quote = c;
       } else if (c == ' ') {
@@ -4076,10 +4087,11 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
       }
     }
     std::vector<std::string> completed;
-    const std::size_t arguments_begin = root_end == std::string_view::npos
-        ? text.size() : root_end + 1;
+    const std::size_t arguments_begin =
+        root_end == std::string_view::npos ? text.size() : root_end + 1;
     tree_prefix_valid = native_tree_walk(*found.tree, UINT32_MAX,
-        text.substr(arguments_begin, start - arguments_begin), 0, &completed, &tree_frontier);
+                                         text.substr(arguments_begin, start - arguments_begin), 0,
+                                         &completed, &tree_frontier);
     words.resize(1);
     words.insert(words.end(), completed.begin(), completed.end());
   }
@@ -4183,8 +4195,7 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
     }
     if (callback_status == PMC_COMMAND_SUGGESTIONS_HANDLED) {
       if (result.struct_size != sizeof(result) ||
-          result.capacity != PMC_COMMAND_SUGGESTION_MAX_COUNT ||
-          result.count > result.capacity) {
+          result.capacity != PMC_COMMAND_SUGGESTION_MAX_COUNT || result.count > result.capacity) {
         mc::log::warn("plugins: [", current_name(), "] command suggestions for '", found.name,
                       "' returned an invalid result size or count");
         return true;
@@ -4200,8 +4211,8 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
         return true;
       };
       for (uint32_t i = 0; i < result.count; ++i) {
-        const char* const value = result.values +
-            static_cast<std::size_t>(i) * PMC_COMMAND_SUGGESTION_MAX_BYTES;
+        const char* const value =
+            result.values + static_cast<std::size_t>(i) * PMC_COMMAND_SUGGESTION_MAX_BYTES;
         const void* const terminator = std::memchr(value, '\0', PMC_COMMAND_SUGGESTION_MAX_BYTES);
         if (terminator == nullptr) {
           suggestion->values.clear();
@@ -4291,9 +4302,8 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
   if (argument_index == 0 || argument_index >= usage_words.size())
     return true;
   std::string_view pattern = usage_words[argument_index];
-  if (pattern.size() < 3 ||
-      !((pattern.front() == '<' && pattern.back() == '>') ||
-        (pattern.front() == '[' && pattern.back() == ']')))
+  if (pattern.size() < 3 || !((pattern.front() == '<' && pattern.back() == '>') ||
+                              (pattern.front() == '[' && pattern.back() == ']')))
     return true;
   pattern.remove_prefix(1);
   pattern.remove_suffix(1);
@@ -4313,11 +4323,9 @@ bool Host::suggest_command(std::string_view player, std::string_view input, uint
     const std::size_t separator = pattern.find('|', begin);
     const std::size_t end = separator == std::string_view::npos ? pattern.size() : separator;
     std::string candidate(pattern.substr(begin, end - begin));
-    while (!candidate.empty() &&
-           std::isspace(static_cast<unsigned char>(candidate.front())))
+    while (!candidate.empty() && std::isspace(static_cast<unsigned char>(candidate.front())))
       candidate.erase(candidate.begin());
-    while (!candidate.empty() &&
-           std::isspace(static_cast<unsigned char>(candidate.back())))
+    while (!candidate.empty() && std::isspace(static_cast<unsigned char>(candidate.back())))
       candidate.pop_back();
     if (!candidate.empty() && equal_prefix(candidate, partial))
       suggestion->values.push_back(std::move(candidate));
@@ -4344,8 +4352,9 @@ bool Host::request_unload(const std::string& name, std::string* error) {
 
 std::size_t Host::plugin_count() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
-  return static_cast<std::size_t>(std::count_if(impl_->plugins.begin(), impl_->plugins.end(),
-      [](const auto& plugin) { return plugin->dispatch_ready.load(); }));
+  return static_cast<std::size_t>(
+      std::count_if(impl_->plugins.begin(), impl_->plugins.end(),
+                    [](const auto& plugin) { return plugin->dispatch_ready.load(); }));
 }
 
 std::size_t Host::failed_count() const {
@@ -4520,8 +4529,8 @@ bool Host::dispatch_command(const std::string& player, const std::vector<std::st
       input = joined;
     }
     const auto root_end = input.find(' ');
-    const auto arguments = root_end == std::string_view::npos
-        ? std::string_view{} : input.substr(root_end + 1);
+    const auto arguments =
+        root_end == std::string_view::npos ? std::string_view{} : input.substr(root_end + 1);
     parsed.push_back(tokens.front());
     if ((root_end != std::string_view::npos && arguments.empty()) ||
         !native_tree_walk(*found.tree, UINT32_MAX, arguments, 0, &parsed)) {
@@ -4574,7 +4583,7 @@ std::mutex player_leave_observer_mutex;
 PlayerLeaveObserver player_leave_observer;
 std::mutex player_command_observer_mutex;
 PlayerCommandObserver player_command_observer;
-}  // namespace
+} // namespace
 
 void set_player_join_observer(PlayerJoinObserver observer) {
   std::lock_guard<std::mutex> lock(player_join_observer_mutex);
@@ -4656,8 +4665,8 @@ void fire_player_leave(const std::string& player) {
 }
 
 bool fire_player_damage(const std::string& player, const PlayerDamageEvent& damage) {
-  return host().fire(PMC_EVENT_PLAYER_DAMAGE, &player, nullptr, {}, true, nullptr, nullptr,
-                     nullptr, &damage);
+  return host().fire(PMC_EVENT_PLAYER_DAMAGE, &player, nullptr, {}, true, nullptr, nullptr, nullptr,
+                     &damage);
 }
 
 bool fire_block_place(const std::string& player, const BlockEvent& block,

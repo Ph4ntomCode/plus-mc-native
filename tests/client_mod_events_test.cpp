@@ -49,11 +49,10 @@ int main(int argc, char** argv) {
   if (ec || !fs::is_regular_file(library, ec))
     return fail("module library not found: " + std::string(argv[1]));
 
-  const fs::path root = fs::temp_directory_path(ec) /
-                        ("plusmc-client-events-" + std::to_string(
-                            static_cast<unsigned long long>(fs::file_time_type::clock::now()
-                                                                .time_since_epoch()
-                                                                .count())));
+  const fs::path root =
+      fs::temp_directory_path(ec) /
+      ("plusmc-client-events-" + std::to_string(static_cast<unsigned long long>(
+                                     fs::file_time_type::clock::now().time_since_epoch().count())));
   const fs::path staged = root / "event-mod";
   fs::create_directories(staged, ec);
   if (ec)
@@ -74,12 +73,11 @@ int main(int argc, char** argv) {
       return fail("cannot write manifest");
   }
 
-  const fs::path capture =
-      fs::temp_directory_path(ec) /
-      ("plusmc-client-events-" +
-       std::to_string(static_cast<unsigned long long>(
-           fs::file_time_type::clock::now().time_since_epoch().count())) +
-       ".log");
+  const fs::path capture = fs::temp_directory_path(ec) /
+                           ("plusmc-client-events-" +
+                            std::to_string(static_cast<unsigned long long>(
+                                fs::file_time_type::clock::now().time_since_epoch().count())) +
+                            ".log");
   std::fflush(stderr);
   if (std::freopen(capture.string().c_str(), "w", stderr) == nullptr)
     return fail("cannot capture stderr");

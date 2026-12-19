@@ -38,8 +38,8 @@ void write_marker(const char* name, const std::string& value = "") {
 void second_async_callback(void*) {
   const char* data = g_api->data_dir(g_api->host);
   write_marker("owner.txt", data != nullptr
-                                 ? std::filesystem::path(data).parent_path().filename().string()
-                                 : "missing-data-dir");
+                                ? std::filesystem::path(data).parent_path().filename().string()
+                                : "missing-data-dir");
 }
 
 void first_async_callback(void*) {
@@ -79,9 +79,16 @@ void on_enable(void*) {
 void on_disable(void*) {}
 void on_unload(void*) {}
 
-const pmc_plugin kPlugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, kPluginName, "1.0.0", "PlusMC tests",
-    "Async callback ownership regression", on_load, on_enable, on_disable, on_unload};
+const pmc_plugin kPlugin = {sizeof(pmc_plugin),
+                            PMC_PLUGIN_ABI_VERSION,
+                            kPluginName,
+                            "1.0.0",
+                            "PlusMC tests",
+                            "Async callback ownership regression",
+                            on_load,
+                            on_enable,
+                            on_disable,
+                            on_unload};
 
 } // namespace
 

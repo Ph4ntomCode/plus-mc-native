@@ -118,7 +118,7 @@ using ChunkLookup = std::function<const DecodedChunk*(int cx, int cz)>;
 class MeshCache {
 public:
   explicit MeshCache(const BlockAtlas& atlas, bool terrain = false,
-                    const BlockModelLibrary* models = nullptr)
+                     const BlockModelLibrary* models = nullptr)
       : atlas_(atlas), terrain_(terrain), models_(models) {}
 
   // Meshes `chunk` into `out`, replacing whatever it held. `lookup` supplies the
@@ -127,7 +127,9 @@ public:
 
   // Block names this cache had no tile for, with the number of columns that
   // needed them. Sorted when read (see `WorldMesh::untextured`).
-  const std::map<std::string, int>& missing() const { return missing_; }
+  const std::map<std::string, int>& missing() const {
+    return missing_;
+  }
   std::vector<std::string> missing_names(std::size_t limit) const;
 
 private:
@@ -135,17 +137,17 @@ private:
   // Built once per registry id and shared across sections/columns; the model
   // faces are copied once here, not once per cell.
   struct NamedTiles {
-    BlockTiles tiles;  // legacy cube fallback (and chest/fluid lookups)
+    BlockTiles tiles; // legacy cube fallback (and chest/fluid lookups)
     std::string name;
     std::string properties;
-    bool skip = false;               // nothing visible to emit
-    bool transparent = false;        // legacy block_is_transparent classification
-    bool full_opaque = false;        // hides model cullfaces / contributes AO
+    bool skip = false;        // nothing visible to emit
+    bool transparent = false; // legacy block_is_transparent classification
+    bool full_opaque = false; // hides model cullfaces / contributes AO
     bool use_model = false;
     bool ambient_occlusion = true;
     RenderLayer layer = RenderLayer::Opaque;
     ResolvedBlockModel model;
-    std::vector<int> model_tiles;    // aligned with model.faces
+    std::vector<int> model_tiles; // aligned with model.faces
     bool is_fluid = false;
     bool is_water = false;
     bool is_lava = false;
@@ -192,14 +194,28 @@ public:
 
   // The per-column quads, in column order (x, then z). Stable until the next
   // update; the rasteriser walks them in place.
-  const std::vector<const std::vector<MeshQuad>*>& batches() const { return batches_; }
+  const std::vector<const std::vector<MeshQuad>*>& batches() const {
+    return batches_;
+  }
 
-  int columns() const { return static_cast<int>(columns_.size()); }
-  int sections() const { return sections_; }
-  long long quads() const { return quads_; }
-  long long solid_blocks() const { return solid_blocks_; }
-  long long untextured_faces() const { return untextured_faces_; }
-  const std::vector<std::string>& untextured() const { return untextured_; }
+  int columns() const {
+    return static_cast<int>(columns_.size());
+  }
+  int sections() const {
+    return sections_;
+  }
+  long long quads() const {
+    return quads_;
+  }
+  long long solid_blocks() const {
+    return solid_blocks_;
+  }
+  long long untextured_faces() const {
+    return untextured_faces_;
+  }
+  const std::vector<std::string>& untextured() const {
+    return untextured_;
+  }
 
   // True when every cached column equals a from-scratch mesh of the same store,
   // and no held column is missing from the cache. This is the invariant that

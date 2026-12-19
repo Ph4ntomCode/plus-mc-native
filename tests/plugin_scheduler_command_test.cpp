@@ -56,9 +56,8 @@ int main(int argc, char** argv) {
 
   const auto data = plugin_dir / "data";
   std::vector<std::string> replies;
-  require(host.dispatch_command("Tester", {"queue"}, [&](const std::string& line) {
-            replies.push_back(line);
-          }),
+  require(host.dispatch_command("Tester", {"queue"},
+                                [&](const std::string& line) { replies.push_back(line); }),
           "runtime command was not dispatched");
   require(replies.size() == 1 && replies[0] == "queued",
           "command did not report its scheduled task");
@@ -71,9 +70,8 @@ int main(int argc, char** argv) {
   std::filesystem::remove(data / "ran.txt", ec);
   require(!ec, "could not clear the first scheduler marker");
   replies.clear();
-  require(host.dispatch_command("Tester", {"queue"}, [&](const std::string& line) {
-            replies.push_back(line);
-          }),
+  require(host.dispatch_command("Tester", {"queue"},
+                                [&](const std::string& line) { replies.push_back(line); }),
           "second runtime command was not dispatched");
   require(replies.size() == 1 && replies[0] == "queued",
           "second command did not report its scheduled task");

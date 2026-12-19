@@ -14,22 +14,19 @@ namespace {
 
 std::string trim(std::string_view value) {
   std::size_t begin = 0;
-  while (begin < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
+  while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
     ++begin;
   }
   std::size_t end = value.size();
-  while (end > begin &&
-         std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
+  while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
     --end;
   }
   return std::string(value.substr(begin, end - begin));
 }
 
 std::string lower(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return value;
 }
 
@@ -50,24 +47,24 @@ std::string quote_value(std::string_view value) {
   out.push_back('"');
   for (const char ch : value) {
     switch (ch) {
-      case '\\':
-        out += "\\\\";
-        break;
-      case '"':
-        out += "\\\"";
-        break;
-      case '\n':
-        out += "\\n";
-        break;
-      case '\r':
-        out += "\\r";
-        break;
-      case '\t':
-        out += "\\t";
-        break;
-      default:
-        out.push_back(ch);
-        break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '"':
+      out += "\\\"";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      out.push_back(ch);
+      break;
     }
   }
   out.push_back('"');
@@ -90,23 +87,23 @@ bool unquoted(std::string_view value, std::string* out) {
       return false;
     const char escaped = text[++i];
     switch (escaped) {
-      case '\\':
-        out->push_back('\\');
-        break;
-      case '"':
-        out->push_back('"');
-        break;
-      case 'n':
-        out->push_back('\n');
-        break;
-      case 'r':
-        out->push_back('\r');
-        break;
-      case 't':
-        out->push_back('\t');
-        break;
-      default:
-        return false;
+    case '\\':
+      out->push_back('\\');
+      break;
+    case '"':
+      out->push_back('"');
+      break;
+    case 'n':
+      out->push_back('\n');
+      break;
+    case 'r':
+      out->push_back('\r');
+      break;
+    case 't':
+      out->push_back('\t');
+      break;
+    default:
+      return false;
     }
   }
   return true;
@@ -134,11 +131,11 @@ Settings default_settings() {
 
 std::string theme_name(Theme theme) {
   switch (theme) {
-    case Theme::ShallowBlue:
-      return "shallow-blue";
-    case Theme::Default:
-    default:
-      return "default";
+  case Theme::ShallowBlue:
+    return "shallow-blue";
+  case Theme::Default:
+  default:
+    return "default";
   }
 }
 
@@ -168,9 +165,8 @@ std::string normalize_accent(std::string_view value) {
   }
   if (text.size() != 6)
     return {};
-  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::tolower(ch));
-  });
+  std::transform(text.begin(), text.end(), text.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return "#" + text;
 }
 
@@ -184,8 +180,7 @@ std::string effective_accent(const Settings& settings) {
   return custom.empty() ? default_accent(settings.theme) : custom;
 }
 
-bool load_settings(const std::filesystem::path& path, Settings* settings,
-                   std::string* error) {
+bool load_settings(const std::filesystem::path& path, Settings* settings, std::string* error) {
   if (settings == nullptr) {
     if (error != nullptr)
       *error = "no settings destination";
@@ -285,8 +280,7 @@ bool save_settings(const std::filesystem::path& path, const Settings& settings,
     std::filesystem::create_directories(path.parent_path(), directory_error);
     if (directory_error) {
       if (error != nullptr)
-        *error = "cannot create " + path.parent_path().string() + ": " +
-                 directory_error.message();
+        *error = "cannot create " + path.parent_path().string() + ": " + directory_error.message();
       return false;
     }
   }

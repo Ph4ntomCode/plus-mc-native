@@ -42,8 +42,8 @@ int main(int argc, char** argv) {
 
   // These values overflow the ABI field's uint32_t width and include values
   // that wrap exactly to the current ABI version on 64-bit platforms.
-  const std::vector<std::string> invalid_api_values = {
-      "4294967297", "8589934593", "18446744073709551616", "-1"};
+  const std::vector<std::string> invalid_api_values = {"4294967297", "8589934593",
+                                                       "18446744073709551616", "-1"};
   for (std::size_t i = 0; i < invalid_api_values.size(); ++i) {
     const auto case_root = root / ("overflow-" + std::to_string(i));
     stage_plugin(module, case_root, invalid_api_values[i]);
@@ -64,11 +64,12 @@ int main(int argc, char** argv) {
   for (std::size_t i = 0; i < invalid_items.size(); ++i) {
     const auto dir = root / ("item-" + std::to_string(i));
     stage_plugin(module, dir, "1");
-    std::ofstream(dir / "plugins/greeter/+mc-plugin.toml", std::ios::app) << invalid_items[i] << '\n';
+    std::ofstream(dir / "plugins/greeter/+mc-plugin.toml", std::ios::app)
+        << invalid_items[i] << '\n';
     mc::plugins::Host host;
     std::string error;
-    require(host.load_directory((dir / "plugins").string(), &error) &&
-            host.plugin_count() == 0 && host.failed_count() == 1,
+    require(host.load_directory((dir / "plugins").string(), &error) && host.plugin_count() == 0 &&
+                host.failed_count() == 1,
             "accepted malformed item declaration: " + invalid_items[i]);
   }
   const auto valid_root = root / "valid";

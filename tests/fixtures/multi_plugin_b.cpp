@@ -54,8 +54,7 @@ void on_enable(void* opaque) {
   auto* state = static_cast<State*>(opaque);
   if (!dependency_is_enabled())
     throw std::runtime_error("multi-b enabled before its dependency multi-a");
-  state->api->log(state->api->host, PMC_LOG_INFO,
-                  "multi-b confirmed dependency already enabled");
+  state->api->log(state->api->host, PMC_LOG_INFO, "multi-b confirmed dependency already enabled");
   state->api->log(state->api->host, PMC_LOG_INFO, "multi-b on_enable");
 }
 
@@ -74,10 +73,16 @@ void on_unload(void* opaque) {
   delete state;
 }
 
-const pmc_plugin plugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "multi-b", "1.0.0", "+MC",
-    "Second two-plugin live-server acceptance fixture", &on_load, &on_enable,
-    &on_disable, &on_unload};
+const pmc_plugin plugin = {sizeof(pmc_plugin),
+                           PMC_PLUGIN_ABI_VERSION,
+                           "multi-b",
+                           "1.0.0",
+                           "+MC",
+                           "Second two-plugin live-server acceptance fixture",
+                           &on_load,
+                           &on_enable,
+                           &on_disable,
+                           &on_unload};
 
 } // namespace
 

@@ -6,12 +6,12 @@
 
 #include "account.h"
 #include "fox.h"
-#include "woodland.h"
 #include "json.hpp"
 #include "pixel_font.h"
 #include "servers.h"
 #include "settings.h"
 #include "text.h"
+#include "woodland.h"
 
 #include <SDL3/SDL.h>
 
@@ -54,7 +54,6 @@ constexpr int kTopbarHeight = 80;
 constexpr int kContentPadding = 30;
 constexpr int kControlWidth = 360;
 constexpr int kRowHeight = 34;
-
 
 // The palette is the committed design's token set, not an approximation. The
 // only colour that changes independently is the accent.
@@ -176,8 +175,7 @@ Palette make_palette(Theme theme, std::string_view accent) {
 
   if (!accent.empty() && valid_accent(accent))
     p.accent = hex_colour(accent);
-  const float luma = (0.2126f * p.accent.r + 0.7152f * p.accent.g + 0.0722f * p.accent.b) /
-                     255.0f;
+  const float luma = (0.2126f * p.accent.r + 0.7152f * p.accent.g + 0.0722f * p.accent.b) / 255.0f;
   p.accent_hi = mix(p.accent, Rgb8{0xff, 0xff, 0xff}, 0.16f);
   p.accent_ink = luma > 0.52f ? Rgb8{0x08, 0x0f, 0x12} : Rgb8{0xff, 0xf8, 0xf3};
   p.quiet = mix(p.muted, p.text, 0.10f);
@@ -208,15 +206,15 @@ void fill(SDL_Renderer* renderer, Rect r, Rgb8 colour) {
   if (r.w <= 0 || r.h <= 0)
     return;
   SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 0xFF);
-  const SDL_FRect rect{static_cast<float>(r.x), static_cast<float>(r.y),
-                       static_cast<float>(r.w), static_cast<float>(r.h)};
+  const SDL_FRect rect{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w),
+                       static_cast<float>(r.h)};
   SDL_RenderFillRect(renderer, &rect);
 }
 
 void line(SDL_Renderer* renderer, int x1, int y1, int x2, int y2, Rgb8 colour) {
   SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 0xFF);
-  SDL_RenderLine(renderer, static_cast<float>(x1), static_cast<float>(y1),
-                 static_cast<float>(x2), static_cast<float>(y2));
+  SDL_RenderLine(renderer, static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(x2),
+                 static_cast<float>(y2));
 }
 
 // A software-renderer rounded rectangle. Drawing rows rather than relying on a
@@ -232,17 +230,20 @@ void round_fill(SDL_Renderer* renderer, Rect r, Rgb8 colour, int radius, Uint8 a
     int inset = 0;
     if (y < radius) {
       const float dy = static_cast<float>(radius - y) - 0.5f;
-      inset = static_cast<int>(std::ceil(
-          static_cast<float>(radius) - std::sqrt(std::max(0.0f, static_cast<float>(radius * radius) - dy * dy))));
+      inset = static_cast<int>(
+          std::ceil(static_cast<float>(radius) -
+                    std::sqrt(std::max(0.0f, static_cast<float>(radius * radius) - dy * dy))));
     } else if (y >= r.h - radius) {
       const float dy = static_cast<float>(y - (r.h - radius)) + 0.5f;
-      inset = static_cast<int>(std::ceil(
-          static_cast<float>(radius) - std::sqrt(std::max(0.0f, static_cast<float>(radius * radius) - dy * dy))));
+      inset = static_cast<int>(
+          std::ceil(static_cast<float>(radius) -
+                    std::sqrt(std::max(0.0f, static_cast<float>(radius * radius) - dy * dy))));
     }
     if (outline && y >= outline && y < r.h - outline) {
       const int thickness = outline + (inset > 0);
-      SDL_RenderLine(renderer, r.x+inset, r.y+y, r.x+inset+thickness-1, r.y+y);
-      SDL_RenderLine(renderer, r.x+r.w-inset-thickness, r.y+y, r.x+r.w-inset-1, r.y+y);
+      SDL_RenderLine(renderer, r.x + inset, r.y + y, r.x + inset + thickness - 1, r.y + y);
+      SDL_RenderLine(renderer, r.x + r.w - inset - thickness, r.y + y, r.x + r.w - inset - 1,
+                     r.y + y);
       continue;
     }
     SDL_RenderLine(renderer, static_cast<float>(r.x + inset), static_cast<float>(r.y + y),
@@ -260,8 +261,7 @@ void round_frame(SDL_Renderer* renderer, Rect r, Rgb8 outer, Rgb8 inner, int rad
 void circle_fill(SDL_Renderer* renderer, int cx, int cy, int radius, Rgb8 colour) {
   SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 0xFF);
   for (int dy = -radius; dy <= radius; ++dy) {
-    const int span =
-        static_cast<int>(std::sqrt(std::max(0, radius * radius - dy * dy)));
+    const int span = static_cast<int>(std::sqrt(std::max(0, radius * radius - dy * dy)));
     SDL_RenderLine(renderer, static_cast<float>(cx - span), static_cast<float>(cy + dy),
                    static_cast<float>(cx + span), static_cast<float>(cy + dy));
   }
@@ -270,8 +270,7 @@ void circle_fill(SDL_Renderer* renderer, int cx, int cy, int radius, Rgb8 colour
 void circle_frame(SDL_Renderer* renderer, int cx, int cy, int radius, Rgb8 colour) {
   SDL_SetRenderDrawColor(renderer, colour.r, colour.g, colour.b, 0xFF);
   for (int dy = -radius; dy <= radius; ++dy) {
-    const int span =
-        static_cast<int>(std::sqrt(std::max(0, radius * radius - dy * dy)));
+    const int span = static_cast<int>(std::sqrt(std::max(0, radius * radius - dy * dy)));
     if (span <= 0)
       continue;
     SDL_RenderLine(renderer, static_cast<float>(cx - span), static_cast<float>(cy + dy),
@@ -328,26 +327,22 @@ std::string display_path(const std::string& value) {
 }
 
 std::string upper_hex(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-    return static_cast<char>(std::toupper(ch));
-  });
+  std::transform(value.begin(), value.end(), value.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
   return value;
 }
 
-void text(SDL_Renderer* renderer, std::string_view value, int x, int y, int scale,
-          Rgb8 colour) {
+void text(SDL_Renderer* renderer, std::string_view value, int x, int y, int scale, Rgb8 colour) {
   text_renderer().draw(renderer, value, x, y, scale, colour);
 }
 
-void text_centred(SDL_Renderer* renderer, std::string_view value, Rect r, int scale,
-                  Rgb8 colour) {
+void text_centred(SDL_Renderer* renderer, std::string_view value, Rect r, int scale, Rgb8 colour) {
   const int x = r.x + (r.w - string_width(value, scale)) / 2;
   const int y = r.y + (r.h - string_height(scale)) / 2;
   text(renderer, value, x, y, scale, colour);
 }
 
-void text_left(SDL_Renderer* renderer, std::string_view value, Rect r, int scale,
-               Rgb8 colour) {
+void text_left(SDL_Renderer* renderer, std::string_view value, Rect r, int scale, Rgb8 colour) {
   const int y = r.y + (r.h - string_height(scale)) / 2;
   text(renderer, value, r.x, y, scale, colour);
 }
@@ -433,7 +428,9 @@ struct Operation {
   bool join_if_vanilla = false;
   SDL_Process* process = nullptr;
   std::string output;
-  ~Operation() { SDL_DestroyProcess(process); }
+  ~Operation() {
+    SDL_DestroyProcess(process);
+  }
 };
 
 struct UiState {
@@ -458,7 +455,8 @@ struct UiState {
   bool activity_open = false;
   std::optional<account::Login> login;
   void cancel_login() {
-    if (login) *login->cancelled = true;
+    if (login)
+      *login->cancelled = true;
     login.reset();
   }
   std::future<account::Login> login_task;
@@ -542,10 +540,9 @@ WorkLayout make_work_layout(View view, int width, int height) {
     const int content_width = right - x;
     const int card_width = content_width * 60 / 100;
     const int card_top = std::min(top + 152, height - 386);
-    l.scene = {x, top+60, content_width, card_top-top-74};
+    l.scene = {x, top + 60, content_width, card_top - top - 74};
     l.card = Rect{x, card_top, card_width, 390};
-    l.revisions = Rect{l.card.x + l.card.w + 18, card_top,
-                       right - (l.card.x + l.card.w + 18), 390};
+    l.revisions = Rect{l.card.x + l.card.w + 18, card_top, right - (l.card.x + l.card.w + 18), 390};
     l.content_key = Rect{l.card.x + 20, l.card.y + 248, 108, 26};
     l.content_catalog = Rect{l.card.x + 20, l.card.y + 278, 108, 26};
     l.content_catalog_key = Rect{l.card.x + 20, l.card.y + 308, 108, 26};
@@ -554,10 +551,10 @@ WorkLayout make_work_layout(View view, int width, int height) {
     l.content_approve = Rect{l.content_check.x, l.content_check.y, 132, 32};
     l.content_cancel = Rect{l.content_approve.x + 140, l.content_approve.y, 100, 32};
     const int button_width = std::min(106, (l.revisions.w - 44) / 2);
-    l.content_rollback = Rect{l.revisions.x + 18, l.revisions.y + l.revisions.h - 48,
-                              button_width, 30};
-    l.content_remove = Rect{l.content_rollback.x + button_width + 8, l.content_rollback.y,
-                            button_width, 30};
+    l.content_rollback =
+        Rect{l.revisions.x + 18, l.revisions.y + l.revisions.h - 48, button_width, 30};
+    l.content_remove =
+        Rect{l.content_rollback.x + button_width + 8, l.content_rollback.y, button_width, 30};
   }
   return l;
 }
@@ -597,19 +594,22 @@ Layout make_layout(int width, int height) {
 
   const int start = l.content_x + kControlWidth + 84;
   const int span = l.content_right - start - 22;
-  l.client_input = {start, l.client_y + 75, span-96, kRowHeight};
-  l.client_browse = {start+span-96, l.client_input.y, 96, kRowHeight};
+  l.client_input = {start, l.client_y + 75, span - 96, kRowHeight};
+  l.client_browse = {start + span - 96, l.client_input.y, 96, kRowHeight};
   l.name_input = {start, l.client_y + 150, span, kRowHeight};
-  l.cache_input = {start, l.storage_y + 75, span-96, kRowHeight};
-  l.cache_browse = {start+span-96, l.cache_input.y, 96, kRowHeight};
+  l.cache_input = {start, l.storage_y + 75, span - 96, kRowHeight};
+  l.cache_browse = {start + span - 96, l.cache_input.y, 96, kRowHeight};
   l.footer = Rect{l.content_x, height - 32, l.content_right - l.content_x, 16};
   return l;
 }
 
 Action nav_at(const Layout& layout, float x, float y) {
-  if (layout.activity.contains(x, y)) return Action::Activity;
-  if (layout.profile.contains(x, y)) return Action::Profile;
-  if (layout.brand.contains(x, y)) return Action::NavHome;
+  if (layout.activity.contains(x, y))
+    return Action::Activity;
+  if (layout.profile.contains(x, y))
+    return Action::Profile;
+  if (layout.brand.contains(x, y))
+    return Action::NavHome;
   for (int i = 0; i < 3; ++i) {
     const Rect row = layout.nav[i];
     if (row.contains(x, y))
@@ -622,9 +622,12 @@ Action work_hit(const WorkLayout& l, View view, float x, float y, bool approval 
   if (view == View::Home) {
     if (l.play.contains(x, y))
       return Action::LaunchClient;
-    if (l.manage.contains(x, y) || l.gallery.contains(x, y)) return Action::NavSettings;
-    if (l.landscapes[0].contains(x, y)) return Action::ThemeDefault;
-    if (l.landscapes[1].contains(x, y)) return Action::ThemeShallow;
+    if (l.manage.contains(x, y) || l.gallery.contains(x, y))
+      return Action::NavSettings;
+    if (l.landscapes[0].contains(x, y))
+      return Action::ThemeDefault;
+    if (l.landscapes[1].contains(x, y))
+      return Action::ThemeShallow;
   } else if (view == View::Content) {
     if (approval) {
       if (l.content_approve.contains(x, y))
@@ -692,26 +695,28 @@ void draw_sliders(SDL_Renderer* renderer, int x, int y, Rgb8 ink) {
 
 void draw_woodland(SDL_Renderer* renderer, Rect r, Theme theme, bool crop = false) {
   static Woodland autumn(false), twilight(true), day_home(false, true), night_home(true, true);
-  auto& scene = theme == Theme::ShallowBlue ? (crop ? twilight : night_home) : (crop ? autumn : day_home);
+  auto& scene =
+      theme == Theme::ShallowBlue ? (crop ? twilight : night_home) : (crop ? autumn : day_home);
   static_assert(sizeof(Rgb8) == 3);
-  auto* surface = SDL_CreateSurfaceFrom(Woodland::width, Woodland::height,
-      SDL_PIXELFORMAT_RGB24, scene.pixels.data(), Woodland::width * sizeof(Rgb8));
-  if (!surface) return;
+  auto* surface = SDL_CreateSurfaceFrom(Woodland::width, Woodland::height, SDL_PIXELFORMAT_RGB24,
+                                        scene.pixels.data(), Woodland::width * sizeof(Rgb8));
+  if (!surface)
+    return;
   if (auto* texture = SDL_CreateTextureFromSurface(renderer, surface)) {
     SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
-    const float h = std::min(float(Woodland::height), float(Woodland::width*r.h)/r.w);
+    const float h = std::min(float(Woodland::height), float(Woodland::width * r.h) / r.w);
     // Very wide banners frame the canopy above the fox. Taller cards include the whole log.
-    const float center = h < 50 ? 77.f : std::min(120.f, Woodland::height - h/2);
-    const SDL_FRect src{0, center-h/2, Woodland::width, h};
-    const SDL_FRect dest{float(r.x),float(r.y),float(r.w),float(r.h)};
+    const float center = h < 50 ? 77.f : std::min(120.f, Woodland::height - h / 2);
+    const SDL_FRect src{0, center - h / 2, Woodland::width, h};
+    const SDL_FRect dest{float(r.x), float(r.y), float(r.w), float(r.h)};
     SDL_RenderTexture(renderer, texture, crop ? &src : nullptr, &dest);
     SDL_DestroyTexture(texture);
   }
   SDL_DestroySurface(surface);
 }
 
-void draw_theme_card(SDL_Renderer* renderer, Rect r, Theme theme, bool selected,
-                     bool hovered, const Palette& p) {
+void draw_theme_card(SDL_Renderer* renderer, Rect r, Theme theme, bool selected, bool hovered,
+                     const Palette& p) {
   const Rgb8 outer = selected ? p.accent : (hovered ? p.line2 : p.line);
   round_frame(renderer, r, outer, p.panel, 8);
   const Rect preview = inset(r, 5);
@@ -802,13 +807,13 @@ void draw_avatar(SDL_Renderer* renderer, Rect r, const Palette& p) {
   fill(renderer, {r.x + 3 * unit, r.y + 5 * unit, 2 * unit, unit}, ink);
 }
 
-void draw_topbar(SDL_Renderer* renderer, const Layout& l, const UiState& state,
-                 const Palette& p) {
+void draw_topbar(SDL_Renderer* renderer, const Layout& l, const UiState& state, const Palette& p) {
   const bool home = state.view == View::Home;
   const Rgb8 white{255, 255, 255};
   const auto foreground = home ? white : p.text;
   draw_fox(renderer, l.brand.x, l.brand.y, 3);
-  if (l.width > 1100) text_left(renderer, "PlusMC", {94, 0, 136, 80}, 4, foreground);
+  if (l.width > 1100)
+    text_left(renderer, "PlusMC", {94, 0, 136, 80}, 4, foreground);
   const char* labels[] = {"Home", "Mods", "Settings"};
   for (int i = 0; i < 3; ++i) {
     const Rect r = l.nav[i];
@@ -818,7 +823,8 @@ void draw_topbar(SDL_Renderer* renderer, const Layout& l, const UiState& state,
     if (active || hot) {
       SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
       round_fill(renderer, r, white, 10, active ? 30 : 19);
-      if (active) round_fill(renderer, r, white, 10, 56, 1);
+      if (active)
+        round_fill(renderer, r, white, 10, 56, 1);
       SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
     }
     text_centred(renderer, labels[i], r, 2, ink);
@@ -829,23 +835,24 @@ void draw_topbar(SDL_Renderer* renderer, const Layout& l, const UiState& state,
       round_fill(renderer, l.activity, p.panel3, 10);
     for (int d = 0; d < 2; ++d) {
       for (int side : {-1, 1}) {
-        line(renderer, x, 32+d, x+side*4, 34+d, foreground);
-        line(renderer, x+side*4, 34+d, x+side*6, 37+d, foreground);
-        line(renderer, x+side*(6-d), 37, x+side*(6-d), 42, foreground);
-        line(renderer, x+side*6, 42+d, x+side*8, 45+d, foreground);
+        line(renderer, x, 32 + d, x + side * 4, 34 + d, foreground);
+        line(renderer, x + side * 4, 34 + d, x + side * 6, 37 + d, foreground);
+        line(renderer, x + side * (6 - d), 37, x + side * (6 - d), 42, foreground);
+        line(renderer, x + side * 6, 42 + d, x + side * 8, 45 + d, foreground);
       }
     }
-    fill(renderer, {x-8, 45, 17, 2}, foreground);
-    fill(renderer, {x-1, 30, 3, 3}, foreground);
-    round_fill(renderer, {x-2, 48, 5, 2}, foreground, 1);
-    if (state.status_error) circle_fill(renderer, x+8, 33, 4, p.warning);
+    fill(renderer, {x - 8, 45, 17, 2}, foreground);
+    fill(renderer, {x - 1, 30, 3, 3}, foreground);
+    round_fill(renderer, {x - 2, 48, 5, 2}, foreground, 1);
+    if (state.status_error)
+      circle_fill(renderer, x + 8, 33, 4, p.warning);
   }
   const Rect a = l.profile;
   if (state.profile_open || state.hovered == Action::Profile)
     round_fill(renderer, a, p.panel3, 10);
   draw_avatar(renderer, inset(a, 4), p);
-  circle_fill(renderer, a.x+34, 53, 6, p.bg);
-  circle_fill(renderer, a.x+34, 53, 4, account::current().valid() ? Rgb8{96, 215, 146} : p.muted);
+  circle_fill(renderer, a.x + 34, 53, 6, p.bg);
+  circle_fill(renderer, a.x + 34, 53, 4, account::current().valid() ? Rgb8{96, 215, 146} : p.muted);
 }
 
 void draw_section_title(SDL_Renderer* renderer, std::string_view title, int x, int y,
@@ -855,8 +862,7 @@ void draw_section_title(SDL_Renderer* renderer, std::string_view title, int x, i
 
 std::string trim_copy(std::string_view value) {
   std::size_t begin = 0;
-  while (begin < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[begin])) != 0)
+  while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0)
     ++begin;
   std::size_t end = value.size();
   while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0)
@@ -929,21 +935,25 @@ void draw_button(SDL_Renderer* renderer, Rect r, std::string_view label, ButtonS
   text_centred(renderer, fit_text(label, r.w - 16, 2), r, 2, ink);
 }
 
-void draw_home(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state,
-               Action hovered, const Palette& p) {
+void draw_home(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state, Action hovered,
+               const Palette& p) {
   draw_woodland(renderer, l.scene, state.settings.theme);
   const Rect b = l.play;
   const Rgb8 white{255, 255, 255};
   const Rgb8 shade{17, 14, 24};
-  text_left(renderer, "26.3", {b.x-2, b.y-104, 300, 62}, 5, white);
-  text_left(renderer, "PlusMC  ·  Native client", {b.x, b.y-40, 300, 26}, 2, white);
+  text_left(renderer, "26.3", {b.x - 2, b.y - 104, 300, 62}, 5, white);
+  text_left(renderer, "PlusMC  ·  Native client", {b.x, b.y - 40, 300, 26}, 2, white);
   const bool busy = state.operation != nullptr;
-  round_fill(renderer, b, busy ? p.panel3 : hovered == Action::LaunchClient ? p.accent_hi : p.accent, 10);
+  round_fill(renderer, b,
+             busy                              ? p.panel3
+             : hovered == Action::LaunchClient ? p.accent_hi
+                                               : p.accent,
+             10);
   text_centred(renderer, busy ? "Running" : "Play", b, 2, busy ? p.muted : p.accent_ink);
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
   round_fill(renderer, l.manage, white, 10, hovered == Action::NavSettings ? 64 : 32);
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
-  draw_sliders(renderer, l.manage.x+21, l.manage.y+21, white);
+  draw_sliders(renderer, l.manage.x + 21, l.manage.y + 21, white);
   for (int i = 0; i < 2; ++i) {
     const Rect r = l.landscapes[i];
     const auto theme = i == 0 ? Theme::Default : Theme::ShallowBlue;
@@ -952,13 +962,14 @@ void draw_home(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state
     draw_woodland(renderer, r, theme, true);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     for (int y = 0; y < r.h; ++y) {
-      const int opacity = std::clamp((y - r.h/3) * 260 / r.h, 0, 175);
+      const int opacity = std::clamp((y - r.h / 3) * 260 / r.h, 0, 175);
       SDL_SetRenderDrawColor(renderer, shade.r, shade.g, shade.b, opacity + (hot ? 36 : 0));
-      SDL_RenderLine(renderer, r.x, r.y+y, r.x+r.w-1, r.y+y);
+      SDL_RenderLine(renderer, r.x, r.y + y, r.x + r.w - 1, r.y + y);
     }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
     round_fill(renderer, r, selected ? p.accent : hot ? white : p.line2, 12, 255, selected ? 2 : 1);
-    text_left(renderer, i == 0 ? "Autumn" : "Twilight", {r.x+24, r.y+r.h-58, r.w-48, 46}, 4, white);
+    text_left(renderer, i == 0 ? "Autumn" : "Twilight", {r.x + 24, r.y + r.h - 58, r.w - 48, 46}, 4,
+              white);
   }
   const auto g = l.gallery;
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -967,7 +978,7 @@ void draw_home(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state
   SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
   for (int i = -1; i <= 1; ++i)
     for (int j = -1; j <= 1; ++j)
-      circle_fill(renderer, g.x+g.w/2+i*12, g.y+g.h/2+j*12, 3, white);
+      circle_fill(renderer, g.x + g.w / 2 + i * 12, g.y + g.h / 2 + j * 12, 3, white);
 }
 
 std::vector<RevisionInfo> server_revisions(const UiState& state, const ServerProfile& server) {
@@ -979,26 +990,32 @@ bool approval_pending_for(const UiState& state, const ServerProfile* server) {
          state.approval_server == server_key(*server);
 }
 
-void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state,
-                  Action hovered, const Palette& p) {
+void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state, Action hovered,
+                  const Palette& p) {
   const int x = kContentPadding;
   const ServerProfile* server = selected_server(state.servers);
   text(renderer, "Server mods", x, kTopbarHeight + 28, 4, p.text);
-  text(renderer, fit_text(server == nullptr ? "Select a server first."
-                                  : server->name + "   /   " + server_address(*server), l.scene.w, 2),
+  text(renderer,
+       fit_text(server == nullptr ? "Select a server first."
+                                  : server->name + "   /   " + server_address(*server),
+                l.scene.w, 2),
        x, kTopbarHeight + 66, 2, p.muted);
 
-  if (l.scene.h >= 30) draw_woodland(renderer,l.scene,state.settings.theme,true);
+  if (l.scene.h >= 30)
+    draw_woodland(renderer, l.scene, state.settings.theme, true);
   round_frame(renderer, l.card, p.line, p.panel, 14);
   text(renderer, "Signed mod pack", l.card.x + 20, l.card.y + 18, 2, p.accent);
   if (server == nullptr) {
     text(renderer, "Add a server in Play Multiplayer.", l.card.x + 20, l.card.y + 62, 2, p.quiet);
     return;
   }
-  const std::string active = active_revision(server_profile_path(state.settings.cache_path, *server));
+  const std::string active =
+      active_revision(server_profile_path(state.settings.cache_path, *server));
   const bool unknown = server->pack_id.empty() && server->last_status != "no-content";
-  const std::string pack_name = unknown ? "Check for mods" : server->pack_id.empty() ? "Vanilla profile"
-                                                        : server->pack_id + " " + server->pack_version;
+  const std::string pack_name = unknown ? "Check for mods"
+                                : server->pack_id.empty()
+                                    ? "Vanilla profile"
+                                    : server->pack_id + " " + server->pack_version;
   text(renderer, fit_text(pack_name, l.card.w - 40, 3), l.card.x + 20, l.card.y + 50, 3, p.text);
   const bool approval = approval_pending_for(state, server);
   std::string state_text;
@@ -1007,7 +1024,9 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
   else if (approval)
     state_text = "Trust change requires approval: " + state.approval_reason;
   else if (active.empty())
-    state_text = unknown ? "Check this server to see which mods are available." : server->pack_id.empty() ? "No content pack advertised" : "Not installed";
+    state_text = unknown                   ? "Check this server to see which mods are available."
+                 : server->pack_id.empty() ? "No content pack advertised"
+                                           : "Not installed";
   else if (!server->pack_sha256.empty() && active != server->pack_sha256)
     state_text = "Update available · " + short_hash(server->pack_sha256);
   else
@@ -1031,12 +1050,15 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
                        std::to_string(count - 1) + " more)";
     }
   }
-  const std::string values[] = {
-      active.empty() ? "Vanilla (no active pack)" : short_hash(active),
-      unknown ? "Unknown" : server->pack_sha256.empty() ? "Nothing advertised" : short_hash(server->pack_sha256),
-      unknown ? "Unknown" : server->pack_id.empty() ? "No pack" : (server->pack_required ? "Required" : "Optional"),
-      signer_display,
-      server_address(*server)};
+  const std::string values[] = {active.empty() ? "Vanilla (no active pack)" : short_hash(active),
+                                unknown                       ? "Unknown"
+                                : server->pack_sha256.empty() ? "Nothing advertised"
+                                                              : short_hash(server->pack_sha256),
+                                unknown ? "Unknown"
+                                : server->pack_id.empty()
+                                    ? "No pack"
+                                    : (server->pack_required ? "Required" : "Optional"),
+                                signer_display, server_address(*server)};
   for (int i = 0; i < 5; ++i) {
     const int y = l.card.y + 132 + i * 22;
     text(renderer, labels[i], l.card.x + 20, y, 1, p.quiet);
@@ -1058,11 +1080,11 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
        server->catalog.empty() ? p.quiet : p.muted);
   draw_button(renderer, l.content_catalog_key, "Root key", ButtonStyle::Secondary, true,
               hovered == Action::CatalogKey, p);
-  const auto catalog_key_name = server->catalog_key.empty()
-                                    ? std::string("Catalog root key not configured")
-                                    : std::filesystem::path(server->catalog_key).filename().string();
-  text(renderer, fit_text(catalog_key_name, l.card.w - 148, 1), l.card.x + 136,
-       l.card.y + 315, 1, server->catalog_key.empty() ? p.quiet : p.muted);
+  const auto catalog_key_name =
+      server->catalog_key.empty() ? std::string("Catalog root key not configured")
+                                  : std::filesystem::path(server->catalog_key).filename().string();
+  text(renderer, fit_text(catalog_key_name, l.card.w - 148, 1), l.card.x + 136, l.card.y + 315, 1,
+       server->catalog_key.empty() ? p.quiet : p.muted);
   if (approval) {
     draw_button(renderer, l.content_approve, "Approve change", ButtonStyle::Primary, true,
                 hovered == Action::ApproveTrustChange, p);
@@ -1072,13 +1094,15 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
     draw_button(renderer, l.content_check, "Check", ButtonStyle::Secondary, true,
                 hovered == Action::Check, p);
     draw_button(renderer, l.content_install, active.empty() ? "Install" : "Update",
-                ButtonStyle::Secondary, !server->pack_sha256.empty() && active != server->pack_sha256,
+                ButtonStyle::Secondary,
+                !server->pack_sha256.empty() && active != server->pack_sha256,
                 hovered == Action::Install, p);
   }
 
   round_frame(renderer, l.revisions, p.line, p.panel, 14);
   text(renderer, "Installed revisions", l.revisions.x + 18, l.revisions.y + 18, 2, p.text);
-  text(renderer, "Latest first · This server only", l.revisions.x + 18, l.revisions.y + 42, 1, p.quiet);
+  text(renderer, "Latest first · This server only", l.revisions.x + 18, l.revisions.y + 42, 1,
+       p.quiet);
   const std::vector<RevisionInfo> revisions = server_revisions(state, *server);
   if (revisions.empty()) {
     text(renderer, "No verified revisions yet.", l.revisions.x + 18, l.revisions.y + 78, 1,
@@ -1088,46 +1112,43 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
     for (auto it = revisions.rbegin(); it != revisions.rend() && index < 5; ++it, ++index) {
       const int y = l.revisions.y + 70 + index * 42;
       if (it->active) {
-        round_fill(renderer, Rect{l.revisions.x + 12, y - 4, l.revisions.w - 24, 34}, p.selected, 5);
+        round_fill(renderer, Rect{l.revisions.x + 12, y - 4, l.revisions.w - 24, 34}, p.selected,
+                   5);
         fill(renderer, Rect{l.revisions.x + 12, y + 3, 2, 20}, p.accent);
       }
       text(renderer, short_hash(it->sha256), l.revisions.x + 24, y + 2, 1, p.text);
-      text(renderer, it->active ? "active now" : relative_time(it->modified_at),
-           l.revisions.x + 24, y + 18, 1, it->active ? p.accent : p.quiet);
+      text(renderer, it->active ? "active now" : relative_time(it->modified_at), l.revisions.x + 24,
+           y + 18, 1, it->active ? p.accent : p.quiet);
     }
   }
   draw_button(renderer, l.content_rollback, "Roll back", ButtonStyle::Quiet,
-              !active.empty() && revisions.size() > 1,
-              hovered == Action::Rollback, p);
+              !active.empty() && revisions.size() > 1, hovered == Action::Rollback, p);
   draw_button(renderer, l.content_remove, "Remove", ButtonStyle::Quiet, !revisions.empty(),
               hovered == Action::RemovePack, p);
 }
 
-void draw_settings(SDL_Renderer* renderer, const Layout& l, const UiState& state,
-                   Action hovered, const Palette& p) {
+void draw_settings(SDL_Renderer* renderer, const Layout& l, const UiState& state, Action hovered,
+                   const Palette& p) {
   const int x = l.control_x;
   const int right = l.client_input.x;
-  const int span = l.content_right-right+22;
-  round_frame(renderer,{x-22,l.appearance_y-20,kControlWidth+44,376},p.line,p.panel,14);
-  round_frame(renderer,{right-22,l.client_y-20,span,220},p.line,p.panel,14);
-  round_frame(renderer,{right-22,l.storage_y-20,span,138},p.line,p.panel,14);
+  const int span = l.content_right - right + 22;
+  round_frame(renderer, {x - 22, l.appearance_y - 20, kControlWidth + 44, 376}, p.line, p.panel,
+              14);
+  round_frame(renderer, {right - 22, l.client_y - 20, span, 220}, p.line, p.panel, 14);
+  round_frame(renderer, {right - 22, l.storage_y - 20, span, 138}, p.line, p.panel, 14);
   text(renderer, "Settings", l.content_x, l.title_y, 4, p.text);
-  text(renderer, "Changes are saved on this device.", l.content_x, l.title_y + 38, 2,
-       p.muted);
+  text(renderer, "Changes are saved on this device.", l.content_x, l.title_y + 38, 2, p.muted);
 
   draw_section_title(renderer, "Appearance", x, l.appearance_y, p);
-  text_left(renderer, "Theme", Rect{x, l.theme_y-36, 340, 32}, 2, p.text);
-  draw_theme_card(renderer, l.theme[0], Theme::Default,
-                  state.settings.theme == Theme::Default, hovered == Action::ThemeDefault, p);
+  text_left(renderer, "Theme", Rect{x, l.theme_y - 36, 340, 32}, 2, p.text);
+  draw_theme_card(renderer, l.theme[0], Theme::Default, state.settings.theme == Theme::Default,
+                  hovered == Action::ThemeDefault, p);
   draw_theme_card(renderer, l.theme[1], Theme::ShallowBlue,
-                  state.settings.theme == Theme::ShallowBlue,
-                  hovered == Action::ThemeShallow, p);
+                  state.settings.theme == Theme::ShallowBlue, hovered == Action::ThemeShallow, p);
 
-  text_left(renderer, "Accent", Rect{x, l.accent_y-36, 340, kRowHeight}, 2,
-            p.text);
+  text_left(renderer, "Accent", Rect{x, l.accent_y - 36, 340, kRowHeight}, 2, p.text);
   const std::string accent = effective_accent(state.settings);
-  static constexpr const char* kPresets[] = {"#e58a61", "#d9a441", "#88a86a", "#6fc6d8",
-                                             "#b49ad9"};
+  static constexpr const char* kPresets[] = {"#e58a61", "#d9a441", "#88a86a", "#6fc6d8", "#b49ad9"};
   for (int i = 0; i < 5; ++i) {
     const Rect sw = l.swatch[i];
     const int cx = sw.x + sw.w / 2;
@@ -1139,8 +1160,8 @@ void draw_settings(SDL_Renderer* renderer, const Layout& l, const UiState& state
       circle_frame(renderer, cx, cy, 12, p.line2);
   }
   const bool accent_focused = state.focus == Field::AccentHex;
-  draw_text_field(renderer, l.accent_hex,
-                  upper_hex(accent_focused ? state.accent_buffer : accent), accent_focused, p);
+  draw_text_field(renderer, l.accent_hex, upper_hex(accent_focused ? state.accent_buffer : accent),
+                  accent_focused, p);
   if (!state.settings.accent.empty()) {
     const bool reset_hovered = hovered == Action::AccentReset;
     round_frame(renderer, l.accent_reset, reset_hovered ? p.line2 : p.line,
@@ -1149,33 +1170,35 @@ void draw_settings(SDL_Renderer* renderer, const Layout& l, const UiState& state
   }
 
   draw_section_title(renderer, "Client", right, l.client_y, p);
-  text(renderer,"Client executable",right,l.client_input.y-26,2,p.muted);
+  text(renderer, "Client executable", right, l.client_input.y - 26, 2, p.muted);
   draw_path_field(renderer, l.client_input, l.client_browse,
                   state.focus == Field::ClientPath
                       ? std::string_view(state.settings.client_executable)
                       : std::string_view(display_path(state.settings.client_executable)),
                   state.focus == Field::ClientPath, hovered == Action::ClientBrowse, p);
-  text(renderer,"Offline name",right,l.name_input.y-26,2,p.muted);
+  text(renderer, "Offline name", right, l.name_input.y - 26, 2, p.muted);
   draw_text_field(renderer, l.name_input, state.settings.offline_name,
                   state.focus == Field::OfflineName, p);
 
   draw_section_title(renderer, "Storage", right, l.storage_y, p);
-  text(renderer,"Server mod folder",right,l.cache_input.y-26,2,p.muted);
+  text(renderer, "Server mod folder", right, l.cache_input.y - 26, 2, p.muted);
   draw_path_field(renderer, l.cache_input, l.cache_browse,
                   state.focus == Field::CachePath
                       ? std::string_view(state.settings.cache_path)
                       : std::string_view(display_path(state.settings.cache_path)),
                   state.focus == Field::CachePath, hovered == Action::CacheBrowse, p);
-  text(renderer, "Minecraft resources stay in your game installation.", x, l.height - 56, 1, p.quiet);
+  text(renderer, "Minecraft resources stay in your game installation.", x, l.height - 56, 1,
+       p.quiet);
 }
 
 void draw_status_footer(SDL_Renderer* renderer, const Layout& l, const UiState& state,
                         const Palette& p) {
-  const std::string left = state.operation ? state.operation_label
-                                           : (state.status.empty() ? "" : state.status);
+  const std::string left =
+      state.operation ? state.operation_label : (state.status.empty() ? "" : state.status);
   if (!left.empty()) {
-    text(renderer, fit_text(left, l.content_right - l.content_x - (state.view == View::Home ? 0 : 260), 1), l.content_x,
-         l.height - 28, 1, state.status_error ? p.warning : p.quiet);
+    text(renderer,
+         fit_text(left, l.content_right - l.content_x - (state.view == View::Home ? 0 : 260), 1),
+         l.content_x, l.height - 28, 1, state.status_error ? p.warning : p.quiet);
   }
   std::string right;
   if (state.view == View::Settings)
@@ -1193,25 +1216,25 @@ void draw_ui(SDL_Renderer* renderer, const Layout& l, const UiState& state) {
   fill(renderer, Rect{0, 0, l.width, l.height}, p.app);
   const WorkLayout work = make_work_layout(state.view, l.width, l.height);
   switch (state.view) {
-    case View::Home:
-      draw_home(renderer, work, state, state.hovered, p);
-      break;
-    case View::Content:
-      draw_content(renderer, work, state, state.hovered, p);
-      break;
-    case View::Settings:
-      draw_settings(renderer, l, state, state.hovered, p);
-      break;
+  case View::Home:
+    draw_home(renderer, work, state, state.hovered, p);
+    break;
+  case View::Content:
+    draw_content(renderer, work, state, state.hovered, p);
+    break;
+  case View::Settings:
+    draw_settings(renderer, l, state, state.hovered, p);
+    break;
   }
   draw_topbar(renderer, l, state, p);
   draw_status_footer(renderer, l, state, p);
   if (state.activity_open) {
     const Rect a{l.account.x, l.account.y, l.account.w, 106};
     round_frame(renderer, a, p.line2, p.panel, 14);
-    text(renderer, "Activity", a.x+18, a.y+15, 3, p.text);
+    text(renderer, "Activity", a.x + 18, a.y + 15, 3, p.text);
     const auto latest = state.operation ? state.operation_label : state.status;
-    text(renderer, fit_text(latest.empty() ? "No new notifications" : latest, a.w-36, 2),
-         a.x+18, a.y+58, 2, state.status_error ? p.warning : p.muted);
+    text(renderer, fit_text(latest.empty() ? "No new notifications" : latest, a.w - 36, 2),
+         a.x + 18, a.y + 58, 2, state.status_error ? p.warning : p.muted);
   }
   if (state.profile_open) {
     const auto a = l.account;
@@ -1219,24 +1242,36 @@ void draw_ui(SDL_Renderer* renderer, const Layout& l, const UiState& state) {
     const auto& profile = account::current();
     const bool online = profile.valid();
     const bool pending = state.login.has_value();
-    text(renderer, pending ? "Microsoft sign-in" : "Player profile", a.x+17, a.y+15, 3, p.text);
+    text(renderer, pending ? "Microsoft sign-in" : "Player profile", a.x + 17, a.y + 15, 3, p.text);
     const auto& name = online ? profile.name : state.settings.offline_name;
-    const auto title = pending ? (state.login->code.empty() ? std::string("Getting a code...") : state.login->code) : name;
-    text(renderer, fit_text(title, 275, 2), a.x+17, a.y+45, 2, p.text);
-    const auto detail = !state.login_error.empty() ? state.login_error : pending ?
-        (state.login->code.empty() ? "Contacting Microsoft..." : "Enter at " + state.login->verification_uri.substr(8)) :
-        online ? "Online   /   Minecraft Java Edition" : "Offline";
-    text(renderer, fit_text(detail, 278, 1), a.x+17, a.y+67, 1, state.login_error.empty() ? p.muted : p.warning);
+    const auto title =
+        pending ? (state.login->code.empty() ? std::string("Getting a code...") : state.login->code)
+                : name;
+    text(renderer, fit_text(title, 275, 2), a.x + 17, a.y + 45, 2, p.text);
+    const auto detail = !state.login_error.empty() ? state.login_error
+                        : pending                  ? (state.login->code.empty()
+                                                          ? "Contacting Microsoft..."
+                                                          : "Enter at " + state.login->verification_uri.substr(8))
+                        : online                   ? "Online   /   Minecraft Java Edition"
+                                                   : "Offline";
+    text(renderer, fit_text(detail, 278, 1), a.x + 17, a.y + 67, 1,
+         state.login_error.empty() ? p.muted : p.warning);
     if (pending)
-      draw_button(renderer, l.edit_name, "Open Microsoft sign-in", ButtonStyle::Secondary, !state.login->code.empty(), state.hovered == Action::EditName, p);
+      draw_button(renderer, l.edit_name, "Open Microsoft sign-in", ButtonStyle::Secondary,
+                  !state.login->code.empty(), state.hovered == Action::EditName, p);
     else if (online)
       text_left(renderer, "Signed in for this session", l.edit_name, 2, p.muted);
     else if (state.focus == Field::OfflineName)
       draw_text_field(renderer, l.edit_name, state.settings.offline_name, true, p);
     else
-      draw_button(renderer, l.edit_name, "Edit offline name", ButtonStyle::Secondary, true, state.hovered == Action::EditName, p);
-    draw_button(renderer, l.signin, pending ? "Cancel sign-in" : online ? "Sign out" : "Sign in with Microsoft",
-                ButtonStyle::Primary, !state.operation && (pending || !state.login_task.valid()), state.hovered == Action::SignIn, p);
+      draw_button(renderer, l.edit_name, "Edit offline name", ButtonStyle::Secondary, true,
+                  state.hovered == Action::EditName, p);
+    draw_button(renderer, l.signin,
+                pending  ? "Cancel sign-in"
+                : online ? "Sign out"
+                         : "Sign in with Microsoft",
+                ButtonStyle::Primary, !state.operation && (pending || !state.login_task.valid()),
+                state.hovered == Action::SignIn, p);
   }
 }
 
@@ -1267,17 +1302,17 @@ void save(UiState* state) {
 
 std::string* focused_text(UiState* state) {
   switch (state->focus) {
-    case Field::ClientPath:
-      return &state->settings.client_executable;
-    case Field::OfflineName:
-      return &state->settings.offline_name;
-    case Field::CachePath:
-      return &state->settings.cache_path;
-    case Field::AccentHex:
-      return &state->accent_buffer;
-    case Field::None:
-    default:
-      return nullptr;
+  case Field::ClientPath:
+    return &state->settings.client_executable;
+  case Field::OfflineName:
+    return &state->settings.offline_name;
+  case Field::CachePath:
+    return &state->settings.cache_path;
+  case Field::AccentHex:
+    return &state->accent_buffer;
+  case Field::None:
+  default:
+    return nullptr;
   }
 }
 
@@ -1356,7 +1391,8 @@ void cancel_field(UiState* state) {
 }
 
 bool persist_servers(UiState* state) {
-  if (state->temporary_server) return true;
+  if (state->temporary_server)
+    return true;
   std::string error;
   if (!save_servers(state->servers_path, state->servers, &error)) {
     state->status = std::move(error);
@@ -1414,7 +1450,8 @@ std::string resolve_tool(const UiState& state, std::string_view configured) {
 }
 
 std::string core_player_name(const UiState& state) {
-  if (account::current().valid()) return account::current().name;
+  if (account::current().valid())
+    return account::current().name;
   std::string name = trim_copy(state.settings.offline_name);
   if (name.empty())
     name = "Alex";
@@ -1424,13 +1461,18 @@ std::string core_player_name(const UiState& state) {
 }
 
 std::vector<std::string> core_join_command(const UiState& state, const ServerProfile& server) {
-  const std::string cache = state.settings.cache_path.empty()
-                                ? default_cache_path().string()
-                                : state.settings.cache_path;
-  std::vector<std::string> command = {
-      resolve_tool(state, "plusmc-launch"), "--host", server.host,
-      "--port", std::to_string(server.port), "--name", core_player_name(state),
-      "--cache", cache, "--json"};
+  const std::string cache =
+      state.settings.cache_path.empty() ? default_cache_path().string() : state.settings.cache_path;
+  std::vector<std::string> command = {resolve_tool(state, "plusmc-launch"),
+                                      "--host",
+                                      server.host,
+                                      "--port",
+                                      std::to_string(server.port),
+                                      "--name",
+                                      core_player_name(state),
+                                      "--cache",
+                                      cache,
+                                      "--json"};
   if (!server.catalog.empty())
     command.insert(command.end(), {"--catalog", server.catalog});
   if (!server.catalog_key.empty())
@@ -1445,11 +1487,13 @@ struct CommandResult {
 
 SDL_Process* start_command(const std::vector<std::string>& command, int profiles = 0) {
   const auto record = profiles ? account::current().record() : std::string{};
-  if (profiles && record.empty()) return nullptr;
+  if (profiles && record.empty())
+    return nullptr;
   std::vector<const char*> args;
   for (const auto& arg : command)
     args.push_back(arg.c_str());
-  if (profiles) args.push_back("--online-stdin");
+  if (profiles)
+    args.push_back("--online-stdin");
   args.push_back(nullptr);
   const SDL_PropertiesID properties = SDL_CreateProperties();
   SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args.data());
@@ -1466,12 +1510,15 @@ SDL_Process* start_command(const std::vector<std::string>& command, int profiles
     size_t sent = 0;
     const auto deadline = SDL_GetTicks() + 1000;
     while (input && sent < data.size() && SDL_GetTicks() < deadline) {
-      auto n = SDL_WriteIO(input, data.data()+sent, data.size()-sent);
-      if (!n && SDL_GetIOStatus(input) != SDL_IO_STATUS_NOT_READY) break;
-      if (!n) SDL_Delay(1);
+      auto n = SDL_WriteIO(input, data.data() + sent, data.size() - sent);
+      if (!n && SDL_GetIOStatus(input) != SDL_IO_STATUS_NOT_READY)
+        break;
+      if (!n)
+        SDL_Delay(1);
       sent += n;
     }
-    if (input) SDL_CloseIO(input);
+    if (input)
+      SDL_CloseIO(input);
     if (sent != data.size()) {
       SDL_KillProcess(process, true);
       SDL_DestroyProcess(process);
@@ -1562,9 +1609,9 @@ std::string report_error(const CommandResult& result, const std::optional<pj::J>
     if (!trimmed.empty())
       return fit_text(trimmed, 220, 1);
   }
-  return result.exit_code == 127 ? "the launcher engine was not found"
-                                 : "the launcher engine reported exit code " +
-                                       std::to_string(result.exit_code);
+  return result.exit_code == 127
+             ? "the launcher engine was not found"
+             : "the launcher engine reported exit code " + std::to_string(result.exit_code);
 }
 
 void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
@@ -1587,9 +1634,9 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
       const std::filesystem::path path(resolve_tool(*state, expected));
       std::error_code ec;
       return !state->program_path.empty() && path.is_absolute() &&
-          path.parent_path() == state->program_path.parent_path() &&
-          std::filesystem::is_regular_file(path, ec) && !std::filesystem::is_symlink(path, ec) &&
-          !ec && resolve_tool(*state, executable) == path.string();
+             path.parent_path() == state->program_path.parent_path() &&
+             std::filesystem::is_regular_file(path, ec) && !std::filesystem::is_symlink(path, ec) &&
+             !ec && resolve_tool(*state, executable) == path.string();
     };
     if ((launches_client && !bundled(state->settings.client_executable, "plusmc-client")) ||
         (kind != OperationKind::Client && !bundled("plusmc-launch", "plusmc-launch"))) {
@@ -1602,7 +1649,8 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
     auto operation = std::make_unique<Operation>();
     operation->kind = kind;
     std::vector<std::string> args{resolve_tool(*state, state->settings.client_executable),
-        "--window", "--launcher-menu", "--name", core_player_name(*state)};
+                                  "--window", "--launcher-menu", "--name",
+                                  core_player_name(*state)};
     if (!state->settings_path.empty())
       args.insert(args.end(), {"--launcher-settings", state->settings_path.string()});
     operation->process = start_command(args, online ? 1 : 0);
@@ -1612,7 +1660,8 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
       return;
     }
     state->operation = std::move(operation);
-    if (state->window) SDL_HideWindow(state->window);
+    if (state->window)
+      SDL_HideWindow(state->window);
     state->operation_label = "Client running";
     state->status.clear();
     state->status_error = false;
@@ -1653,45 +1702,48 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
     command.insert(command.end(), {"--key", server->author_key});
   std::string label;
   switch (kind) {
-    case OperationKind::Client: return; // Launched without a server above.
-    case OperationKind::Probe:
-      command.insert(command.end(), {"--inspect", "--timeout", "5000"});
-      label = "Checking " + server->name + "...";
-      break;
-    case OperationKind::Install:
+  case OperationKind::Client:
+    return; // Launched without a server above.
+  case OperationKind::Probe:
+    command.insert(command.end(), {"--inspect", "--timeout", "5000"});
+    label = "Checking " + server->name + "...";
+    break;
+  case OperationKind::Install:
+    command.insert(command.end(), {"--accept", "--expect-revision", server->pack_sha256});
+    if (approve_trust_change)
+      command.push_back("--approve-trust-change");
+    label = "Installing content for " + server->name + "...";
+    break;
+  case OperationKind::Play: {
+    const std::string client = resolve_tool(*state, state->settings.client_executable);
+    if (vanilla)
+      command.push_back("--vanilla");
+    else {
       command.insert(command.end(), {"--accept", "--expect-revision", server->pack_sha256});
       if (approve_trust_change)
         command.push_back("--approve-trust-change");
-      label = "Installing content for " + server->name + "...";
-      break;
-    case OperationKind::Play: {
-      const std::string client = resolve_tool(*state, state->settings.client_executable);
-      if (vanilla)
-        command.push_back("--vanilla");
-      else {
-        command.insert(command.end(), {"--accept", "--expect-revision", server->pack_sha256});
-        if (approve_trust_change)
-          command.push_back("--approve-trust-change");
-      }
-      command.insert(command.end(), {"--launch", client, "--launch-arg", "--window",
-                                     "--launch-arg", "--world", "--launch-arg", "--name",
-                                     "--launch-arg", core_player_name(*state)});
-      label = "Playing " + server->name + "...";
-      break;
     }
-    case OperationKind::Rollback:
-      command.push_back("--rollback");
-      label = "Rolling back " + server->name + "...";
-      break;
-    case OperationKind::RemovePack:
-      command.push_back("--remove");
-      label = "Removing the active revision...";
-      break;
+    command.insert(command.end(),
+                   {"--launch", client, "--launch-arg", "--window", "--launch-arg", "--world",
+                    "--launch-arg", "--name", "--launch-arg", core_player_name(*state)});
+    label = "Playing " + server->name + "...";
+    break;
+  }
+  case OperationKind::Rollback:
+    command.push_back("--rollback");
+    label = "Rolling back " + server->name + "...";
+    break;
+  case OperationKind::RemovePack:
+    command.push_back("--remove");
+    label = "Removing the active revision...";
+    break;
   }
 
   auto operation = std::make_unique<Operation>();
-  const bool connects = kind == OperationKind::Probe || kind == OperationKind::Install || kind == OperationKind::Play;
-  operation->process = start_command(command, online && connects ? (kind == OperationKind::Play ? 2 : 1) : 0);
+  const bool connects =
+      kind == OperationKind::Probe || kind == OperationKind::Install || kind == OperationKind::Play;
+  operation->process =
+      start_command(command, online && connects ? (kind == OperationKind::Play ? 2 : 1) : 0);
   if (!operation->process) {
     state->status = std::string("Cannot start the launcher engine. ") + SDL_GetError();
     state->status_error = true;
@@ -1720,18 +1772,21 @@ void poll_operation(UiState* state) {
   state->operation.reset();
   state->operation_label.clear();
   if (kind == OperationKind::Client) {
-    if (result.output.find("plusmc-client: signed out") != std::string::npos) account::current() = {};
+    if (result.output.find("plusmc-client: signed out") != std::string::npos)
+      account::current() = {};
     state->raise_window = true;
     state->status_error = exit_code != 0;
     state->status.clear();
     if (state->status_error) {
       state->status = result.output.find("--prepare-assets") != std::string::npos
-          ? "Minecraft resources unavailable. Check your installation and run plusmc-client --prepare-assets."
-          : "Could not open the client. " + trim_copy(result.output);
+                          ? "Minecraft resources unavailable. Check your installation and run "
+                            "plusmc-client --prepare-assets."
+                          : "Could not open the client. " + trim_copy(result.output);
     } else if (!state->settings_path.empty()) {
       std::string error;
       Settings preferences;
-      if (load_settings(state->settings_path, &preferences, &error)) state->settings = std::move(preferences);
+      if (load_settings(state->settings_path, &preferences, &error))
+        state->settings = std::move(preferences);
       ServerStore updated;
       if (load_servers(state->servers_path, &updated, &error))
         state->servers = std::move(updated);
@@ -1769,7 +1824,8 @@ void poll_operation(UiState* state) {
       state->approval_pending = false;
       state->approval_server.clear();
       state->approval_reason.clear();
-      state->status = server->pack_id.empty() ? "Content check completed." : "Content pack is available.";
+      state->status =
+          server->pack_id.empty() ? "Content check completed." : "Content pack is available.";
       state->status_error = false;
     } else if (report && report_bool(*report, "ok") && !report_bool(*report, "offered")) {
       server->last_status = "no-content";
@@ -1838,9 +1894,10 @@ void poll_operation(UiState* state) {
   } else if (kind == OperationKind::Play) {
     const bool launched = report && report_bool(*report, "launched");
     if (launched) {
-      const int client_exit = report->find("exit_code") != nullptr && report->find("exit_code")->is_number()
-                                  ? static_cast<int>(report->find("exit_code")->as_int())
-                                  : exit_code;
+      const int client_exit =
+          report->find("exit_code") != nullptr && report->find("exit_code")->is_number()
+              ? static_cast<int>(report->find("exit_code")->as_int())
+              : exit_code;
       server->last_status = server->pack_sha256.empty() ? "no-content" : "online";
       if (client_exit == 0) {
         server->last_error.clear();
@@ -1955,14 +2012,14 @@ void open_dialog(UiState* state, SDL_Window* window, DialogTarget target) {
     return;
   state->dialog = target;
   state->dialog_server = server ? server_key(*server) : std::string{};
-  state->status = target == DialogTarget::AuthorKey ? "Choose a trusted author public key..."
-                  : target == DialogTarget::Catalog ? "Choose a signed catalog file..."
+  state->status = target == DialogTarget::AuthorKey    ? "Choose a trusted author public key..."
+                  : target == DialogTarget::Catalog    ? "Choose a signed catalog file..."
                   : target == DialogTarget::CatalogKey ? "Choose a catalog root public key..."
-                  : target == DialogTarget::Client ? "Choose a client executable..."
-                                                    : "Choose a cache folder...";
+                  : target == DialogTarget::Client     ? "Choose a client executable..."
+                                                       : "Choose a cache folder...";
   state->status_error = false;
-  const std::string initial = target == DialogTarget::AuthorKey ? server->author_key
-                              : target == DialogTarget::Catalog ? server->catalog
+  const std::string initial = target == DialogTarget::AuthorKey    ? server->author_key
+                              : target == DialogTarget::Catalog    ? server->catalog
                               : target == DialogTarget::CatalogKey ? server->catalog_key
                               : target == DialogTarget::Client ? state->settings.client_executable
                                                                : state->settings.cache_path;
@@ -2038,9 +2095,11 @@ bool poll_login(UiState* state) {
     return true;
   }
   if (state->login_task.valid()) {
-    if (state->login_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    if (state->login_task.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      return false;
     auto result = state->login_task.get();
-    if (!state->login) return true; // Cancelled while the request was running.
+    if (!state->login)
+      return true; // Cancelled while the request was running.
     if (!result.error.empty() || result.profile.valid()) {
       state->login_error = result.error;
       profile = std::move(result.profile);
@@ -2049,17 +2108,19 @@ bool poll_login(UiState* state) {
       const bool first = state->login->code.empty();
       state->next_poll = SDL_GetTicks() + 1000ULL * result.interval;
       state->login = std::move(result);
-      if (first) SDL_OpenURL(state->login->verification_uri.c_str());
+      if (first)
+        SDL_OpenURL(state->login->verification_uri.c_str());
     }
     return true;
   }
-  if (state->login && !state->login->device.empty() && state->login->deadline <= std::time(nullptr)) {
+  if (state->login && !state->login->device.empty() &&
+      state->login->deadline <= std::time(nullptr)) {
     state->cancel_login();
     state->login_error = "Code expired. Sign in again.";
     return true;
   }
   if (state->login && SDL_GetTicks() >= state->next_poll) {
-    state->login_task = std::async(std::launch::async, [login=*state->login]() mutable {
+    state->login_task = std::async(std::launch::async, [login = *state->login]() mutable {
       login.step();
       return login;
     });
@@ -2074,15 +2135,18 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
     return;
   }
   if (action == Action::Activity) {
-    if (commit_field(state)) state->activity_open = !state->activity_open;
+    if (commit_field(state))
+      state->activity_open = !state->activity_open;
     return;
   }
   if (action == Action::Profile) {
-    if (commit_field(state)) state->profile_open = !state->profile_open;
+    if (commit_field(state))
+      state->profile_open = !state->profile_open;
     return;
   }
   if (action == Action::SignIn) {
-    if (state->operation || !commit_field(state)) return;
+    if (state->operation || !commit_field(state))
+      return;
     state->login_error.clear();
     if (state->login) {
       state->cancel_login();
@@ -2090,11 +2154,13 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
       account::current() = {};
     } else if (!state->login_task.valid()) {
       auto id = account::application_id();
-      if (id.empty()) id = state->settings.microsoft_client_id;
+      if (id.empty())
+        id = state->settings.microsoft_client_id;
       if (id.empty()) {
         state->login_error = "Online sign-in isn't set up in this build.";
         state->status_error = true;
-        state->status = "Set PLUSMC_MICROSOFT_CLIENT_ID to the registered PlusMC app ID, then reopen the launcher.";
+        state->status = "Set PLUSMC_MICROSOFT_CLIENT_ID to the registered PlusMC app ID, then "
+                        "reopen the launcher.";
         return;
       }
       state->status.clear();
@@ -2107,13 +2173,17 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
   }
   if (action == Action::EditName) {
     if (state->login) {
-      if (!state->login->code.empty()) SDL_OpenURL(state->login->verification_uri.c_str());
+      if (!state->login->code.empty())
+        SDL_OpenURL(state->login->verification_uri.c_str());
       return;
     }
-    if (account::current().valid()) return;
+    if (account::current().valid())
+      return;
     state->login_error.clear();
-    if (state->focus == Field::OfflineName) commit_field(state);
-    else begin_field(state, Field::OfflineName);
+    if (state->focus == Field::OfflineName)
+      commit_field(state);
+    else
+      begin_field(state, Field::OfflineName);
     return;
   }
   if (action == Action::NavHome) {
@@ -2179,22 +2249,23 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
     if (revisions.empty())
       return;
     if (action == Action::Rollback &&
-        (revisions.size() < 2 || std::none_of(revisions.begin(), revisions.end(),
-                                              [](const auto& r) { return r.active; })))
+        (revisions.size() < 2 ||
+         std::none_of(revisions.begin(), revisions.end(), [](const auto& r) { return r.active; })))
       return;
-    start_operation(state, action == Action::Rollback ? OperationKind::Rollback
-                                                     : OperationKind::RemovePack, server);
+    start_operation(
+        state, action == Action::Rollback ? OperationKind::Rollback : OperationKind::RemovePack,
+        server);
     return;
   }
   if (action == Action::ThemeDefault || action == Action::ThemeShallow) {
     if (!commit_field(state))
       return;
-    state->settings.theme =
-        action == Action::ThemeShallow ? Theme::ShallowBlue : Theme::Default;
+    state->settings.theme = action == Action::ThemeShallow ? Theme::ShallowBlue : Theme::Default;
     save(state);
     return;
   }
-  if (state->view != View::Settings) return;
+  if (state->view != View::Settings)
+    return;
   int accent_index = 0;
   if (accent_action(action, &accent_index)) {
     static constexpr const char* presets[] = {"#e58a61", "#d9a441", "#88a86a", "#6fc6d8",
@@ -2215,26 +2286,26 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
     return;
   }
   switch (action) {
-    case Action::ClientPath:
-      begin_field(state, Field::ClientPath);
-      break;
-    case Action::OfflineName:
-      begin_field(state, Field::OfflineName);
-      break;
-    case Action::CachePath:
-      begin_field(state, Field::CachePath);
-      break;
-    case Action::AccentHex:
-      begin_field(state, Field::AccentHex);
-      break;
-    case Action::ClientBrowse:
-      open_dialog(state, window, DialogTarget::Client);
-      break;
-    case Action::CacheBrowse:
-      open_dialog(state, window, DialogTarget::Cache);
-      break;
-    default:
-      break;
+  case Action::ClientPath:
+    begin_field(state, Field::ClientPath);
+    break;
+  case Action::OfflineName:
+    begin_field(state, Field::OfflineName);
+    break;
+  case Action::CachePath:
+    begin_field(state, Field::CachePath);
+    break;
+  case Action::AccentHex:
+    begin_field(state, Field::AccentHex);
+    break;
+  case Action::ClientBrowse:
+    open_dialog(state, window, DialogTarget::Client);
+    break;
+  case Action::CacheBrowse:
+    open_dialog(state, window, DialogTarget::Cache);
+    break;
+  default:
+    break;
   }
 }
 
@@ -2245,8 +2316,7 @@ void handle_text_input(UiState* state, std::string_view input) {
     for (const char ch : input) {
       if (state->accent_buffer.size() >= 7)
         break;
-      if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
-          (ch >= 'A' && ch <= 'F') ||
+      if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') ||
           (ch == '#' && state->accent_buffer.empty())) {
         state->accent_buffer.push_back(ch);
       }
@@ -2268,7 +2338,8 @@ void handle_text_input(UiState* state, std::string_view input) {
   }
   std::string* value = focused_text(state);
   if (value != nullptr) {
-    if (state->focus == Field::OfflineName && value->size()+input.size()>16) return;
+    if (state->focus == Field::OfflineName && value->size() + input.size() > 16)
+      return;
     value->append(input);
     save(state);
   }
@@ -2302,60 +2373,66 @@ void handle_backspace(UiState* state) {
 
 void handle_key(UiState* state, const SDL_KeyboardEvent& key) {
   if (state->activity_open) {
-    if (key.key == SDLK_ESCAPE || key.key == SDLK_RETURN) state->activity_open = false;
+    if (key.key == SDLK_ESCAPE || key.key == SDLK_RETURN)
+      state->activity_open = false;
     return;
   }
   if (state->profile_open) {
     if (key.key == SDLK_ESCAPE || key.key == SDLK_RETURN || key.key == SDLK_KP_ENTER) {
       commit_field(state);
-      if (key.key == SDLK_ESCAPE) state->cancel_login();
+      if (key.key == SDLK_ESCAPE)
+        state->cancel_login();
       state->profile_open = state->login.has_value();
-    } else if (key.key == SDLK_BACKSPACE) handle_backspace(state);
+    } else if (key.key == SDLK_BACKSPACE)
+      handle_backspace(state);
     return;
   }
   switch (key.key) {
-    case SDLK_ESCAPE:
-      if (state->focus != Field::None)
-        cancel_field(state);
-      else if (state->view != View::Home)
-        navigate(state, View::Home);
-      else
-        state->quit = true;
-      break;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER:
-      if (state->focus != Field::None)
-        commit_field(state, true);
-      else if (state->view == View::Home && !key.repeat)
-        handle_action(state, Action::LaunchClient, nullptr);
-      break;
-    case SDLK_TAB:
-      if (state->view == View::Settings) {
-        if (state->focus != Field::None) {
-          const Field current = state->focus;
-          const bool backwards = (key.mod & SDL_KMOD_SHIFT) != 0;
-          if (commit_field(state))
-            begin_field(state, next_field(current, backwards));
-        } else {
-          begin_field(state, Field::ClientPath);
-        }
+  case SDLK_ESCAPE:
+    if (state->focus != Field::None)
+      cancel_field(state);
+    else if (state->view != View::Home)
+      navigate(state, View::Home);
+    else
+      state->quit = true;
+    break;
+  case SDLK_RETURN:
+  case SDLK_KP_ENTER:
+    if (state->focus != Field::None)
+      commit_field(state, true);
+    else if (state->view == View::Home && !key.repeat)
+      handle_action(state, Action::LaunchClient, nullptr);
+    break;
+  case SDLK_TAB:
+    if (state->view == View::Settings) {
+      if (state->focus != Field::None) {
+        const Field current = state->focus;
+        const bool backwards = (key.mod & SDL_KMOD_SHIFT) != 0;
+        if (commit_field(state))
+          begin_field(state, next_field(current, backwards));
+      } else {
+        begin_field(state, Field::ClientPath);
       }
-      break;
-    case SDLK_BACKSPACE:
-      handle_backspace(state);
-      break;
-    default:
-      break;
+    }
+    break;
+  case SDLK_BACKSPACE:
+    handle_backspace(state);
+    break;
+  default:
+    break;
   }
 }
 
 void handle_mouse_motion(UiState* state, int width, int height, float x, float y) {
   state->hovered = Action::None;
-  if (state->activity_open) return;
+  if (state->activity_open)
+    return;
   if (state->profile_open) {
     const auto layout = make_layout(width, height);
-    if (layout.signin.contains(x,y)) state->hovered = Action::SignIn;
-    if (layout.edit_name.contains(x,y)) state->hovered = Action::EditName;
+    if (layout.signin.contains(x, y))
+      state->hovered = Action::SignIn;
+    if (layout.edit_name.contains(x, y))
+      state->hovered = Action::EditName;
     return;
   }
   const Action nav = nav_at(make_layout(width, height), x, y);
@@ -2381,9 +2458,14 @@ void handle_mouse_down(UiState* state, int width, int height, float x, float y) 
   }
   if (state->profile_open) {
     const auto layout = make_layout(width, height);
-    if (layout.signin.contains(x,y)) handle_action(state, Action::SignIn, nullptr);
-    else if (layout.edit_name.contains(x,y)) handle_action(state, Action::EditName, nullptr);
-    else if (!state->login) { commit_field(state); state->profile_open = false; }
+    if (layout.signin.contains(x, y))
+      handle_action(state, Action::SignIn, nullptr);
+    else if (layout.edit_name.contains(x, y))
+      handle_action(state, Action::EditName, nullptr);
+    else if (!state->login) {
+      commit_field(state);
+      state->profile_open = false;
+    }
     return;
   }
   const Action nav = nav_at(make_layout(width, height), x, y);
@@ -2397,15 +2479,16 @@ void handle_mouse_down(UiState* state, int width, int height, float x, float y) 
     return;
   }
   WorkLayout work = make_work_layout(state->view, width, height);
-  if (state->view == View::Content && !selected_server(state->servers)) return;
-  const Action action = work_hit(
-      work, state->view, x, y,
-      state->view == View::Content &&
-          approval_pending_for(*state, selected_server(state->servers)));
+  if (state->view == View::Content && !selected_server(state->servers))
+    return;
+  const Action action = work_hit(work, state->view, x, y,
+                                 state->view == View::Content &&
+                                     approval_pending_for(*state, selected_server(state->servers)));
   if (action == Action::Install) {
     const auto* server = selected_server(state->servers);
     if (!server || server->pack_sha256.empty() ||
-        server->pack_sha256 == active_revision(server_profile_path(state->settings.cache_path, *server)))
+        server->pack_sha256 ==
+            active_revision(server_profile_path(state->settings.cache_path, *server)))
       return;
   }
   handle_action(state, action, state->window);
@@ -2581,8 +2664,8 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
   }
 
   UiState state;
-  state.settings_path = options.settings_path.empty() ? default_settings_path()
-                                                     : options.settings_path;
+  state.settings_path =
+      options.settings_path.empty() ? default_settings_path() : options.settings_path;
   state.servers_path = options.settings_path.empty()
                            ? default_servers_path()
                            : state.settings_path.parent_path() / "servers.toml";
@@ -2612,11 +2695,9 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
   state.profile_open = options.initial_view == "profile";
   state.activity_open = options.initial_view == "activity";
   std::error_code servers_exists_error;
-  if (!std::filesystem::exists(state.servers_path, servers_exists_error) &&
-      !servers_exists_error) {
+  if (!std::filesystem::exists(state.servers_path, servers_exists_error) && !servers_exists_error) {
     std::string save_error;
-    if (!save_servers(state.servers_path, state.servers, &save_error) &&
-        state.status.empty()) {
+    if (!save_servers(state.servers_path, state.servers, &save_error) && state.status.empty()) {
       state.status = save_error;
       state.status_error = true;
     }
@@ -2628,8 +2709,7 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
     return 1;
   }
 
-  SDL_Surface* surface =
-      SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ARGB8888);
+  SDL_Surface* surface = SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ARGB8888);
   if (surface == nullptr) {
     if (error != nullptr)
       *error = std::string("cannot create the launcher surface: ") + SDL_GetError();
@@ -2659,7 +2739,8 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
     set_window_icon(window);
   }
   state.window = window;
-  if (window) SDL_StartTextInput(window);
+  if (window)
+    SDL_StartTextInput(window);
 
   if (!text_renderer().init(renderer))
     std::fprintf(stderr, "plusmc-launcher: native text face unavailable; using the pixel face\n");
@@ -2678,7 +2759,9 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
     }
     receive_dialog(&state);
 
-    bool redraw = poll_login(&state) || frames == 0 || (busy && !state.operation && state.dialog == DialogTarget::None) || options.frames > 0;
+    bool redraw = poll_login(&state) || frames == 0 ||
+                  (busy && !state.operation && state.dialog == DialogTarget::None) ||
+                  options.frames > 0;
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       redraw = true;
@@ -2686,9 +2769,11 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
         quit = true;
         break;
       }
-      if (state.operation && state.operation->kind == OperationKind::Client) continue;
+      if (state.operation && state.operation->kind == OperationKind::Client)
+        continue;
       int ww = options.width, wh = options.height;
-      if (window) SDL_GetWindowSize(window, &ww, &wh);
+      if (window)
+        SDL_GetWindowSize(window, &ww, &wh);
       const float sx = float(options.width) / std::max(1, ww);
       const float sy = float(options.height) / std::max(1, wh);
       if (event.type == SDL_EVENT_MOUSE_MOTION) {
@@ -2703,9 +2788,11 @@ int run_launcher(const LauncherOptions& requested, std::string* error) {
       } else if (event.type == SDL_EVENT_KEY_DOWN) {
         handle_key(&state, event.key);
       }
-      if (state.quit) break;
+      if (state.quit)
+        break;
     }
-    if (state.quit || quit) break;
+    if (state.quit || quit)
+      break;
     if (!redraw) {
       SDL_Delay(16);
       continue;

@@ -100,8 +100,8 @@ void fill_generated_local_decorated_chunk(const WgOverworldGenerator& generator,
 // run. `out` is row-major: `out[(z-z0)*width + (x-x0)]`. `cancel` may be set by
 // the caller to stop a stale background batch between columns. Only the
 // Overworld local path is optimised here; callers handle other dimensions.
-void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0,
-                                 int width, int height, std::vector<Chunk>& out,
+void fill_generated_local_region(const WgOverworldGenerator& generator, int x0, int z0, int width,
+                                 int height, std::vector<Chunk>& out,
                                  const std::shared_ptr<std::atomic<bool>>& cancel = nullptr);
 
 // The noise and biome stages of a non-overworld table, with no surface rules,

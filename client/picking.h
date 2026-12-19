@@ -39,8 +39,8 @@ struct BlockPick {
 // predicate the player's own collision uses, so a block the camera cannot walk
 // through is a block it can break. `reach` is the eye-to-hit distance in
 // blocks; vanilla's is 4.5 plus the server's 1.0 buffer.
-BlockPick pick_block(const ChunkStore& store, double eye_x, double eye_y, double eye_z,
-                     float yaw, float pitch, double reach = 5.5);
+BlockPick pick_block(const ChunkStore& store, double eye_x, double eye_y, double eye_z, float yaw,
+                     float pitch, double reach = 5.5);
 
 // The outward normal of a wire face ordinal.
 void face_normal(int face, int* dx, int* dy, int* dz);

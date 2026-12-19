@@ -31,7 +31,7 @@ namespace plusmc::client {
 inline bool contains(std::uint32_t size, std::size_t offset, std::size_t bytes) noexcept {
   return offset <= size && bytes <= static_cast<std::size_t>(size) - offset;
 }
-#define PLUSMC_CLIENT_HAS(value, type, field) \
+#define PLUSMC_CLIENT_HAS(value, type, field)                                                      \
   ::plusmc::client::contains((value).struct_size, offsetof(type, field), sizeof((value).field))
 
 class unavailable : public std::runtime_error {
@@ -62,12 +62,14 @@ class context;
 class frame {
   const pmc_client_api* api_ = nullptr;
   pmc_client_frame* frame_ = nullptr;
+
 public:
   frame() = default;
-  frame(const pmc_client_api* api, pmc_client_frame* source)
-      : api_(api), frame_(source) {}
+  frame(const pmc_client_api* api, pmc_client_frame* source) : api_(api), frame_(source) {}
 
-  bool valid() const noexcept { return api_ != nullptr && frame_ != nullptr; }
+  bool valid() const noexcept {
+    return api_ != nullptr && frame_ != nullptr;
+  }
 
   int width() const {
     if (!valid() || api_->frame_width == nullptr)
@@ -84,8 +86,7 @@ public:
       throw unavailable();
     api_->frame_rect(frame_, x, y, w, h, argb);
   }
-  void text(int x, int y, const std::string& utf8,
-            std::uint32_t argb = 0xFFFFFFFFu) const {
+  void text(int x, int y, const std::string& utf8, std::uint32_t argb = 0xFFFFFFFFu) const {
     if (!valid() || api_->frame_text == nullptr)
       throw unavailable();
     api_->frame_text(frame_, x, y, utf8.c_str(), argb);
@@ -95,13 +96,15 @@ public:
 class event {
   context* host_ = nullptr;
   pmc_client_event* source_ = nullptr;
+
 public:
   event_snapshot value;
-  event(context& host, pmc_client_event& source)
-      : host_(&host), source_(&source), value(source) {}
+  event(context& host, pmc_client_event& source) : host_(&host), source_(&source), value(source) {}
 
   frame surface() const;
-  bool has_frame() const noexcept { return value.has_frame; }
+  bool has_frame() const noexcept {
+    return value.has_frame;
+  }
 };
 
 class context {
@@ -157,8 +160,7 @@ class context {
     }
   }
 
-  template <class Fn, class... Args>
-  decltype(auto) call(Fn fn, Args&&... args) const {
+  template <class Fn, class... Args> decltype(auto) call(Fn fn, Args&&... args) const {
     if (fn == nullptr)
       throw unavailable();
     return fn(api_.host, std::forward<Args>(args)...);
@@ -173,8 +175,9 @@ public:
     api_.struct_size = std::min<std::uint32_t>(source->struct_size, sizeof(api_));
     api_.abi_version = source->abi_version;
     api_.host = source->host;
-#define PLUSMC_COPY_API(field) \
-    if (PLUSMC_CLIENT_HAS(*source, pmc_client_api, field)) api_.field = source->field
+#define PLUSMC_COPY_API(field)                                                                     \
+  if (PLUSMC_CLIENT_HAS(*source, pmc_client_api, field))                                           \
+  api_.field = source->field
     PLUSMC_COPY_API(log);
     PLUSMC_COPY_API(on);
     PLUSMC_COPY_API(schedule);
@@ -190,8 +193,12 @@ public:
   context(const context&) = delete;
   context& operator=(const context&) = delete;
 
-  const pmc_client_api& raw() const noexcept { return api_; }
-  void deactivate() noexcept { active_ = false; }
+  const pmc_client_api& raw() const noexcept {
+    return api_;
+  }
+  void deactivate() noexcept {
+    active_ = false;
+  }
   void report_exception() const noexcept {
     try {
       if (api_.log != nullptr)
@@ -215,8 +222,7 @@ public:
   int on_tick(std::function<void()> function) {
     if (!function)
       throw std::invalid_argument("empty client tick callback");
-    return on(PMC_CLIENT_EVENT_TICK,
-              [function = std::move(function)](event&) { function(); });
+    return on(PMC_CLIENT_EVENT_TICK, [function = std::move(function)](event&) { function(); });
   }
   std::uint64_t schedule(std::uint32_t delay, std::uint32_t repeat,
                          std::function<void()> function) {
@@ -225,8 +231,12 @@ public:
     auto* data = retain<task_slot>(std::move(function));
     return call(api_.schedule, delay, repeat, &task_call, data);
   }
-  int cancel(std::uint64_t task_id) { return call(api_.cancel, task_id); }
-  std::uint64_t ticks() const { return call(api_.tick_count); }
+  int cancel(std::uint64_t task_id) {
+    return call(api_.cancel, task_id);
+  }
+  std::uint64_t ticks() const {
+    return call(api_.tick_count);
+  }
   std::string version() const {
     auto* text = call(api_.client_version);
     return text != nullptr ? text : "";
@@ -329,8 +339,14 @@ template <class Mod> struct entry {
     delete value;
   }
   static pmc_client_module descriptor(const char* name, const char* version) noexcept {
-    return pmc_client_module{sizeof(pmc_client_module), PMC_CLIENT_ABI_VERSION, name, version,
-                             &load, &enable, &disable, &unload};
+    return pmc_client_module{sizeof(pmc_client_module),
+                             PMC_CLIENT_ABI_VERSION,
+                             name,
+                             version,
+                             &load,
+                             &enable,
+                             &disable,
+                             &unload};
   }
 };
 
@@ -339,12 +355,10 @@ template <class Mod> struct entry {
 // High-level one-line callback registration for both server and client SDK
 // headers. The lambda receives an `event` parameter named `event`.
 #ifndef ON_EVENT
-#define ON_EVENT(scope, event_type, body) \
-  (scope).on((event_type), [&](auto& event) body)
+#define ON_EVENT(scope, event_type, body) (scope).on((event_type), [&](auto& event) body)
 #endif
 #ifndef ON_TICK
-#define ON_TICK(scope, body) \
-  (scope).on_tick([&]() body)
+#define ON_TICK(scope, body) (scope).on_tick([&]() body)
 #endif
 
 #endif

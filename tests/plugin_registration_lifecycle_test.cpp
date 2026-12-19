@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pluginapi/plugin_host.h"
 
-#include <cstdlib>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -71,8 +71,7 @@ int main(int argc, char** argv) {
           "registration lifecycle plugin did not load: " + error);
   require(host.plugin_count() == 1 && host.failed_count() == 0,
           "registration lifecycle plugin was not loaded");
-  require(read(data / "nested-on-load.txt") ==
-              "on=-1 command=-1 permission=-1 suggestions=-1\n",
+  require(read(data / "nested-on-load.txt") == "on=-1 command=-1 permission=-1 suggestions=-1\n",
           "nested event callback inherited on_load registration rights");
   host.enable_all();
   require(host.dispatch_command("Guest", {"lifecycle-probe"}, [](const std::string&) {}),
@@ -80,11 +79,9 @@ int main(int argc, char** argv) {
   host.fire(PMC_EVENT_TICK, nullptr, nullptr, {}, false);
   require(read(data / "on-load-listener-ran") == "ok",
           "on_load listener was not kept after rejecting later registrations");
-  require(read(data / "runtime-event.txt") ==
-              "on=-1 command=-1 permission=-1 suggestions=-1\n",
+  require(read(data / "runtime-event.txt") == "on=-1 command=-1 permission=-1 suggestions=-1\n",
           "runtime event callback was allowed to register callbacks");
-  require(read(data / "on-enable.txt") ==
-              "on=-1 command=-1 permission=-1 suggestions=-1\n",
+  require(read(data / "on-enable.txt") == "on=-1 command=-1 permission=-1 suggestions=-1\n",
           "on_enable was allowed to register callbacks");
   require(read(data / "on-load-permissions.txt") == "shared=1 new=-1\n" &&
               read(data / "on-enable-permissions.txt") == "shared=1 new=-1\n",
@@ -98,8 +95,7 @@ int main(int argc, char** argv) {
   std::thread reload_thread([&] { host.tick(0); });
   {
     std::unique_lock<std::mutex> lock(reload_mutex);
-    require(reload_cv.wait_for(lock, std::chrono::seconds(5),
-                              [&] { return candidate_enabling; }),
+    require(reload_cv.wait_for(lock, std::chrono::seconds(5), [&] { return candidate_enabling; }),
             "replacement did not reach staged enable barrier");
   }
   require(read(data / "on-load-permissions.txt") == "shared=0 new=1\n" &&
@@ -132,11 +128,9 @@ int main(int argc, char** argv) {
               committed_reply.find("requires registration.on-load") != std::string::npos,
           "replacement deny default did not guard command dispatch after commit");
   host.unload_all();
-  require(read(data / "on-disable.txt") ==
-              "on=-1 command=-1 permission=-1 suggestions=-1\n",
+  require(read(data / "on-disable.txt") == "on=-1 command=-1 permission=-1 suggestions=-1\n",
           "on_disable was allowed to register callbacks");
-  require(read(data / "on-unload.txt") ==
-              "on=-1 command=-1 permission=-1 suggestions=-1\n",
+  require(read(data / "on-unload.txt") == "on=-1 command=-1 permission=-1 suggestions=-1\n",
           "on_unload was allowed to register callbacks");
   std::filesystem::remove_all(root, ec);
   require(!ec, "could not clean registration lifecycle run directory");

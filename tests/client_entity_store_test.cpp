@@ -98,8 +98,7 @@ void check_add_entity() {
   check(error.empty(), "a whole Add Entity reports no error");
   check(entity.id == 42, "Add Entity: the id");
   check(entity.type == 101, "Add Entity: the type (a pig in 777's numbering)");
-  check(entity.x == 1.5 && entity.y == -59.0 && entity.z == -3.25,
-        "Add Entity: the three doubles");
+  check(entity.x == 1.5 && entity.y == -59.0 && entity.z == -3.25, "Add Entity: the three doubles");
   // One byte per turn: 64 is a quarter turn, 128 a half, 192 three quarters.
   // The three rotation bytes are xRot, yRot and yHeadRot; the third is consumed
   // (the head is not this slice's) and the body still ends where it should.
@@ -142,8 +141,7 @@ void check_store() {
   const std::vector<Entity> after_sync = store.ordered();
   const Entity& moved = after_sync.at(0);
   check(after_sync.size() == 1, "the entity is still the only one held after the sync");
-  check(moved.x == 11.0 && moved.y == -59.5 && moved.z == 12.0,
-        "the sync moved the entity");
+  check(moved.x == 11.0 && moved.y == -59.5 && moved.z == 12.0, "the sync moved the entity");
   check(moved.type == 101, "the sync kept the spawn's type");
   check(moved.yaw == 45.0f, "the sync set the yaw");
 
@@ -182,8 +180,7 @@ void check_remove_entities() {
   const auto body = remove_entities_body({4, 9, 132});
   std::vector<int> ids;
   std::string error;
-  check(mc::client::decode_remove_entities(body, &ids, &error),
-        "Remove Entities decodes");
+  check(mc::client::decode_remove_entities(body, &ids, &error), "Remove Entities decodes");
   check(ids.size() == 3 && ids[0] == 4 && ids[1] == 9 && ids[2] == 132,
         "Remove Entities carries every id");
 
@@ -204,8 +201,7 @@ void check_remove_entities() {
   for (int id : ids)
     if (store.remove(id))
       removed.push_back(id);
-  check(removed.size() == 1 && removed[0] == 4,
-        "only the id the store held counts as a removal");
+  check(removed.size() == 1 && removed[0] == 4, "only the id the store held counts as a removal");
   check(store.empty(), "the removed entity is gone");
 }
 
@@ -256,10 +252,10 @@ void check_sync_decode_and_cost() {
     every_apply_hit = store.sync_position(tick) && every_apply_hit;
   }
   check(every_apply_hit, "every apply in the loop hit a held id");
-  const double us = std::chrono::duration<double, std::micro>(
-                        std::chrono::steady_clock::now() - started)
-                        .count() /
-                    static_cast<double>(kApplies);
+  const double us =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started)
+          .count() /
+      static_cast<double>(kApplies);
   std::printf("apply: %.3f us per position sync over %d applies\n", us, kApplies);
   check(us < 5.0, "applying a sync stays far under a frame's budget");
 }

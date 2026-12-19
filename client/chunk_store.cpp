@@ -117,8 +117,7 @@ bool ChunkStore::set_state(int wx, int wy, int wz, int32_t state_id) {
       return false;
     section.cells.assign(kCellsPerSection, 0);
   }
-  const std::size_t cell =
-      static_cast<std::size_t>((wy & 15) * 256 + (wz & 15) * 16 + (wx & 15));
+  const std::size_t cell = static_cast<std::size_t>((wy & 15) * 256 + (wz & 15) * 16 + (wx & 15));
   const std::uint16_t slot = section.cells[cell];
   if (slot < section.palette.size() && section.palette[slot] == state_id)
     return false;

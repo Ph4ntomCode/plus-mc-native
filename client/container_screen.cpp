@@ -109,8 +109,7 @@ void draw_panel_stack(std::uint32_t* pixels, int width, int height, int panel_le
     return;
   ++stats->items;
   if (draw_slot_stack(pixels, width, height, panel_left + (slot_x - 2) * scale,
-                      panel_top + (slot_y - 2) * scale, stack, atlas, &stats->pixels, scale,
-                      icons))
+                      panel_top + (slot_y - 2) * scale, stack, atlas, &stats->pixels, scale, icons))
     ++stats->icons;
 }
 
@@ -122,8 +121,8 @@ void draw_panel_highlight(std::uint32_t* pixels, int width, int height, int pane
   if (!image.valid())
     return;
   draw_image_region(pixels, width, height, panel_left + (slot_x - 4) * scale,
-                    panel_top + (slot_y - 4) * scale, image, 0, 0, image.width, image.height,
-                    scale, pixels_written);
+                    panel_top + (slot_y - 4) * scale, image, 0, 0, image.width, image.height, scale,
+                    pixels_written);
 }
 
 // Vanilla extractCarriedItem renders the cursor's stack 8 logical pixels up and
@@ -133,8 +132,8 @@ void draw_panel_highlight(std::uint32_t* pixels, int width, int height, int pane
 // just outside the panel's top-right corner so smoke frames still see it.
 void draw_carried_stack(std::uint32_t* pixels, int width, int height, const ItemStack& carried,
                         const BlockAtlas& atlas, ContainerScreenStats* stats, int scale,
-                        int cursor_x, int cursor_y, int panel_left, int panel_top,
-                        int panel_w, const ItemIconAtlas* icons) {
+                        int cursor_x, int cursor_y, int panel_left, int panel_top, int panel_w,
+                        const ItemIconAtlas* icons) {
   if (carried.empty() || width <= 0 || height <= 0 || scale < 1)
     return;
   int cell_x = 0, cell_y = 0;
@@ -150,8 +149,8 @@ void draw_carried_stack(std::uint32_t* pixels, int width, int height, const Item
   if (cell_x < -kSlotCell * scale || cell_x > width || cell_y < -kSlotCell * scale ||
       cell_y > height)
     return;
-  if (draw_slot_stack(pixels, width, height, cell_x, cell_y, carried, atlas, &stats->pixels,
-                      scale, icons))
+  if (draw_slot_stack(pixels, width, height, cell_x, cell_y, carried, atlas, &stats->pixels, scale,
+                      icons))
     stats->carried_drawn = true;
 }
 
@@ -249,8 +248,7 @@ bool resolve_real_panel(const ContainerWindow& window, int own, const GuiTexture
     return set(PanelKind::Grindstone, &gui.grindstone, 176, 166, 3, 84, 0);
   if (menu == 7)
     return set(PanelKind::Crafter, &gui.crafter, 176, 166, 10, 84, 0);
-  if ((menu >= 0 && menu <= 5) ||
-      (own > 0 && own % 9 == 0 && own / 9 >= 1 && own / 9 <= 6)) {
+  if ((menu >= 0 && menu <= 5) || (own > 0 && own % 9 == 0 && own / 9 >= 1 && own / 9 <= 6)) {
     int rows = own > 0 && own % 9 == 0 && own / 9 >= 1 && own / 9 <= 6 ? own / 9 : menu + 1;
     if (rows < 1 || rows > 6)
       return false;
@@ -262,182 +260,182 @@ bool resolve_real_panel(const ContainerWindow& window, int own, const GuiTexture
 
 bool own_slot_position(PanelKind kind, int rows, int index, int* out_x, int* out_y) {
   switch (kind) {
-    case PanelKind::GenericChest:
-    case PanelKind::ShulkerBox: {
-      const int row_count = kind == PanelKind::ShulkerBox ? 3 : rows;
-      if (index < 0 || index >= row_count * 9)
-        return false;
-      *out_x = 8 + (index % 9) * 18;
-      *out_y = 18 + (index / 9) * 18;
-      return true;
+  case PanelKind::GenericChest:
+  case PanelKind::ShulkerBox: {
+    const int row_count = kind == PanelKind::ShulkerBox ? 3 : rows;
+    if (index < 0 || index >= row_count * 9)
+      return false;
+    *out_x = 8 + (index % 9) * 18;
+    *out_y = 18 + (index / 9) * 18;
+    return true;
+  }
+  case PanelKind::Furnace:
+  case PanelKind::BlastFurnace:
+  case PanelKind::Smoker: {
+    if (index == 0) {
+      *out_x = 56;
+      *out_y = 17;
+    } else if (index == 1) {
+      *out_x = 56;
+      *out_y = 53;
+    } else if (index == 2) {
+      *out_x = 116;
+      *out_y = 35;
+    } else {
+      return false;
     }
-    case PanelKind::Furnace:
-    case PanelKind::BlastFurnace:
-    case PanelKind::Smoker: {
-      if (index == 0) {
-        *out_x = 56;
-        *out_y = 17;
-      } else if (index == 1) {
-        *out_x = 56;
-        *out_y = 53;
-      } else if (index == 2) {
-        *out_x = 116;
-        *out_y = 35;
-      } else {
-        return false;
-      }
-      return true;
+    return true;
+  }
+  case PanelKind::Hopper:
+    if (index < 0 || index >= 5)
+      return false;
+    *out_x = 44 + index * 18;
+    *out_y = 20;
+    return true;
+  case PanelKind::Dispenser:
+    if (index < 0 || index >= 9)
+      return false;
+    *out_x = 62 + (index % 3) * 18;
+    *out_y = 17 + (index / 3) * 18;
+    return true;
+  case PanelKind::BrewingStand: {
+    static constexpr int kX[5] = {56, 79, 102, 79, 17};
+    static constexpr int kY[5] = {51, 58, 51, 17, 17};
+    if (index < 0 || index >= 5)
+      return false;
+    *out_x = kX[index];
+    *out_y = kY[index];
+    return true;
+  }
+  case PanelKind::CraftingTable:
+    if (index == 0) {
+      *out_x = 124;
+      *out_y = 35;
+    } else if (index >= 1 && index <= 9) {
+      const int grid = index - 1;
+      *out_x = 30 + (grid % 3) * 18;
+      *out_y = 17 + (grid / 3) * 18;
+    } else {
+      return false;
     }
-    case PanelKind::Hopper:
-      if (index < 0 || index >= 5)
-        return false;
-      *out_x = 44 + index * 18;
-      *out_y = 20;
-      return true;
-    case PanelKind::Dispenser:
-      if (index < 0 || index >= 9)
-        return false;
-      *out_x = 62 + (index % 3) * 18;
+    return true;
+  case PanelKind::Anvil:
+    if (index == 0) {
+      *out_x = 27;
+      *out_y = 47;
+    } else if (index == 1) {
+      *out_x = 76;
+      *out_y = 47;
+    } else if (index == 2) {
+      *out_x = 134;
+      *out_y = 47;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Enchantment:
+    if (index == 0) {
+      *out_x = 15;
+      *out_y = 47;
+    } else if (index == 1) {
+      *out_x = 35;
+      *out_y = 47;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Beacon:
+    if (index == 0) {
+      *out_x = 136;
+      *out_y = 110;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Loom:
+    if (index == 0) {
+      *out_x = 13;
+      *out_y = 26;
+    } else if (index == 1) {
+      *out_x = 33;
+      *out_y = 26;
+    } else if (index == 2) {
+      *out_x = 23;
+      *out_y = 45;
+    } else if (index == 3) {
+      *out_x = 143;
+      *out_y = 57;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::CartographyTable:
+    if (index == 0) {
+      *out_x = 15;
+      *out_y = 15;
+    } else if (index == 1) {
+      *out_x = 15;
+      *out_y = 52;
+    } else if (index == 2) {
+      *out_x = 145;
+      *out_y = 39;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Smithing:
+    if (index == 0) {
+      *out_x = 8;
+      *out_y = 48;
+    } else if (index == 1) {
+      *out_x = 26;
+      *out_y = 48;
+    } else if (index == 2) {
+      *out_x = 44;
+      *out_y = 48;
+    } else if (index == 3) {
+      *out_x = 98;
+      *out_y = 48;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Stonecutter:
+    if (index == 0) {
+      *out_x = 20;
+      *out_y = 33;
+    } else if (index == 1) {
+      *out_x = 143;
+      *out_y = 33;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Grindstone:
+    if (index == 0) {
+      *out_x = 49;
+      *out_y = 19;
+    } else if (index == 1) {
+      *out_x = 49;
+      *out_y = 40;
+    } else if (index == 2) {
+      *out_x = 129;
+      *out_y = 34;
+    } else {
+      return false;
+    }
+    return true;
+  case PanelKind::Crafter:
+    if (index == 9) {
+      *out_x = 134;
+      *out_y = 35;
+    } else if (index >= 0 && index <= 8) {
+      *out_x = 26 + (index % 3) * 18;
       *out_y = 17 + (index / 3) * 18;
-      return true;
-    case PanelKind::BrewingStand: {
-      static constexpr int kX[5] = {56, 79, 102, 79, 17};
-      static constexpr int kY[5] = {51, 58, 51, 17, 17};
-      if (index < 0 || index >= 5)
-        return false;
-      *out_x = kX[index];
-      *out_y = kY[index];
-      return true;
+    } else {
+      return false;
     }
-    case PanelKind::CraftingTable:
-      if (index == 0) {
-        *out_x = 124;
-        *out_y = 35;
-      } else if (index >= 1 && index <= 9) {
-        const int grid = index - 1;
-        *out_x = 30 + (grid % 3) * 18;
-        *out_y = 17 + (grid / 3) * 18;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Anvil:
-      if (index == 0) {
-        *out_x = 27;
-        *out_y = 47;
-      } else if (index == 1) {
-        *out_x = 76;
-        *out_y = 47;
-      } else if (index == 2) {
-        *out_x = 134;
-        *out_y = 47;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Enchantment:
-      if (index == 0) {
-        *out_x = 15;
-        *out_y = 47;
-      } else if (index == 1) {
-        *out_x = 35;
-        *out_y = 47;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Beacon:
-      if (index == 0) {
-        *out_x = 136;
-        *out_y = 110;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Loom:
-      if (index == 0) {
-        *out_x = 13;
-        *out_y = 26;
-      } else if (index == 1) {
-        *out_x = 33;
-        *out_y = 26;
-      } else if (index == 2) {
-        *out_x = 23;
-        *out_y = 45;
-      } else if (index == 3) {
-        *out_x = 143;
-        *out_y = 57;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::CartographyTable:
-      if (index == 0) {
-        *out_x = 15;
-        *out_y = 15;
-      } else if (index == 1) {
-        *out_x = 15;
-        *out_y = 52;
-      } else if (index == 2) {
-        *out_x = 145;
-        *out_y = 39;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Smithing:
-      if (index == 0) {
-        *out_x = 8;
-        *out_y = 48;
-      } else if (index == 1) {
-        *out_x = 26;
-        *out_y = 48;
-      } else if (index == 2) {
-        *out_x = 44;
-        *out_y = 48;
-      } else if (index == 3) {
-        *out_x = 98;
-        *out_y = 48;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Stonecutter:
-      if (index == 0) {
-        *out_x = 20;
-        *out_y = 33;
-      } else if (index == 1) {
-        *out_x = 143;
-        *out_y = 33;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Grindstone:
-      if (index == 0) {
-        *out_x = 49;
-        *out_y = 19;
-      } else if (index == 1) {
-        *out_x = 49;
-        *out_y = 40;
-      } else if (index == 2) {
-        *out_x = 129;
-        *out_y = 34;
-      } else {
-        return false;
-      }
-      return true;
-    case PanelKind::Crafter:
-      if (index == 9) {
-        *out_x = 134;
-        *out_y = 35;
-      } else if (index >= 0 && index <= 8) {
-        *out_x = 26 + (index % 3) * 18;
-        *out_y = 17 + (index / 3) * 18;
-      } else {
-        return false;
-      }
-      return true;
+    return true;
   }
   return false;
 }
@@ -496,21 +494,20 @@ bool draw_real_container(std::uint32_t* pixels, int width, int height,
   // 176x166 / 176x133 textures.
   if (panel.kind == PanelKind::GenericChest) {
     const int top_strip = panel.rows * 18 + 17;
-    draw_image_region(pixels, width, height, left, top, *panel.image, 0, 0, 176, top_strip,
-                      scale, &stats->pixels);
-    draw_image_region(pixels, width, height, left, top + top_strip * scale, *panel.image, 0,
-                      126, 176, 96, scale, &stats->pixels);
+    draw_image_region(pixels, width, height, left, top, *panel.image, 0, 0, 176, top_strip, scale,
+                      &stats->pixels);
+    draw_image_region(pixels, width, height, left, top + top_strip * scale, *panel.image, 0, 126,
+                      176, 96, scale, &stats->pixels);
   } else {
     draw_image_region(pixels, width, height, left, top, *panel.image, 0, 0, panel.image_width,
                       panel.image_height, scale, &stats->pixels);
   }
 
-  draw_text(pixels, width, height, left + 8 * scale, top + 6 * scale, window.title, scale,
-            0x404040, false, &stats->pixels);
+  draw_text(pixels, width, height, left + 8 * scale, top + 6 * scale, window.title, scale, 0x404040,
+            false, &stats->pixels);
   if (!player_inventory_label.empty())
-    draw_text(pixels, width, height, left + 8 * scale,
-              top + (panel.image_height - 94) * scale, player_inventory_label, scale, 0x404040,
-              false, &stats->pixels);
+    draw_text(pixels, width, height, left + 8 * scale, top + (panel.image_height - 94) * scale,
+              player_inventory_label, scale, 0x404040, false, &stats->pixels);
 
   // Where a hovered menu slot sits on the real panel, for both the window's own
   // slots and the player's encoded 36 (main 27 + hotbar 9).
@@ -535,8 +532,8 @@ bool draw_real_container(std::uint32_t* pixels, int width, int height,
   if (hover_ok)
     draw_panel_highlight(pixels, width, height, left, top, hover_x, hover_y, scale,
                          gui.slot_highlight_front, &stats->pixels);
-  draw_carried_stack(pixels, width, height, window.carried, atlas, stats, scale, cursor_x,
-                     cursor_y, left, top, panel.image_width, icons);
+  draw_carried_stack(pixels, width, height, window.carried, atlas, stats, scale, cursor_x, cursor_y,
+                     left, top, panel.image_width, icons);
 
   const bool furnace_data = is_furnace_menu(window.menu_type) && window.data.size() >= 4;
   if (furnace_data) {
@@ -560,16 +557,16 @@ bool draw_real_container(std::uint32_t* pixels, int width, int height,
           static_cast<float>(window.data[0]) / static_cast<float>(window.data[1]), 0.0f, 1.0f);
       const int height_px = std::clamp(static_cast<int>(std::ceil(progress * 13.0f)) + 1, 1, 14);
       draw_image_region(pixels, width, height, left + 56 * scale,
-                        top + (36 + 14 - height_px) * scale, *lit, 0, 14 - height_px, 14,
-                        height_px, scale, &stats->pixels);
+                        top + (36 + 14 - height_px) * scale, *lit, 0, 14 - height_px, 14, height_px,
+                        scale, &stats->pixels);
     }
     if (burn != nullptr && burn->valid() && window.data[3] > 0 && window.data[2] > 0) {
       const float progress = std::clamp(
           static_cast<float>(window.data[2]) / static_cast<float>(window.data[3]), 0.0f, 1.0f);
       const int width_px = std::clamp(static_cast<int>(std::ceil(progress * 24.0f)), 0, 24);
       if (width_px > 0)
-        draw_image_region(pixels, width, height, left + 79 * scale, top + 34 * scale, *burn, 0,
-                          0, width_px, 16, scale, &stats->pixels);
+        draw_image_region(pixels, width, height, left + 79 * scale, top + 34 * scale, *burn, 0, 0,
+                          width_px, 16, scale, &stats->pixels);
     }
   }
 
@@ -617,8 +614,8 @@ FlatLayout flat_layout(const ContainerWindow& window, int width, int height) {
   layout.panel_y = std::max(0, (height - layout.panel_h) / 2);
   layout.left = layout.panel_x + kPad;
   layout.body_top = layout.panel_y + kPad + kTitleHeight + kTitleGap;
-  layout.player_top = layout.body_top + layout.own_height + layout.data_height +
-                      (own_rows > 0 ? kPlayerGap : 0);
+  layout.player_top =
+      layout.body_top + layout.own_height + layout.data_height + (own_rows > 0 ? kPlayerGap : 0);
   return layout;
 }
 
@@ -646,8 +643,8 @@ bool flat_slot_rect(const FlatLayout& layout, int index, int* out_x, int* out_y)
 void draw_container_screen(std::uint32_t* pixels, int width, int height,
                            const ContainerWindow& window, const BlockAtlas& atlas,
                            ContainerScreenStats* out, const GuiTextures* gui, int gui_scale,
-                           std::string_view player_inventory_label, int hovered_slot,
-                           int cursor_x, int cursor_y, const ItemIconAtlas* icons) {
+                           std::string_view player_inventory_label, int hovered_slot, int cursor_x,
+                           int cursor_y, const ItemIconAtlas* icons) {
   ContainerScreenStats stats;
   if (out != nullptr)
     *out = stats;
@@ -710,16 +707,15 @@ void draw_container_screen(std::uint32_t* pixels, int width, int height,
   if (furnace_data) {
     const int band_top = body_top + own_height + kDataGap;
     stats.data_slots = static_cast<int>(window.data.size());
-    stats.flame_pixels = draw_meter(pixels, width, height, left, band_top, kFlameWidth,
-                                    kDataHeight, window.data[0], window.data[1], kMeterTrack,
-                                    kFlameFill, &stats.pixels);
+    stats.flame_pixels =
+        draw_meter(pixels, width, height, left, band_top, kFlameWidth, kDataHeight, window.data[0],
+                   window.data[1], kMeterTrack, kFlameFill, &stats.pixels);
     stats.progress_pixels = draw_meter(pixels, width, height, left + kFlameWidth + kDataGap,
                                        band_top, kCookWidth, kDataHeight, window.data[2],
                                        window.data[3], kMeterTrack, kCookFill, &stats.pixels);
   }
   if (player > 0) {
-    const int player_top =
-        body_top + own_height + data_height + (own_rows > 0 ? kPlayerGap : 0);
+    const int player_top = body_top + own_height + data_height + (own_rows > 0 ? kPlayerGap : 0);
     for (int index = 0; index < kPlayerSlots && own + index < total; ++index) {
       const int row = index < kPlayerMainRows * 9 ? index / 9 : kPlayerMainRows;
       const int column = index < kPlayerMainRows * 9 ? index % 9 : index - kPlayerMainRows * 9;
@@ -747,8 +743,8 @@ void draw_container_screen(std::uint32_t* pixels, int width, int height,
   }
   // The flat debug panel has no Sprite highlight, but the carried stack is the
   // same and is drawn at the same cursor offset as the real screen.
-  draw_carried_stack(pixels, width, height, window.carried, atlas, &stats, 1, cursor_x,
-                     cursor_y, panel_x, panel_y, panel_w, icons);
+  draw_carried_stack(pixels, width, height, window.carried, atlas, &stats, 1, cursor_x, cursor_y,
+                     panel_x, panel_y, panel_w, icons);
 
   stats.own_slots = own;
   stats.player_slots = player;
@@ -757,8 +753,8 @@ void draw_container_screen(std::uint32_t* pixels, int width, int height,
     *out = stats;
 }
 
-bool container_screen_panel_origin(const ContainerWindow& window, const GuiTextures* gui,
-                                   int width, int height, int gui_scale, int* left, int* top) {
+bool container_screen_panel_origin(const ContainerWindow& window, const GuiTextures* gui, int width,
+                                   int height, int gui_scale, int* left, int* top) {
   if (!window.open() || width <= 0 || height <= 0)
     return false;
   const int total = static_cast<int>(window.slots.size());
@@ -790,8 +786,7 @@ bool container_screen_panel_origin(const ContainerWindow& window, const GuiTextu
 }
 
 int container_screen_slot_at_frame(const ContainerWindow& window, const GuiTextures* gui,
-                                   int mouse_x, int mouse_y, int width, int height,
-                                   int gui_scale) {
+                                   int mouse_x, int mouse_y, int width, int height, int gui_scale) {
   if (!window.open() || width <= 0 || height <= 0 || gui_scale < 1)
     return -1;
   const int total = static_cast<int>(window.slots.size());
@@ -850,8 +845,7 @@ bool player_inventory_panel_origin(int width, int height, int gui_scale, int* le
   return true;
 }
 
-int player_inventory_slot_at_frame(int mouse_x, int mouse_y, int width, int height,
-                                   int gui_scale) {
+int player_inventory_slot_at_frame(int mouse_x, int mouse_y, int width, int height, int gui_scale) {
   if (gui_scale < 1)
     return -1;
   int left = 0, top = 0;
@@ -870,10 +864,10 @@ int player_inventory_slot_at_frame(int mouse_x, int mouse_y, int width, int heig
 
 void draw_player_inventory_screen(std::uint32_t* pixels, int width, int height,
                                   const PlayerInventory& inventory, const BlockAtlas& atlas,
-                                  ContainerScreenStats* out, const GuiTextures* gui,
-                                  int gui_scale, std::string_view title,
-                                  std::string_view player_inventory_label, int hovered_slot,
-                                  int cursor_x, int cursor_y, const ItemIconAtlas* icons) {
+                                  ContainerScreenStats* out, const GuiTextures* gui, int gui_scale,
+                                  std::string_view title, std::string_view player_inventory_label,
+                                  int hovered_slot, int cursor_x, int cursor_y,
+                                  const ItemIconAtlas* icons) {
   ContainerScreenStats stats;
   if (out != nullptr)
     *out = stats;
@@ -894,8 +888,8 @@ void draw_player_inventory_screen(std::uint32_t* pixels, int width, int height,
   // default), while AbstractContainerScreen puts the player inventory label at
   // (8, imageHeight - 94) = (8, 72). Both use colour 0x404040 with no shadow.
   if (!title.empty())
-    draw_text(pixels, width, height, left + 97 * scale, top + 6 * scale, title, scale,
-              0x404040, false, &stats.pixels);
+    draw_text(pixels, width, height, left + 97 * scale, top + 6 * scale, title, scale, 0x404040,
+              false, &stats.pixels);
   if (!player_inventory_label.empty())
     draw_text(pixels, width, height, left + 8 * scale, top + (kInventoryHeight - 94) * scale,
               player_inventory_label, scale, 0x404040, false, &stats.pixels);
@@ -915,8 +909,8 @@ void draw_player_inventory_screen(std::uint32_t* pixels, int width, int height,
     int slot_x = 0, slot_y = 0;
     if (!player_inventory_slot_xy(slot, &slot_x, &slot_y))
       continue;
-    draw_panel_stack(pixels, width, height, left, top, slot_x, slot_y, scale,
-                     inventory.slots[slot], atlas, &stats, icons);
+    draw_panel_stack(pixels, width, height, left, top, slot_x, slot_y, scale, inventory.slots[slot],
+                     atlas, &stats, icons);
   }
   if (hover_ok)
     draw_panel_highlight(pixels, width, height, left, top, hover_x, hover_y, scale,
@@ -936,8 +930,8 @@ void draw_player_inventory_screen(std::uint32_t* pixels, int width, int height,
 namespace mc::client {
 
 bool container_screen_slot_center_frame(const ContainerWindow& window, const GuiTextures* gui,
-                                        int slot, int width, int height, int gui_scale,
-                                        int* out_x, int* out_y) {
+                                        int slot, int width, int height, int gui_scale, int* out_x,
+                                        int* out_y) {
   if (!window.open() || width <= 0 || height <= 0 || gui_scale < 1)
     return false;
   const int total = static_cast<int>(window.slots.size());
@@ -976,4 +970,4 @@ bool container_screen_slot_center_frame(const ContainerWindow& window, const Gui
   return true;
 }
 
-}  // namespace mc::client
+} // namespace mc::client

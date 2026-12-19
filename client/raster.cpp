@@ -28,8 +28,8 @@ constexpr float kWaterTintStrength = 0.22f;
 // +Z, -X, +X). Back-face culling uses this normal rather than the corner
 // winding because legacy cube corners and model faces do not share one winding.
 constexpr float kFaceNormal[6][3] = {
-    {0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f},
-    {0.0f, 0.0f, 1.0f},  {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+    {0.0f, 1.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f},
+    {0.0f, 0.0f, 1.0f}, {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
 };
 
 struct Vec3 {
@@ -137,7 +137,8 @@ TileSampler make_sampler(const BlockAtlas& atlas, int level, int tile) {
   int actual_level = 0;
   if (level > 0 && !atlas.mips.empty())
     actual_level = std::min(level, static_cast<int>(atlas.mips.size()));
-  const Image& image = actual_level == 0 ? atlas.image : atlas.mips[static_cast<std::size_t>(actual_level - 1)];
+  const Image& image =
+      actual_level == 0 ? atlas.image : atlas.mips[static_cast<std::size_t>(actual_level - 1)];
   if (!image.valid())
     return {};
   const int tile_size = std::max(1, image.width / atlas.columns);
@@ -163,11 +164,10 @@ inline std::uint32_t sample_tile(const TileSampler& sampler, float u, float v) {
                             sampler.tile_size - 1);
   const int ty = std::clamp(static_cast<int>(v * static_cast<float>(sampler.tile_size)), 0,
                             sampler.tile_size - 1);
-  const std::uint8_t* texel =
-      sampler.rgba +
-      (static_cast<std::size_t>(sampler.origin_y + ty) * static_cast<std::size_t>(sampler.stride) +
-       static_cast<std::size_t>(sampler.origin_x + tx)) *
-          4;
+  const std::uint8_t* texel = sampler.rgba + (static_cast<std::size_t>(sampler.origin_y + ty) *
+                                                  static_cast<std::size_t>(sampler.stride) +
+                                              static_cast<std::size_t>(sampler.origin_x + tx)) *
+                                                 4;
   return (static_cast<std::uint32_t>(texel[3]) << 24) |
          (static_cast<std::uint32_t>(texel[0]) << 16) |
          (static_cast<std::uint32_t>(texel[1]) << 8) | static_cast<std::uint32_t>(texel[2]);
@@ -190,13 +190,10 @@ void raster_triangle(std::uint32_t* pixels, float* depth, int width, int clip_y0
   if (std::fabs(area) < 1e-6f)
     return;
   const float inv_area = 1.0f / area;
-  const int min_x =
-      std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-  const int max_x =
-      std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+  const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+  const int max_x = std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
   const int min_y = std::max(clip_y0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-  const int max_y =
-      std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+  const int max_y = std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
   if (min_x > max_x || min_y > max_y)
     return;
   const float shade_scale = static_cast<float>(shade) / 255.0f;
@@ -248,20 +245,17 @@ void raster_triangle(std::uint32_t* pixels, float* depth, int width, int clip_y0
 // perspective-correct interpolated, then multiplied over tint and texture.
 void raster_triangle_smooth(std::uint32_t* pixels, float* depth, int width, int clip_y0,
                             int clip_y1, const ScreenVertex& a, const ScreenVertex& b,
-                            const ScreenVertex& c, const TileSampler& sampler,
-                            std::uint32_t tint, bool cutout, float fog_start, float fog_end,
-                            std::uint32_t fog_colour, RenderStats* stats) {
+                            const ScreenVertex& c, const TileSampler& sampler, std::uint32_t tint,
+                            bool cutout, float fog_start, float fog_end, std::uint32_t fog_colour,
+                            RenderStats* stats) {
   const float area = edge(a, b, c.x, c.y);
   if (std::fabs(area) < 1e-6f)
     return;
   const float inv_area = 1.0f / area;
-  const int min_x =
-      std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-  const int max_x =
-      std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+  const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+  const int max_x = std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
   const int min_y = std::max(clip_y0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-  const int max_y =
-      std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+  const int max_y = std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
   if (min_x > max_x || min_y > max_y)
     return;
   const float start_x = static_cast<float>(min_x) + 0.5f;
@@ -296,8 +290,7 @@ void raster_triangle_smooth(std::uint32_t* pixels, float* depth, int width, int 
       std::uint32_t colour = sample & 0xFFFFFFu;
       if (tint != 0xFFFFFFu)
         colour = tint_colour(colour, tint);
-      const float shade =
-          (w0 * a.shade_over_z + w1 * b.shade_over_z + w2 * c.shade_over_z) * z;
+      const float shade = (w0 * a.shade_over_z + w1 * b.shade_over_z + w2 * c.shade_over_z) * z;
       colour = scale(colour, std::clamp(shade, 0.0f, 1.0f));
       const float fog = fog_amount(z, fog_start, fog_end);
       if (fog > 0)
@@ -313,23 +306,19 @@ void raster_triangle_smooth(std::uint32_t* pixels, float* depth, int width, int 
 // Translucent triangle: alpha-blended over the solids already in the frame.
 // The depth buffer is only tested (not written), so water/ice/glass do not hide
 // each other; the pending quads are sorted back-to-front before this runs.
-void raster_translucent_triangle(std::uint32_t* pixels, const float* depth, int width,
-                                 int clip_y0, int clip_y1, const ScreenVertex& a,
-                                 const ScreenVertex& b, const ScreenVertex& c,
-                                 const TileSampler& sampler, std::uint32_t tint, bool smooth,
-                                 int flat_shade, float fog_start, float fog_end,
-                                 std::uint32_t fog_colour, RenderStats* stats) {
+void raster_translucent_triangle(std::uint32_t* pixels, const float* depth, int width, int clip_y0,
+                                 int clip_y1, const ScreenVertex& a, const ScreenVertex& b,
+                                 const ScreenVertex& c, const TileSampler& sampler,
+                                 std::uint32_t tint, bool smooth, int flat_shade, float fog_start,
+                                 float fog_end, std::uint32_t fog_colour, RenderStats* stats) {
   const float area = edge(a, b, c.x, c.y);
   if (std::fabs(area) < 1e-6f)
     return;
   const float inv_area = 1.0f / area;
-  const int min_x =
-      std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-  const int max_x =
-      std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+  const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+  const int max_x = std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
   const int min_y = std::max(clip_y0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-  const int max_y =
-      std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+  const int max_y = std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
   if (min_x > max_x || min_y > max_y)
     return;
   const float flat_scale = static_cast<float>(flat_shade) / 255.0f;
@@ -366,10 +355,9 @@ void raster_translucent_triangle(std::uint32_t* pixels, const float* depth, int 
       if (tint != 0xFFFFFFu)
         colour = tint_colour(colour, tint);
       const float shade =
-          smooth
-              ? std::clamp((w0 * a.shade_over_z + w1 * b.shade_over_z + w2 * c.shade_over_z) * z,
-                           0.0f, 1.0f)
-              : flat_scale;
+          smooth ? std::clamp((w0 * a.shade_over_z + w1 * b.shade_over_z + w2 * c.shade_over_z) * z,
+                              0.0f, 1.0f)
+                 : flat_scale;
       colour = scale(colour, shade);
       const float fog = fog_amount(z, fog_start, fog_end);
       if (fog > 0)
@@ -391,20 +379,17 @@ struct SolidVertex {
   float inv_z = 0;
 };
 
-void raster_solid_triangle(std::uint32_t* pixels, float* depth, int width, int clip_y0,
-                           int clip_y1, const SolidVertex& a, const SolidVertex& b,
-                           const SolidVertex& c, std::uint32_t colour, RenderStats* stats) {
+void raster_solid_triangle(std::uint32_t* pixels, float* depth, int width, int clip_y0, int clip_y1,
+                           const SolidVertex& a, const SolidVertex& b, const SolidVertex& c,
+                           std::uint32_t colour, RenderStats* stats) {
   const float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
   if (std::fabs(area) < 1e-6f)
     return;
   const float inv_area = 1.0f / area;
-  const int min_x =
-      std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-  const int max_x =
-      std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
+  const int min_x = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
+  const int max_x = std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
   const int min_y = std::max(clip_y0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
-  const int max_y =
-      std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+  const int max_y = std::min(clip_y1 - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
   if (min_x > max_x || min_y > max_y)
     return;
   for (int py = min_y; py <= max_y; ++py) {
@@ -412,12 +397,10 @@ void raster_solid_triangle(std::uint32_t* pixels, float* depth, int width, int c
     const std::size_t row = static_cast<std::size_t>(py) * static_cast<std::size_t>(width);
     for (int px = min_x; px <= max_x; ++px) {
       const float sample_x = static_cast<float>(px) + 0.5f;
-      const float w0 = ((b.x - sample_x) * (c.y - sample_y) -
-                        (c.x - sample_x) * (b.y - sample_y)) *
-                       inv_area;
-      const float w1 = ((c.x - sample_x) * (a.y - sample_y) -
-                        (a.x - sample_x) * (c.y - sample_y)) *
-                       inv_area;
+      const float w0 =
+          ((b.x - sample_x) * (c.y - sample_y) - (c.x - sample_x) * (b.y - sample_y)) * inv_area;
+      const float w1 =
+          ((c.x - sample_x) * (a.y - sample_y) - (a.x - sample_x) * (c.y - sample_y)) * inv_area;
       const float w2 = 1.0f - w0 - w1;
       if (w0 < 0 || w1 < 0 || w2 < 0)
         continue;
@@ -483,8 +466,7 @@ void render_world(std::uint32_t* pixels, int width, int height, const BlockAtlas
   render_world_batches(pixels, width, height, atlas, batches, camera, stats);
 }
 
-void render_world_batches(std::uint32_t* pixels, int width, int height,
-                          const BlockAtlas& atlas,
+void render_world_batches(std::uint32_t* pixels, int width, int height, const BlockAtlas& atlas,
                           const std::vector<const std::vector<MeshQuad>*>& batches,
                           const Camera& camera, RenderStats* stats,
                           const std::vector<Billboard>* billboards) {
@@ -766,8 +748,8 @@ void render_world_batches(std::uint32_t* pixels, int width, int height,
         continue;
       if (tri.smooth) {
         raster_triangle_smooth(pixels, depth, width, y0, y1, tri.v[0], tri.v[1], tri.v[2],
-                               tri.sampler, tri.tint, tri.cutout, fog_start, fog_end,
-                               fog_colour, local_stats);
+                               tri.sampler, tri.tint, tri.cutout, fog_start, fog_end, fog_colour,
+                               local_stats);
       } else {
         raster_triangle(pixels, depth, width, y0, y1, tri.v[0], tri.v[1], tri.v[2], tri.sampler,
                         tri.tint, tri.flat_shade, tri.cutout, fog_start, fog_end, fog_colour,
@@ -777,8 +759,8 @@ void render_world_batches(std::uint32_t* pixels, int width, int height,
     for (const BillboardTriangle& tri : billboard_triangles) {
       if (tri.max_y < clip_top || tri.min_y > clip_bottom)
         continue;
-      raster_solid_triangle(pixels, depth, width, y0, y1, tri.v[0], tri.v[1], tri.v[2],
-                            tri.colour, local_stats);
+      raster_solid_triangle(pixels, depth, width, y0, y1, tri.v[0], tri.v[1], tri.v[2], tri.colour,
+                            local_stats);
     }
   });
 

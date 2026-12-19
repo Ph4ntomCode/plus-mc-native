@@ -384,13 +384,14 @@ void commit_retries_after_a_write() {
     CHECK(same_light(*chunk, *expected));
 }
 
-
 // ---- transactional delta edits and checked v0 fallback ---------------------
 
 class DenyBorrowWorld : public mc::world::MemoryWorld {
 public:
   void ensure_chunk_stored(int, int) override {}
-  uint64_t chunk_content_version(int, int) const override { return 0; }
+  uint64_t chunk_content_version(int, int) const override {
+    return 0;
+  }
   std::optional<mc::world::ChunkLease> modify_chunk(int, int) override {
     return std::nullopt;
   }
@@ -416,7 +417,9 @@ public:
     version_reads_ = 0;
     mutated_ = false;
   }
-  bool mutated() const { return mutated_; }
+  bool mutated() const {
+    return mutated_;
+  }
 
 private:
   mutable int version_reads_ = 0;
@@ -521,8 +524,8 @@ void delta_version_mismatch_rolls_back_and_keeps_edits() {
   const auto before = world.load_chunk(0, 0);
   CHECK(before.has_value());
   // Use the recorder directly over the probed world, not over a copy.
-  mc::world::LightWorld probe(std::shared_ptr<mc::world::WorldInterface>(
-      &world, [](mc::world::WorldInterface*) {}));
+  mc::world::LightWorld probe(
+      std::shared_ptr<mc::world::WorldInterface>(&world, [](mc::world::WorldInterface*) {}));
   CHECK(probe.set_block_state(0, 0, 8, 5, 8, block("minecraft:glowstone")));
   world.reset_probe();
   std::vector<mc::world::ChunkLightChange> out;

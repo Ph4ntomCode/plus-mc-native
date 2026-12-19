@@ -33,8 +33,7 @@ int main() {
 
   const ServerStore defaults = default_server_store();
   expect(defaults.servers.size() == 1, "default store has one server");
-  expect(server_key(defaults.servers.front()) == "127.0.0.1:25565",
-         "default server key");
+  expect(server_key(defaults.servers.front()) == "127.0.0.1:25565", "default server key");
   expect(server_key("::1", 25565) == "::1:25565", "IPv6 key is unambiguous enough");
 
   const std::filesystem::path root =
@@ -89,8 +88,7 @@ int main() {
              loaded.servers[0].catalog_key == local.catalog_key &&
              loaded.servers[1].catalog.empty() && loaded.servers[1].catalog_key.empty(),
          "catalog settings stay scoped to one server");
-  expect(loaded.servers[0].pack_signer == local.pack_signer,
-         "verified signer round trips");
+  expect(loaded.servers[0].pack_signer == local.pack_signer, "verified signer round trips");
   expect(profile_directory_name("::1", 25565) != profile_directory_name("__1", 25565) &&
              profile_directory_name("::1", 25565) != profile_directory_name("%3A%3A1", 25565) &&
              profile_directory_name("::1", 25565) != profile_directory_name("::1", 25566),
@@ -107,17 +105,16 @@ int main() {
   std::filesystem::create_directories(root / "cache" / "mc.example.net_25580" / hex('a'));
   std::filesystem::create_directories(root / "cache" / "mc.example.net_25580" / hex('b'));
   {
-    std::ofstream marker(root / "cache" / "mc.example.net_25580" / hex('a') /
-                         ".plusmc-installed", std::ios::binary);
+    std::ofstream marker(root / "cache" / "mc.example.net_25580" / hex('a') / ".plusmc-installed",
+                         std::ios::binary);
     marker << hex('a') << "\n";
-    std::ofstream marker2(root / "cache" / "mc.example.net_25580" / hex('b') /
-                          ".plusmc-installed", std::ios::binary);
+    std::ofstream marker2(root / "cache" / "mc.example.net_25580" / hex('b') / ".plusmc-installed",
+                          std::ios::binary);
     marker2 << hex('b') << "\n";
     std::ofstream active(root / "cache" / "mc.example.net_25580" / "active", std::ios::binary);
     active << hex('b') << "\n";
   }
-  const std::filesystem::path profile =
-      server_profile_path(root / "cache", local);
+  const std::filesystem::path profile = server_profile_path(root / "cache", local);
   expect(profile.filename() == "mc.example.net_25580", "profile directory name");
   expect(active_revision(profile) == hex('b'), "active marker is read");
   const std::vector<RevisionInfo> revisions = installed_revisions(profile);

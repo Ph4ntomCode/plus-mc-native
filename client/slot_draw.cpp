@@ -27,8 +27,8 @@ void put(std::uint32_t* pixels, int width, int height, int x, int y, std::uint32
 }
 
 // Source-over alpha blend of one decoded RGBA texel into the ARGB8888 frame.
-void blend_pixel(std::uint32_t* pixels, int width, int height, int x, int y,
-                 std::uint32_t rgb, std::uint32_t alpha, long long* pixels_written) {
+void blend_pixel(std::uint32_t* pixels, int width, int height, int x, int y, std::uint32_t rgb,
+                 std::uint32_t alpha, long long* pixels_written) {
   if (x < 0 || y < 0 || x >= width || y >= height || alpha == 0)
     return;
   std::size_t index =
@@ -87,8 +87,8 @@ void blit_tile(std::uint32_t* pixels, int width, int height, int x, int y, const
       const std::uint32_t rgb = (r << 16) | (g << 8) | b;
       for (int dy = 0; dy < scale; ++dy)
         for (int dx = 0; dx < scale; ++dx)
-          blend_pixel(pixels, width, height, x + tx * scale + dx, y + ty * scale + dy, rgb,
-                      alpha, pixels_written);
+          blend_pixel(pixels, width, height, x + tx * scale + dx, y + ty * scale + dy, rgb, alpha,
+                      pixels_written);
     }
   }
 }
@@ -175,26 +175,25 @@ void draw_image_region(std::uint32_t* pixels, int width, int height, int x, int 
     const int ty = sy0 + (py - dest_y0) / scale;
     for (int px = clip_x0; px < clip_x1; ++px) {
       const int tx = sx0 + (px - dest_x0) / scale;
-      const std::size_t at =
-          (static_cast<std::size_t>(ty) * static_cast<std::size_t>(image.width) +
-           static_cast<std::size_t>(tx)) * 4;
+      const std::size_t at = (static_cast<std::size_t>(ty) * static_cast<std::size_t>(image.width) +
+                              static_cast<std::size_t>(tx)) *
+                             4;
       if (at + 3 >= image.rgba.size())
         continue;
       const std::uint32_t alpha = image.rgba[at + 3];
       if (alpha == 0)
         continue;
-      const std::uint32_t rgb =
-          (static_cast<std::uint32_t>(image.rgba[at]) << 16) |
-          (static_cast<std::uint32_t>(image.rgba[at + 1]) << 8) |
-          static_cast<std::uint32_t>(image.rgba[at + 2]);
+      const std::uint32_t rgb = (static_cast<std::uint32_t>(image.rgba[at]) << 16) |
+                                (static_cast<std::uint32_t>(image.rgba[at + 1]) << 8) |
+                                static_cast<std::uint32_t>(image.rgba[at + 2]);
       blend_pixel(pixels, width, height, px, py, rgb, alpha, pixels_written);
     }
   }
 }
 
 bool draw_slot_stack(std::uint32_t* pixels, int width, int height, int left, int top,
-                     const ItemStack& stack, const BlockAtlas& atlas,
-                     long long* pixels_written, int scale, const ItemIconAtlas* icons) {
+                     const ItemStack& stack, const BlockAtlas& atlas, long long* pixels_written,
+                     int scale, const ItemIconAtlas* icons) {
   if (stack.empty() || scale <= 0)
     return false;
   const std::string_view name = mc::world::ItemRegistry::instance().name_of(stack.item);
@@ -207,8 +206,7 @@ bool draw_slot_stack(std::uint32_t* pixels, int width, int height, int left, int
     // the sprite's own alpha (glass bottles, tools, potions and so on).
     draw_image_region(pixels, width, height, icon_x, icon_y, *item_image, 0, 0,
                       std::min(item_image->width, BlockAtlas::kTileSize),
-                      std::min(item_image->height, BlockAtlas::kTileSize), scale,
-                      pixels_written);
+                      std::min(item_image->height, BlockAtlas::kTileSize), scale, pixels_written);
     icon = true;
   } else {
     const int tile = item_icon_tile(atlas, name);

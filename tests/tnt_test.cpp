@@ -248,11 +248,11 @@ static void test_blue_skull_resistance_cap() {
   // Every row the table does carry at 3,600,000 is in the tag; the two tag
   // members the table gives something else are the ones above (`moving_piston`
   // is a technical block with -1 and is not placed by this world).
-  for (const char* name : {"minecraft:barrier", "minecraft:bedrock", "minecraft:end_portal",
-                           "minecraft:end_portal_frame", "minecraft:end_gateway",
-                           "minecraft:command_block", "minecraft:chain_command_block",
-                           "minecraft:structure_block", "minecraft:jigsaw", "minecraft:light",
-                           "minecraft:test_block", "minecraft:test_instance_block"})
+  for (const char* name :
+       {"minecraft:barrier", "minecraft:bedrock", "minecraft:end_portal",
+        "minecraft:end_portal_frame", "minecraft:end_gateway", "minecraft:command_block",
+        "minecraft:chain_command_block", "minecraft:structure_block", "minecraft:jigsaw",
+        "minecraft:light", "minecraft:test_block", "minecraft:test_instance_block"})
     CHECK(block_has_tag(kBlockTagWitherImmune, name));
   NameWorld bedrock = floor_of("minecraft:bedrock");
   ExplosionLevel capped_bedrock = bedrock.level(0.0);

@@ -96,7 +96,8 @@ std::string Companion::answer(const HeadlessOptions& options, std::string_view c
       limits.max_host_bytes = 4096;
       limits.presentation_sha256 = report.client_sha256;
       const auto root = std::filesystem::path(report.package).parent_path();
-      auto instance = wasm::Instance::create_component(root / report.client_module, limits, *this, &error);
+      auto instance =
+          wasm::Instance::create_component(root / report.client_module, limits, *this, &error);
       if (!instance || !instance->start(&error))
         throw std::runtime_error("client component refused");
       instances_.push_back(std::move(instance));

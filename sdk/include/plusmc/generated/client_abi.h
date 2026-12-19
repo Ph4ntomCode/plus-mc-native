@@ -39,8 +39,10 @@ typedef int32_t (*pmc_client_cancel_fn)(void*, uint64_t);
 typedef uint64_t (*pmc_client_tick_count_fn)(void*);
 typedef const char* (*pmc_client_version_fn)(void*);
 typedef int32_t (*pmc_client_frame_size_fn)(pmc_client_frame*);
-typedef void (*pmc_client_frame_rect_fn)(pmc_client_frame*, int32_t, int32_t, int32_t, int32_t, uint32_t);
-typedef void (*pmc_client_frame_text_fn)(pmc_client_frame*, int32_t, int32_t, const char*, uint32_t);
+typedef void (*pmc_client_frame_rect_fn)(pmc_client_frame*, int32_t, int32_t, int32_t, int32_t,
+                                         uint32_t);
+typedef void (*pmc_client_frame_text_fn)(pmc_client_frame*, int32_t, int32_t, const char*,
+                                         uint32_t);
 typedef int32_t (*pmc_client_load_fn)(const pmc_client_api*, void**);
 typedef void (*pmc_client_lifecycle_fn)(void*);
 

@@ -74,8 +74,7 @@ void render_world(std::uint32_t* pixels, int width, int height, const BlockAtlas
 // quads. `render_world` is this with a single batch.
 // `billboards`, when given, are drawn after the mesh into the same depth buffer:
 // an entity behind a block stays behind it.
-void render_world_batches(std::uint32_t* pixels, int width, int height,
-                          const BlockAtlas& atlas,
+void render_world_batches(std::uint32_t* pixels, int width, int height, const BlockAtlas& atlas,
                           const std::vector<const std::vector<MeshQuad>*>& batches,
                           const Camera& camera, RenderStats* stats,
                           const std::vector<Billboard>* billboards = nullptr);

@@ -8,8 +8,12 @@
 namespace {
 const pmc_host_api* api;
 std::filesystem::path data;
-void mark(const char* name, const char* value = "ok") { std::ofstream(data / name) << value; }
-void queued(void*) { mark("queued-ran"); }
+void mark(const char* name, const char* value = "ok") {
+  std::ofstream(data / name) << value;
+}
+void queued(void*) {
+  mark("queued-ran");
+}
 void blocker(void*) {
   mark("started");
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -18,7 +22,8 @@ void blocker(void*) {
   mark("finished", std::filesystem::exists(data / "release") ? "released" : "timeout");
 }
 void submit(void*, pmc_command*) {
-  mark("submitted", api->schedule_async(api->host, &queued, nullptr) != 0 ? "accepted" : "rejected");
+  mark("submitted",
+       api->schedule_async(api->host, &queued, nullptr) != 0 ? "accepted" : "rejected");
 }
 int load(const pmc_host_api* host, void**) {
   api = host;
@@ -26,9 +31,20 @@ int load(const pmc_host_api* host, void**) {
   return api->command(api->host, "unload-peer-submit", "/unload-peer-submit", &submit, nullptr);
 }
 void enable(void*) {
-  mark("scheduled", api->schedule_async(api->host, &blocker, nullptr) != 0 ? "accepted" : "rejected");
+  mark("scheduled",
+       api->schedule_async(api->host, &blocker, nullptr) != 0 ? "accepted" : "rejected");
 }
-const pmc_plugin plugin{sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "unload-peer", "1.0.0",
-                        "tests", "Unrelated async unload regression", &load, &enable, nullptr, nullptr};
+const pmc_plugin plugin{sizeof(pmc_plugin),
+                        PMC_PLUGIN_ABI_VERSION,
+                        "unload-peer",
+                        "1.0.0",
+                        "tests",
+                        "Unrelated async unload regression",
+                        &load,
+                        &enable,
+                        nullptr,
+                        nullptr};
+} // namespace
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() {
+  return &plugin;
 }
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry() { return &plugin; }

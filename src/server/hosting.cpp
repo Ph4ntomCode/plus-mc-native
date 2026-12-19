@@ -283,8 +283,7 @@ std::vector<PlayerListEntry> load_player_list(const fs::path& path) {
   return parse_player_list(text);
 }
 
-bool load_plugin_permission_overrides(const fs::path& path,
-                                      PluginPermissionOverrides* out,
+bool load_plugin_permission_overrides(const fs::path& path, PluginPermissionOverrides* out,
                                       std::string* error) {
   if (out == nullptr || error == nullptr)
     return false;
@@ -347,14 +346,13 @@ bool load_plugin_permission_overrides(const fs::path& path,
         if (i == 8 || i == 13 || i == 18 || i == 23)
           uuid_key = c == '-';
         else
-          uuid_key = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                     (c >= 'A' && c <= 'F');
+          uuid_key = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
       }
       const bool name_key = !name.empty() && name.size() <= 16 &&
-          std::all_of(name.begin(), name.end(), [](unsigned char c) {
-            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                   (c >= '0' && c <= '9') || c == '_';
-          });
+                            std::all_of(name.begin(), name.end(), [](unsigned char c) {
+                              return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                     (c >= '0' && c <= '9') || c == '_';
+                            });
       if (!uuid_key && !name_key) {
         *error = "invalid player name '" + name + "'";
         return false;
@@ -364,8 +362,7 @@ bool load_plugin_permission_overrides(const fs::path& path,
         return false;
       }
       const std::string normalized_name = lower(name);
-      auto [player, inserted] = parsed.emplace(normalized_name,
-                                                std::map<std::string, int>{});
+      auto [player, inserted] = parsed.emplace(normalized_name, std::map<std::string, int>{});
       if (!inserted) {
         *error = "duplicate player name ignoring case: '" + name + "'";
         return false;
@@ -373,16 +370,14 @@ bool load_plugin_permission_overrides(const fs::path& path,
       for (const auto& [node, value] : nodes.object_items()) {
         if (node.empty() || node.size() > 128 ||
             !std::all_of(node.begin(), node.end(), [](unsigned char c) {
-              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                     c == '.' || c == '_' || c == '-';
+              return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+                     c == '-';
             })) {
           *error = "invalid permission node '" + node + "'";
           return false;
         }
-        if (!value.is_string() ||
-            (value.as_string() != "allow" && value.as_string() != "deny")) {
-          *error = "permission '" + node + "' for '" + name +
-                   "' must be 'allow' or 'deny'";
+        if (!value.is_string() || (value.as_string() != "allow" && value.as_string() != "deny")) {
+          *error = "permission '" + node + "' for '" + name + "' must be 'allow' or 'deny'";
           return false;
         }
         if (++permission_count > 65536) {

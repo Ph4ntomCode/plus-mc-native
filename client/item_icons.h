@@ -63,8 +63,8 @@ inline bool load_item_icons(const AssetCacheManifest& manifest, ItemIconAtlas* o
         entry.path.compare(0, kPrefix.size(), kPrefix) != 0 ||
         entry.path.compare(entry.path.size() - kSuffix.size(), kSuffix.size(), kSuffix) != 0)
       continue;
-    const std::string key = entry.path.substr(
-        kPrefix.size(), entry.path.size() - kPrefix.size() - kSuffix.size());
+    const std::string key =
+        entry.path.substr(kPrefix.size(), entry.path.size() - kPrefix.size() - kSuffix.size());
     if (key.empty() || key.find('/') != std::string::npos)
       continue;
     std::string bytes;

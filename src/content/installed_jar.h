@@ -248,8 +248,7 @@ public:
   // `*error` describes the refusal. `expected` is the SHA-1 the launcher profile
   // must carry (empty accepts the profile's digest).
   bool open(const fs::path& path, std::string* error, std::string_view expected = {},
-            bool skip_unsafe_names = false,
-            std::vector<std::string>* skipped_unsafe = nullptr) {
+            bool skip_unsafe_names = false, std::vector<std::string>* skipped_unsafe = nullptr) {
     if (error == nullptr) {
       static std::string discard;
       error = &discard;
@@ -401,7 +400,7 @@ public:
 private:
 #if !defined(_WIN32)
   static bool identity_of(int fd, FileIdentity* out) {
-    struct stat st {};
+    struct stat st{};
     if (::fstat(fd, &st) != 0)
       return false;
     if (!S_ISREG(st.st_mode))
@@ -429,8 +428,7 @@ private:
     while (done < size) {
       if (offset + done > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()))
         return false;
-      const ssize_t got = ::pread(fd, bytes + done, size - done,
-                                  static_cast<off_t>(offset + done));
+      const ssize_t got = ::pread(fd, bytes + done, size - done, static_cast<off_t>(offset + done));
       if (got < 0) {
         if (errno == EINTR)
           continue;
@@ -443,9 +441,8 @@ private:
     return true;
   }
 
-  static bool parse_archive(Archive& archive, std::string* error,
-                           bool skip_unsafe_names = false,
-                           std::vector<std::string>* skipped_unsafe = nullptr) {
+  static bool parse_archive(Archive& archive, std::string* error, bool skip_unsafe_names = false,
+                            std::vector<std::string>* skipped_unsafe = nullptr) {
     const std::uint64_t size = archive.size;
     const std::uint64_t search_floor = size > 22 + 65535 ? size - 22 - 65535 : 0;
     std::uint64_t eocd = 0;
@@ -534,8 +531,7 @@ private:
       const std::uint16_t comment_len = rd16(h + 32);
       const std::uint16_t start_disk = rd16(h + 34);
       const std::uint32_t local_offset = rd32(h + 42);
-      const std::uint64_t entry_len =
-          46ull + name_len + extra_len + comment_len;
+      const std::uint64_t entry_len = 46ull + name_len + extra_len + comment_len;
       if (directory.size() - pos < entry_len) {
         *error = "zip central directory entry overruns directory";
         return false;
@@ -593,8 +589,7 @@ private:
       if (!validate_local(archive, name, entry, &validated, error))
         return false;
       physical.push_back({validated.offset,
-                          validated.data_offset + validated.compressed +
-                              validated.descriptor_size,
+                          validated.data_offset + validated.compressed + validated.descriptor_size,
                           name});
       if (!safe) {
         // Asset-cache callers validate and skip unsafe names themselves; the
@@ -612,10 +607,9 @@ private:
       *error = "zip central directory has trailing bytes";
       return false;
     }
-    std::sort(physical.begin(), physical.end(),
-              [](const Physical& a, const Physical& b) {
-                return a.begin < b.begin || (a.begin == b.begin && a.end < b.end);
-              });
+    std::sort(physical.begin(), physical.end(), [](const Physical& a, const Physical& b) {
+      return a.begin < b.begin || (a.begin == b.begin && a.end < b.end);
+    });
     if (physical.empty()) {
       if (cd_offset != 0) {
         *error = "zip archive has hidden data before its central directory";
@@ -646,8 +640,7 @@ private:
   }
 
   static bool validate_local(const Archive& archive, const std::string& name,
-                             const ZipEntry& central, ZipEntry* out,
-                             std::string* error) {
+                             const ZipEntry& central, ZipEntry* out, std::string* error) {
     if (central.offset + 30 > archive.size) {
       *error = "zip local header is out of bounds";
       return false;
@@ -751,8 +744,8 @@ private:
     return true;
   }
 
-  static bool read_entry(const Archive& archive, const std::string& name,
-                         const ZipEntry& entry, std::vector<std::uint8_t>* out) {
+  static bool read_entry(const Archive& archive, const std::string& name, const ZipEntry& entry,
+                         std::vector<std::uint8_t>* out) {
     // Revalidate the local record against the immutable snapshot as well; the
     // archive may have been altered on disk by another process between calls.
     ZipEntry local;
@@ -769,9 +762,8 @@ private:
 
     if (entry.method == 0) {
       out->resize(static_cast<std::size_t>(uncompressed));
-      if (uncompressed != 0 &&
-          !pread_exact(archive.fd, data_offset, out->data(),
-                       static_cast<std::size_t>(uncompressed))) {
+      if (uncompressed != 0 && !pread_exact(archive.fd, data_offset, out->data(),
+                                            static_cast<std::size_t>(uncompressed))) {
         out->clear();
         return false;
       }
@@ -782,8 +774,7 @@ private:
         crc = crc32(crc, out->data() + done, static_cast<uInt>(part));
         done += part;
       }
-      if (static_cast<std::uint32_t>(crc) != entry.crc32 ||
-          !check_identity(archive, &error)) {
+      if (static_cast<std::uint32_t>(crc) != entry.crc32 || !check_identity(archive, &error)) {
         out->clear();
         return false;
       }
@@ -802,7 +793,9 @@ private:
     }
     struct InflateGuard {
       z_stream* s;
-      ~InflateGuard() { inflateEnd(s); }
+      ~InflateGuard() {
+        inflateEnd(s);
+      }
     } guard{&stream};
 
     std::array<std::uint8_t, 64 * 1024> input{};
@@ -824,8 +817,7 @@ private:
         stream.avail_in = static_cast<uInt>(want);
       }
       if (stream.total_out < uncompressed) {
-        const std::size_t remaining =
-            static_cast<std::size_t>(uncompressed - stream.total_out);
+        const std::size_t remaining = static_cast<std::size_t>(uncompressed - stream.total_out);
         stream.next_out = out->data() + stream.total_out;
         stream.avail_out = static_cast<uInt>(std::min<std::size_t>(remaining, 1u << 30));
       } else {
@@ -862,24 +854,33 @@ private:
       crc = crc32(crc, out->data() + done, static_cast<uInt>(part));
       done += part;
     }
-    if (static_cast<std::uint32_t>(crc) != entry.crc32 ||
-        !check_identity(archive, &error)) {
+    if (static_cast<std::uint32_t>(crc) != entry.crc32 || !check_identity(archive, &error)) {
       out->clear();
       return false;
     }
     return true;
   }
 #else
-  static bool identity_of(int, FileIdentity*) { return false; }
-  static bool pread_exact(int, std::uint64_t, void*, std::size_t) { return false; }
+  static bool identity_of(int, FileIdentity*) {
+    return false;
+  }
+  static bool pread_exact(int, std::uint64_t, void*, std::size_t) {
+    return false;
+  }
   static bool parse_archive(Archive&, std::string*, bool, std::vector<std::string>*) {
     return false;
   }
   static bool validate_local(const Archive&, const std::string&, const ZipEntry&, ZipEntry*,
-                             std::string*) { return false; }
-  static bool check_identity(const Archive&, std::string*) { return false; }
+                             std::string*) {
+    return false;
+  }
+  static bool check_identity(const Archive&, std::string*) {
+    return false;
+  }
   static bool read_entry(const Archive&, const std::string&, const ZipEntry&,
-                         std::vector<std::uint8_t>*) { return false; }
+                         std::vector<std::uint8_t>*) {
+    return false;
+  }
 #endif
 
 public:

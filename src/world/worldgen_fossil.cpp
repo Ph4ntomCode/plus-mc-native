@@ -3,8 +3,8 @@
 // `FossilFeature.place`, over the generated `worldgen_fossil_table.h`. The
 // header names the stage's two approximations (neighbouring columns in the
 // height/empty-corner scans, and dropped out-of-column writes).
-#include "world/installed_templates.h"
 #include "world/worldgen_fossil.h"
+#include "world/installed_templates.h"
 
 #include <algorithm>
 #include <cstddef>

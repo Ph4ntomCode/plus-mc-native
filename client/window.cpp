@@ -3,16 +3,15 @@
 #include "window.h"
 
 #include "assets.h"
-#include "sha1.h"
 #include "atlas.h"
 #include "block_models.h"
 #include "chunk_data.h"
 #include "chunk_mesh.h"
 #include "chunk_store.h"
-#include "headless_client.h"
-#include "container_screen.h"
 #include "container_input.h"
+#include "container_screen.h"
 #include "gui_textures_loader.h"
+#include "headless_client.h"
 #include "hotbar.h"
 #include "inventory.h"
 #include "menu.h"
@@ -22,28 +21,29 @@
 #include "player.h"
 #include "raster.h"
 #include "scale.h"
+#include "sha1.h"
 #include "world/item.h"
 #include "world/registry.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <exception>
-#include <filesystem>
-#include <functional>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
 
 #if defined(PLUSMC_HAVE_SDL3)
-#include <SDL3/SDL.h>
 #include "multiplayer.h"
 #include "singleplayer.h"
+#include <SDL3/SDL.h>
 #endif
 
 namespace mc::client {
@@ -171,32 +171,32 @@ int armor_points_for(const PlayerInventory& inventory) {
     if (i == 0 && name == "minecraft:turtle_helmet") {
       value = 2;
     } else if (i == 0 && name.ends_with("_helmet")) {
-      value = name.starts_with("minecraft:leather_")   ? 1
+      value = name.starts_with("minecraft:leather_")     ? 1
               : name.starts_with("minecraft:chainmail_") ? 2
               : name.starts_with("minecraft:diamond_")   ? 3
               : name.starts_with("minecraft:netherite_") ? 3
-                                                          : 2;
+                                                         : 2;
     } else if (i == 1 && name.ends_with("_chestplate")) {
-      value = name.starts_with("minecraft:leather_")   ? 3
+      value = name.starts_with("minecraft:leather_")     ? 3
               : name.starts_with("minecraft:chainmail_") ? 5
               : name.starts_with("minecraft:golden_")    ? 5
               : name.starts_with("minecraft:diamond_")   ? 8
               : name.starts_with("minecraft:netherite_") ? 8
-                                                          : 6;
+                                                         : 6;
     } else if (i == 2 && name.ends_with("_leggings")) {
-      value = name.starts_with("minecraft:leather_")   ? 2
+      value = name.starts_with("minecraft:leather_")     ? 2
               : name.starts_with("minecraft:chainmail_") ? 4
               : name.starts_with("minecraft:golden_")    ? 3
               : name.starts_with("minecraft:diamond_")   ? 6
               : name.starts_with("minecraft:netherite_") ? 6
-                                                          : 5;
+                                                         : 5;
     } else if (i == 3 && name.ends_with("_boots")) {
-      value = name.starts_with("minecraft:leather_")   ? 1
+      value = name.starts_with("minecraft:leather_")     ? 1
               : name.starts_with("minecraft:chainmail_") ? 1
               : name.starts_with("minecraft:golden_")    ? 1
               : name.starts_with("minecraft:diamond_")   ? 3
               : name.starts_with("minecraft:netherite_") ? 3
-                                                          : 2;
+                                                         : 2;
     }
     points += value;
   }
@@ -254,8 +254,7 @@ SDL_Texture* make_block_texture(SDL_Renderer* renderer, const Image& image) {
   return texture;
 }
 
-bool create_scene_textures(SDL_Renderer* renderer, const BlockAtlas& atlas,
-                           SceneTextures* out) {
+bool create_scene_textures(SDL_Renderer* renderer, const BlockAtlas& atlas, SceneTextures* out) {
   out->mips[0] = make_block_texture(renderer, atlas.image);
   if (out->mips[0] == nullptr)
     return false;
@@ -350,10 +349,9 @@ void draw_scene(SDL_Renderer* renderer, int width, int height, const SceneTextur
       SDL_SetTextureColorMod(texture, shade, shade, shade);
       for (int x = 0; x < width; x += cell) {
         const int index = textures->ground[((x / cell) + row) % textures->ground_count];
-        const SDL_FRect source{
-            static_cast<float>((index % textures->columns) * tile_px),
-            static_cast<float>((index / textures->columns) * tile_px),
-            static_cast<float>(tile_px), static_cast<float>(tile_px)};
+        const SDL_FRect source{static_cast<float>((index % textures->columns) * tile_px),
+                               static_cast<float>((index / textures->columns) * tile_px),
+                               static_cast<float>(tile_px), static_cast<float>(tile_px)};
         const SDL_FRect destination{static_cast<float>(x), static_cast<float>(y),
                                     static_cast<float>(cell), static_cast<float>(cell)};
         SDL_RenderTexture(renderer, texture, &source, &destination);
@@ -373,8 +371,8 @@ void draw_scene(SDL_Renderer* renderer, int width, int height, const SceneTextur
         const Rgb base = light ? near_light : near_dark;
         const Rgb faded = lerp(Rgb{0x8F, 0xB0, 0xA6}, base, std::min(1.0f, depth * 1.6f));
         SDL_SetRenderDrawColor(renderer, faded.r, faded.g, faded.b, 0xFF);
-        const SDL_FRect rect{static_cast<float>(x), static_cast<float>(y),
-                             static_cast<float>(cell), static_cast<float>(cell)};
+        const SDL_FRect rect{static_cast<float>(x), static_cast<float>(y), static_cast<float>(cell),
+                             static_cast<float>(cell)};
         SDL_RenderFillRect(renderer, &rect);
       }
     }
@@ -382,15 +380,15 @@ void draw_scene(SDL_Renderer* renderer, int width, int height, const SceneTextur
 
   // A HUD bar, so the frame has a second flat region a test can identify.
   SDL_SetRenderDrawColor(renderer, 0x1E, 0x1E, 0x24, 0xFF);
-  const SDL_FRect bar{0.0f, static_cast<float>(height) - height / 12.0f,
-                      static_cast<float>(width), height / 12.0f};
+  const SDL_FRect bar{0.0f, static_cast<float>(height) - height / 12.0f, static_cast<float>(width),
+                      height / 12.0f};
   SDL_RenderFillRect(renderer, &bar);
 }
 
 // The atlas on its own, one texel per pixel, so its pixels can be compared with
 // the cache's textures exactly. A frame larger than the atlas is black around it.
-void draw_atlas_smoke(SDL_Renderer* renderer, int width, int height,
-                      const SceneTextures* textures, int mip) {
+void draw_atlas_smoke(SDL_Renderer* renderer, int width, int height, const SceneTextures* textures,
+                      int mip) {
   SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0xFF);
   const SDL_FRect all{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)};
   SDL_RenderFillRect(renderer, &all);
@@ -407,8 +405,8 @@ void draw_atlas_smoke(SDL_Renderer* renderer, int width, int height,
 
 // The one P6 writer: the ARGB8888 surface and the frame buffers a smoke run
 // keeps are the same pixels, so only the row pitch differs between them.
-bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width,
-               int height, const std::string& path, int* distinct, std::string* error) {
+bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width, int height,
+               const std::string& path, int* distinct, std::string* error) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) {
     *error = "cannot write " + path;
@@ -422,8 +420,7 @@ bool write_ppm(const std::uint32_t* pixels, std::size_t pitch_bytes, int width,
     for (int x = 0; x < width; ++x) {
       const std::uint32_t argb = row[x];
       const char rgb[3] = {static_cast<char>((argb >> 16) & 0xFF),
-                           static_cast<char>((argb >> 8) & 0xFF),
-                           static_cast<char>(argb & 0xFF)};
+                           static_cast<char>((argb >> 8) & 0xFF), static_cast<char>(argb & 0xFF)};
       out.write(rgb, 3);
       colours.insert(argb & 0xFFFFFF);
     }
@@ -447,10 +444,10 @@ bool blit_frame_fast(SDL_Surface* src, SDL_Surface* dst) {
 #if SDL_BYTEORDER == SDL_LIL_ENDIAN
   if (src->format != SDL_PIXELFORMAT_ARGB8888)
     return false;
-  const bool bgr = dst->format == SDL_PIXELFORMAT_ARGB8888 ||
-                   dst->format == SDL_PIXELFORMAT_XRGB8888;
-  const bool rgb = dst->format == SDL_PIXELFORMAT_ABGR8888 ||
-                   dst->format == SDL_PIXELFORMAT_XBGR8888;
+  const bool bgr =
+      dst->format == SDL_PIXELFORMAT_ARGB8888 || dst->format == SDL_PIXELFORMAT_XRGB8888;
+  const bool rgb =
+      dst->format == SDL_PIXELFORMAT_ABGR8888 || dst->format == SDL_PIXELFORMAT_XBGR8888;
   if (!bgr && !rgb)
     return false;
   if (src->w < 1 || src->h < 1 || dst->w < 1 || dst->h < 1)
@@ -463,8 +460,8 @@ bool blit_frame_fast(SDL_Surface* src, SDL_Surface* dst) {
     for (int y = 0; y < dst->h; ++y) {
       const auto* in = reinterpret_cast<const std::uint32_t*>(
           src_pixels + static_cast<std::size_t>(y) * src->pitch);
-      auto* out = reinterpret_cast<std::uint32_t*>(
-          dst_pixels + static_cast<std::size_t>(y) * dst->pitch);
+      auto* out =
+          reinterpret_cast<std::uint32_t*>(dst_pixels + static_cast<std::size_t>(y) * dst->pitch);
       if (bgr && dst->format == SDL_PIXELFORMAT_XRGB8888) {
         std::memcpy(out, in, static_cast<std::size_t>(dst->w) * 4);
       } else if (bgr) {
@@ -495,8 +492,7 @@ bool blit_frame_fast(SDL_Surface* src, SDL_Surface* dst) {
 // The player's speed. The reconcile smoke records it around a snap, which must
 // leave none of the velocity the client carried into the correction.
 double speed_of(const PlayerState& player) {
-  return std::sqrt(player.vx * player.vx + player.vy * player.vy +
-                   player.vz * player.vz);
+  return std::sqrt(player.vx * player.vx + player.vy * player.vy + player.vz * player.vz);
 }
 
 // Snapshot the held set into a summary count and its type ids: one pass, one
@@ -523,17 +519,16 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     return 1;
   };
 
-  if (options.width < 64 || options.height < 64 || options.width > 7680 ||
-      options.height > 4320)
+  if (options.width < 64 || options.height < 64 || options.width > 7680 || options.height > 4320)
     return fail("window size must be 64..7680 by 64..4320");
 #if !defined(PLUSMC_HAVE_SDL3)
-  return fail(
-      "this build has no SDL3 (configure with -DPLUSMC_CLIENT_WINDOW=ON and the vendored "
-      "third_party/SDL3)");
+  return fail("this build has no SDL3 (configure with -DPLUSMC_CLIENT_WINDOW=ON and the vendored "
+              "third_party/SDL3)");
 #else
   if (options.singleplayer_smoke &&
       (options.launcher_settings.empty() || !options.open_window || options.world ||
-       std::filesystem::exists(std::filesystem::path(options.launcher_settings).parent_path() / "saves")))
+       std::filesystem::exists(std::filesystem::path(options.launcher_settings).parent_path() /
+                               "saves")))
     return fail("The singleplayer smoke test requires a fresh settings directory and --window.");
   if (options.menu_input_smoke &&
       (options.launcher_settings.empty() || !options.open_window || options.world ||
@@ -546,14 +541,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
        options.scene || options.atlas_smoke ||
        std::filesystem::exists(std::filesystem::path(options.launcher_settings).parent_path() /
                                "saves")))
-    return fail("The local container input smoke test requires a fresh settings directory and --window.");
+    return fail(
+        "The local container input smoke test requires a fresh settings directory and --window.");
   if (!SDL_Init(SDL_INIT_VIDEO))
     return fail(std::string("SDL_Init failed: ") + SDL_GetError());
   const char* driver = SDL_GetCurrentVideoDriver();
   out.video_driver = driver != nullptr ? driver : "unknown";
 
-  SDL_Surface* surface =
-      SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ARGB8888);
+  SDL_Surface* surface = SDL_CreateSurface(options.width, options.height, SDL_PIXELFORMAT_ARGB8888);
   if (surface == nullptr) {
     SDL_Quit();
     return fail(std::string("cannot create the frame surface: ") + SDL_GetError());
@@ -585,7 +580,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       return fail(mod_error.empty() ? "client mod load failed" : mod_error);
     }
     if (!SDL_LockSurface(surface)) {
-      const std::string message = std::string("cannot lock the mod smoke surface: ") + SDL_GetError();
+      const std::string message =
+          std::string("cannot lock the mod smoke surface: ") + SDL_GetError();
       SDL_DestroyRenderer(renderer);
       SDL_DestroySurface(surface);
       SDL_Quit();
@@ -593,8 +589,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     }
     auto* pixels = static_cast<std::uint32_t*>(surface->pixels);
     for (int y = 0; y < render_height; ++y) {
-      auto* row = reinterpret_cast<std::uint32_t*>(
-          static_cast<std::uint8_t*>(surface->pixels) + static_cast<std::size_t>(y) * surface->pitch);
+      auto* row = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(surface->pixels) +
+                                                   static_cast<std::size_t>(y) * surface->pitch);
       std::fill(row, row + render_width, 0x00202830u);
     }
     mods.tick();
@@ -627,8 +623,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   ClientModHost client_mods;
   if (!options.mods_dir.empty()) {
     std::string mod_error;
-    if (!client_mods.load(options.mods_dir, &mod_error) ||
-        !client_mods.enable(&mod_error)) {
+    if (!client_mods.load(options.mods_dir, &mod_error) || !client_mods.enable(&mod_error)) {
       SDL_DestroyRenderer(renderer);
       SDL_DestroySurface(surface);
       SDL_Quit();
@@ -754,7 +749,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     session_options.chat.clear();
     std::string session_error;
     if (!have_atlas || !assets.vanilla) {
-      out.world_error = "Missing block atlas. Run plusmc-client --prepare-assets with your Minecraft install.";
+      out.world_error =
+          "Missing block atlas. Run plusmc-client --prepare-assets with your Minecraft install.";
     } else if (!session.open(session_options, &world_store, &spawn, &session_error)) {
       out.world_error = session_error.empty() ? "the session failed" : session_error;
     } else {
@@ -765,9 +761,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         dirty_columns.push_back(key);
       const auto mesh_start = std::chrono::steady_clock::now();
       out.stream_columns_meshed += world_mesh->update(world_store, &dirty_columns);
-      out.world_ms += std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - mesh_start)
-                          .count();
+      out.world_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mesh_start)
+              .count();
       player.x = spawn.x;
       player.y = spawn.y;
       player.z = spawn.z;
@@ -790,7 +786,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       // the write outside creative mode, which is vanilla's own gate.
       if (have_world && spawn.gamemode == 1) {
         static constexpr const char* kHotbarItems[] = {"minecraft:stone", "minecraft:dirt",
-                                                      "minecraft:oak_planks", "minecraft:glass"};
+                                                       "minecraft:oak_planks", "minecraft:glass"};
         for (int slot = 0; slot < 4; ++slot) {
           const auto item = mc::world::ItemRegistry::instance().id_of(kHotbarItems[slot]);
           if (item && session.set_creative_slot(slot, *item, 64))
@@ -833,9 +829,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     const int eye_y = static_cast<int>(std::floor(world_camera.y));
     const int eye_z = static_cast<int>(std::floor(world_camera.z));
     const std::string eye_block = block_name_of(world_store.id_at(eye_x, eye_y, eye_z));
-    world_camera.underwater =
-        block_models.available() &&
-        (eye_block == "minecraft:water" || eye_block == "minecraft:bubble_column");
+    world_camera.underwater = block_models.available() && (eye_block == "minecraft:water" ||
+                                                           eye_block == "minecraft:bubble_column");
     if (block_models.available()) {
       const int chunks = session.radius() > 0 ? session.radius() : session.view_distance();
       if (chunks > 0) {
@@ -913,7 +908,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   std::string menu_error;
   const auto open_worlds = [&]() {
     worlds = std::make_unique<Singleplayer>(menu, window, render_width, render_height,
-                                             options.launcher_settings);
+                                            options.launcher_settings);
     seed_creative_inventory(&worlds->inventory, true);
   };
   if (window && menu.screen == MenuScreen::SelectWorld)
@@ -925,7 +920,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     save.seed = 42;
     save.dimension = 0;
     save.path = (std::filesystem::path(options.launcher_settings).parent_path() / "saves" /
-                 "container-input.pmcw").string();
+                 "container-input.pmcw")
+                    .string();
     std::filesystem::create_directories(std::filesystem::path(save.path).parent_path());
     worlds->launch = save;
     // The smoke supplies its own deterministic stacks through the container.
@@ -936,7 +932,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   std::unique_ptr<Multiplayer> multiplayer;
   const auto open_multiplayer = [&]() {
     multiplayer = std::make_unique<Multiplayer>(menu, window, render_width, render_height,
-                                               options.launcher_settings);
+                                                options.launcher_settings);
     multiplayer->open();
   };
   if (window && menu.screen == MenuScreen::Multiplayer)
@@ -1133,121 +1129,121 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       return false;
     if (menu.screen == MenuScreen::Title) {
       switch (index) {
-        case 0:
-          open_worlds();
-          break;
-        case 1:
-          open_multiplayer();
-          break;
-        case 4:
-          open_language();
-          break;
-        case 5:
-          open_settings_screen(MenuScreen::Accessibility, MenuScreen::Title);
-          break;
-        case 6:
-          open_settings_screen(MenuScreen::Options, MenuScreen::Title);
-          break;
-        case 7:
-          return true; // Quit Game
-        default:
-          break; // Realms and Friends are disabled.
+      case 0:
+        open_worlds();
+        break;
+      case 1:
+        open_multiplayer();
+        break;
+      case 4:
+        open_language();
+        break;
+      case 5:
+        open_settings_screen(MenuScreen::Accessibility, MenuScreen::Title);
+        break;
+      case 6:
+        open_settings_screen(MenuScreen::Options, MenuScreen::Title);
+        break;
+      case 7:
+        return true; // Quit Game
+      default:
+        break; // Realms and Friends are disabled.
       }
       return false;
     }
     if (menu.screen == MenuScreen::Options) {
       switch (index) {
-        case 0: { // FOV
-          const float fraction = slider_fraction_from_mouse(index, from_mouse);
-          if (fraction >= 0.0f) {
-            settings.fov = 30 + static_cast<int>(std::lround(fraction * 80.0f));
-          } else {
-            settings.fov = settings.fov >= 110 ? 30 : std::min(110, settings.fov + 10);
-          }
-          settings.fov = std::clamp(settings.fov, 30, 110);
-          world_camera.fov = static_cast<float>(settings.fov);
-          save_settings();
-          break;
+      case 0: { // FOV
+        const float fraction = slider_fraction_from_mouse(index, from_mouse);
+        if (fraction >= 0.0f) {
+          settings.fov = 30 + static_cast<int>(std::lround(fraction * 80.0f));
+        } else {
+          settings.fov = settings.fov >= 110 ? 30 : std::min(110, settings.fov + 10);
         }
-        case 1: // Online...
-        case 2: // Skin Customization...
-        case 3: // Music & Sounds...
-        case 5: // Controls...
-        case 7: // Chat Settings...
-        case 8: // Resource Packs...
-        case 11: // Credits & Attribution...
-          unsupported_option();
-          break;
-        case 4: // Video Settings...
-          open_settings_screen(MenuScreen::Video, MenuScreen::Options);
-          break;
-        case 6: // Language...
-          open_language();
-          break;
-        case 9: // Accessibility Settings...
-          open_settings_screen(MenuScreen::Accessibility, MenuScreen::Options);
-          break;
-        case 10: // Telemetry Data
-          break; // Disabled, with its tooltip.
-        case 12: // Done
-          close_sub_screen();
-          break;
-        default:
-          break;
+        settings.fov = std::clamp(settings.fov, 30, 110);
+        world_camera.fov = static_cast<float>(settings.fov);
+        save_settings();
+        break;
+      }
+      case 1:  // Online...
+      case 2:  // Skin Customization...
+      case 3:  // Music & Sounds...
+      case 5:  // Controls...
+      case 7:  // Chat Settings...
+      case 8:  // Resource Packs...
+      case 11: // Credits & Attribution...
+        unsupported_option();
+        break;
+      case 4: // Video Settings...
+        open_settings_screen(MenuScreen::Video, MenuScreen::Options);
+        break;
+      case 6: // Language...
+        open_language();
+        break;
+      case 9: // Accessibility Settings...
+        open_settings_screen(MenuScreen::Accessibility, MenuScreen::Options);
+        break;
+      case 10: // Telemetry Data
+        break; // Disabled, with its tooltip.
+      case 12: // Done
+        close_sub_screen();
+        break;
+      default:
+        break;
       }
       return false;
     }
     if (menu.screen == MenuScreen::Video) {
       switch (index) {
-        case 4: // GUI Scale
-          cycle_gui_scale();
-          break;
-        case 5: // Fullscreen
-          set_fullscreen(!settings.fullscreen);
-          break;
-        case 31: // Done
-          close_sub_screen();
-          break;
-        default:
-          unsupported_option();
-          break;
+      case 4: // GUI Scale
+        cycle_gui_scale();
+        break;
+      case 5: // Fullscreen
+        set_fullscreen(!settings.fullscreen);
+        break;
+      case 31: // Done
+        close_sub_screen();
+        break;
+      default:
+        unsupported_option();
+        break;
       }
       return false;
     }
     if (menu.screen == MenuScreen::Accessibility) {
       switch (index) {
-        case 20: { // Panorama Scroll Speed
-          const float fraction = slider_fraction_from_mouse(index, from_mouse);
-          if (fraction >= 0.0f) {
-            settings.panorama_speed = static_cast<int>(std::lround(fraction * 4.0f)) * 25;
-          } else {
-            static constexpr int kSpeeds[] = {100, 75, 50, 25, 0};
-            int next = 0;
-            for (int i = 0; i < 5; ++i)
-              if (kSpeeds[i] == settings.panorama_speed)
-                next = (i + 1) % 5;
-            settings.panorama_speed = kSpeeds[next];
-          }
-          settings.panorama_speed = std::clamp(settings.panorama_speed, 0, 100);
-          save_settings();
-          break;
+      case 20: { // Panorama Scroll Speed
+        const float fraction = slider_fraction_from_mouse(index, from_mouse);
+        if (fraction >= 0.0f) {
+          settings.panorama_speed = static_cast<int>(std::lround(fraction * 4.0f)) * 25;
+        } else {
+          static constexpr int kSpeeds[] = {100, 75, 50, 25, 0};
+          int next = 0;
+          for (int i = 0; i < 5; ++i)
+            if (kSpeeds[i] == settings.panorama_speed)
+              next = (i + 1) % 5;
+          settings.panorama_speed = kSpeeds[next];
         }
-        case 21: // Hide Splash Texts
-          settings.hide_splash = !settings.hide_splash;
-          save_settings();
-          break;
-        case 25: // Reduce Motion
-          settings.reduce_motion = !settings.reduce_motion;
-          save_settings();
-          break;
-        case 27: // Done
-          close_sub_screen();
-          break;
-        case 23: // Rotate with Minecarts (disabled)
-          break; // Disabled in the main-menu context.
-        default:
-          unsupported_option();
-          break;
+        settings.panorama_speed = std::clamp(settings.panorama_speed, 0, 100);
+        save_settings();
+        break;
+      }
+      case 21: // Hide Splash Texts
+        settings.hide_splash = !settings.hide_splash;
+        save_settings();
+        break;
+      case 25: // Reduce Motion
+        settings.reduce_motion = !settings.reduce_motion;
+        save_settings();
+        break;
+      case 27: // Done
+        close_sub_screen();
+        break;
+      case 23: // Rotate with Minecarts (disabled)
+        break; // Disabled in the main-menu context.
+      default:
+        unsupported_option();
+        break;
       }
       return false;
     }
@@ -1410,8 +1406,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         session.send_position(player.x, player.y, player.z, player.on_ground);
       count_streamed(session.poll(&world_store, &dirty_columns, 1.0, 256));
       out.stream_peak_chunks = std::max(out.stream_peak_chunks, out.world_chunks);
-      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
-                                        static_cast<int>(world_store.size()));
+      out.stream_peak_chunks =
+          std::max(out.stream_peak_chunks, static_cast<int>(world_store.size()));
       if (steps >= 60 * 120 || turns > 64 ||
           std::chrono::steady_clock::now() - walk_start > std::chrono::seconds(120))
         break;
@@ -1424,9 +1420,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       std::fprintf(stderr,
                    "stream debug: walked %.2f in %d steps, %d turns, feet %.2f, "
                    "alive %d, centre (%d,%d) seen %d, held %zu, sent %d\n",
-                   walked, steps, turns, player.y, session.alive() ? 1 : 0,
-                   session.centre_x(), session.centre_z(), session.have_centre() ? 1 : 0,
-                   world_store.size(), session.positions_sent());
+                   walked, steps, turns, player.y, session.alive() ? 1 : 0, session.centre_x(),
+                   session.centre_z(), session.have_centre() ? 1 : 0, world_store.size(),
+                   session.positions_sent());
 
     // The server streams the new square in batches; wait for the final centre's
     // whole cache square to be held, not merely for "some" chunks to arrive.
@@ -1441,29 +1437,28 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (!session.readable())
         session.wait_readable(10);
       count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
-      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
-                                        static_cast<int>(world_store.size()));
-      const bool centred = session.have_centre() && session.centre_x() == cx &&
-                           session.centre_z() == cz;
-      if ((centred && world_store.size() == expected && !session.readable()) ||
-          !session.alive() ||
+      out.stream_peak_chunks =
+          std::max(out.stream_peak_chunks, static_cast<int>(world_store.size()));
+      const bool centred =
+          session.have_centre() && session.centre_x() == cx && session.centre_z() == cz;
+      if ((centred && world_store.size() == expected && !session.readable()) || !session.alive() ||
           std::chrono::steady_clock::now() - settle_start > std::chrono::seconds(30))
         break;
     }
     // Drain anything already queued so no batch is left half-applied.
     for (int guard = 0; session.alive() && session.readable() && guard < 4096; ++guard)
       count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
-    out.stream_wait_ms = std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - settle_start)
-                             .count();
+    out.stream_wait_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - settle_start)
+            .count();
     if (world_mesh != nullptr) {
       const auto mesh_start = std::chrono::steady_clock::now();
       out.stream_columns_meshed += world_mesh->update(world_store, &dirty_columns);
-      out.world_ms += std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - mesh_start)
-                          .count();
-      out.stream_mesh_matches_rebuild = dirty_columns.empty() &&
-                                        world_mesh->matches_rebuild(world_store);
+      out.world_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mesh_start)
+              .count();
+      out.stream_mesh_matches_rebuild =
+          dirty_columns.empty() && world_mesh->matches_rebuild(world_store);
     }
     sync_world_summary();
     world_camera.x = player.x;
@@ -1488,23 +1483,22 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (!session.readable())
         session.wait_readable(5);
       count_streamed(session.poll(&world_store, &dirty_columns, 0.0, 512));
-      const double spent = std::chrono::duration<double, std::milli>(
-                               std::chrono::steady_clock::now() - start)
-                               .count();
+      const double spent =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+              .count();
       if (spent > timeout_ms)
         break;
     }
     if (elapsed_ms != nullptr)
-      *elapsed_ms = std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - start)
-                        .count();
+      *elapsed_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+              .count();
   };
 
   if (have_world && options.world_interact) {
     out.interact_quads_before = world_mesh != nullptr ? world_mesh->quads() : 0;
     const double eye_y = player.y + kPlayerEyeHeight;
-    const BlockPick under =
-        pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+    const BlockPick under = pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
     ++out.interact_picks;
     if (!under.hit) {
       out.world_error = "the interaction smoke found no block under the player";
@@ -1530,12 +1524,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         ++out.interact_breaks;
       // The same downward ray now reaches through the hole: the block under it is
       // the one whose top face the placement lands on.
-      const BlockPick hole =
-          pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
+      const BlockPick hole = pick_block(world_store, player.x, eye_y, player.z, player.yaw, 90.0f);
       ++out.interact_picks;
       int tx = 0, ty = 0, tz = 0;
-      if (hole.hit && placement_cell(hole, &tx, &ty, &tz) && tx == under.x &&
-          ty == under.y && tz == under.z) {
+      if (hole.hit && placement_cell(hole, &tx, &ty, &tz) && tx == under.x && ty == under.y &&
+          tz == under.z) {
         const int before_place = world_store.id_at(tx, ty, tz);
         const int ack_after_place = session.acks() + 1;
         session.place_block(hole.x, hole.y, hole.z, hole.face, hole.cursor);
@@ -1586,8 +1579,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     pump_until([&] { return !session.entities().empty(); }, options.entity_wait_ms,
                &out.entity_wait_ms);
     double distance = 0.0;
-    const Entity* nearest =
-        session.entities().nearest(player.x, eye_y, player.z, 128.0, &distance);
+    const Entity* nearest = session.entities().nearest(player.x, eye_y, player.z, 128.0, &distance);
     if (nearest == nullptr) {
       out.world_error = "the entity smoke waited for an Add Entity and none came";
       // A session that died during the wait is the real reason: name it rather
@@ -1649,8 +1641,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         out.world_error += " (" + session.error() + ")";
     } else if (seeded > 0 && inventory.updates < seeded) {
       out.world_error = "the inventory smoke waited for " + std::to_string(seeded) +
-                        " seeded-slot echoes and got " +
-                        std::to_string(inventory.updates);
+                        " seeded-slot echoes and got " + std::to_string(inventory.updates);
     }
     sync_inventory(session);
   }
@@ -1753,11 +1744,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                 return slot_empty() && session.container().updates > updates_before &&
                        !session.container().carried.empty();
               },
-              static_cast<double>(options.container_wait_ms),
-              &out.container_click_wait_ms);
-          out.container_click_taken =
-              slot_empty() && session.container().updates > updates_before &&
-              !session.container().carried.empty();
+              static_cast<double>(options.container_wait_ms), &out.container_click_wait_ms);
+          out.container_click_taken = slot_empty() &&
+                                      session.container().updates > updates_before &&
+                                      !session.container().carried.empty();
           // The second click puts the cursor's stone back into the slot it
           // came from. It is only applied if the carried stack the packet
           // names matches the server's cursor — a stale one makes the
@@ -1775,8 +1765,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                          click_slot < static_cast<int>(window.slots.size()) &&
                          !window.slots[static_cast<std::size_t>(click_slot)].empty();
                 },
-                static_cast<double>(options.container_wait_ms),
-                &out.container_click_restored_ms);
+                static_cast<double>(options.container_wait_ms), &out.container_click_restored_ms);
             const ContainerWindow& window = session.container();
             out.container_click_restored =
                 window.open() && window.updates > updates_after_first &&
@@ -1809,8 +1798,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         // A furnace window is 3 own slots then the player's 36, so the
         // hotbar's slot i is `hotbar_first + i`; the furnace's input and fuel
         // slots are 0 and 1.
-        const int hotbar_first =
-            static_cast<int>(session.container().slots.size()) - kHotbarSlots;
+        const int hotbar_first = static_cast<int>(session.container().slots.size()) - kHotbarSlots;
         const int coal_slot = hotbar_first + 3;
         const int cobble_slot = hotbar_first + 5;
         const auto pending = [&](int slot) -> const ItemStack& {
@@ -1825,17 +1813,15 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         };
         bool fed = hotbar_first >= 0;
         fed = fed && click(coal_slot, [&] {
-          return pending(coal_slot).empty() && !session.container().carried.empty();
-        });
-        fed = fed && click(1, [&] {
-          return pending(1).count > 0 && session.container().carried.empty();
-        });
+                return pending(coal_slot).empty() && !session.container().carried.empty();
+              });
+        fed = fed &&
+              click(1, [&] { return pending(1).count > 0 && session.container().carried.empty(); });
         fed = fed && click(cobble_slot, [&] {
-          return pending(cobble_slot).empty() && !session.container().carried.empty();
-        });
-        fed = fed && click(0, [&] {
-          return pending(0).count > 0 && session.container().carried.empty();
-        });
+                return pending(cobble_slot).empty() && !session.container().carried.empty();
+              });
+        fed = fed &&
+              click(0, [&] { return pending(0).count > 0 && session.container().carried.empty(); });
         out.furnace_fed = fed;
         // The timers: the fuel's ticks left and total, then the smelt's
         // progress and total. They arrive as container_set_data, so waiting
@@ -1909,8 +1895,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         bool okay = hotbar >= 0;
         // Three stone onto the cursor, swept right over three empty chest slots:
         // one in each, nothing left.
-        okay = okay && click(hotbar + 7, 0, LiveSession::kClickPickup,
-                             [&] { return carried() == 3; });
+        okay =
+            okay && click(hotbar + 7, 0, LiveSession::kClickPickup, [&] { return carried() == 3; });
         okay = okay && drag(kDragRight, {5, 6, 7});
         okay = okay && settle([&] {
                  return slot_count(5) == 1 && slot_count(6) == 1 && slot_count(7) == 1 &&
@@ -1921,8 +1907,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         out.drag_single_c = slot_count(7);
         // Seven more swept left over three more slots: the server divides them
         // between the slots and leaves the odd one on the cursor.
-        okay = okay && click(hotbar + 3, 0, LiveSession::kClickPickup,
-                             [&] { return carried() == 7; });
+        okay =
+            okay && click(hotbar + 3, 0, LiveSession::kClickPickup, [&] { return carried() == 7; });
         okay = okay && drag(kDragLeft, {0, 1, 2});
         okay = okay && settle([&] {
                  return slot_count(0) == 2 && slot_count(1) == 2 && slot_count(2) == 2 &&
@@ -2043,14 +2029,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
   const bool shapes_scripted = options.world_shapes && window == nullptr;
   int shape_tick = 0;
   int shape_phase = 0;
-  int shape_slab[3] = {};   // the slab's cell
-  int shape_stair[3] = {};  // the stair's cell, one block north of the slab
-  int shape_stone[3] = {};  // the full block north of the stair
-  int shape_fence[3] = {};  // the fence standing on the stone
-  int shape_pane[3] = {};   // the pane two cells north of the fence
-  int shape_gate[3] = {};   // the closed gate north of the pane
-  int shape_door[3] = {};   // the shut door's lower half, north of the gate
-  int shape_chest[3] = {};  // the chest north of the shut door
+  int shape_slab[3] = {};  // the slab's cell
+  int shape_stair[3] = {}; // the stair's cell, one block north of the slab
+  int shape_stone[3] = {}; // the full block north of the stair
+  int shape_fence[3] = {}; // the fence standing on the stone
+  int shape_pane[3] = {};  // the pane two cells north of the fence
+  int shape_gate[3] = {};  // the closed gate north of the pane
+  int shape_door[3] = {};  // the shut door's lower half, north of the gate
+  int shape_chest[3] = {}; // the chest north of the shut door
   double shape_slab_top = 0.0;
   if (have_world && shapes_scripted) {
     // The middle of the spawn chunk, well above the surface: neither column is
@@ -2138,7 +2124,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         menu.status = "Cannot load block textures. Check your Minecraft installation.";
       } else {
         assets.manifest.source.reset();
-        local = std::make_unique<LocalWorld>(std::move(*worlds->launch), world_store, player, dirty_columns);
+        local = std::make_unique<LocalWorld>(std::move(*worlds->launch), world_store, player,
+                                             dirty_columns);
         autosave = frame_start + 15000;
         mouse_captured = SDL_SetWindowRelativeMouseMode(window, true);
         ignore_motion_this_frame = mouse_captured;
@@ -2151,15 +2138,22 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     }
     if (local) {
       have_world = local->update();
-      if (!have_world) world_mesh.reset();
+      if (!have_world)
+        world_mesh.reset();
       else {
-        if (!world_mesh) world_mesh = std::make_unique<StreamingMesh>(atlas, true, &block_models);
-        if (!dirty_columns.empty()) world_mesh->update(world_store, &dirty_columns, 4);
+        if (!world_mesh)
+          world_mesh = std::make_unique<StreamingMesh>(atlas, true, &block_models);
+        if (!dirty_columns.empty())
+          world_mesh->update(world_store, &dirty_columns, 4);
         world_camera.fog_start = 25;
         world_camera.fog_end = 48;
         world_camera.fov = static_cast<float>(settings.fov);
-        world_camera.zenith = local->dimension()==1 ? 0x260808 : local->dimension()==2 ? 0x100b19 : 0x789BFF;
-        world_camera.horizon = local->dimension()==1 ? 0x713124 : local->dimension()==2 ? 0x32213c : 0xC6DCFF;
+        world_camera.zenith = local->dimension() == 1   ? 0x260808
+                              : local->dimension() == 2 ? 0x100b19
+                                                        : 0x789BFF;
+        world_camera.horizon = local->dimension() == 1   ? 0x713124
+                               : local->dimension() == 2 ? 0x32213c
+                                                         : 0xC6DCFF;
         if (frame_start >= autosave) {
           local->save();
           autosave = frame_start + 15000;
@@ -2170,8 +2164,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       // took away, and rebuild the columns whose faces changed — a slice of the
       // dirty list per frame while a window is presenting, so a burst of
       // arrivals cannot stall one frame, and everything at once offscreen.
-      const auto streamed = session.poll(&world_store, &dirty_columns,
-                                         window != nullptr ? 2.0 : 100.0, 512);
+      const auto streamed =
+          session.poll(&world_store, &dirty_columns, window != nullptr ? 2.0 : 100.0, 512);
       count_streamed(streamed);
       if (streamed.teleported) {
         // The server's own position: fold the packet's relative fields into the
@@ -2192,8 +2186,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         // 777 has no on-ground field: the client's own prediction is the only
         // answer, and the server's next position report does not overrule it.
         server.on_ground = player.on_ground;
-        const ServerPosition absolute =
-            fold_relative_position(server, packet.relatives, player);
+        const ServerPosition absolute = fold_relative_position(server, packet.relatives, player);
         const ReconcileStats before_stats = reconcile_stats;
         if (scripted) {
           if (reconcile_seen == 0) {
@@ -2216,8 +2209,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             out.reconcile_velocity_before = speed_of(player);
           }
         }
-        apply_server_position(&player, absolute, shape_query, &position_history,
-                              &reconcile_stats);
+        apply_server_position(&player, absolute, shape_query, &position_history, &reconcile_stats);
         if (scripted) {
           ++reconcile_seen;
           if (reconcile_seen == 1) {
@@ -2233,15 +2225,15 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       }
       if (world_mesh != nullptr && !dirty_columns.empty()) {
         const auto mesh_start = std::chrono::steady_clock::now();
-        const int meshed = world_mesh->update(
-            world_store, &dirty_columns, window != nullptr ? 4 : (1 << 30));
+        const int meshed =
+            world_mesh->update(world_store, &dirty_columns, window != nullptr ? 4 : (1 << 30));
         out.stream_columns_meshed += meshed;
-        out.world_ms += std::chrono::duration<double, std::milli>(
-                            std::chrono::steady_clock::now() - mesh_start)
-                            .count();
+        out.world_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mesh_start)
+                .count();
       }
-      out.stream_peak_chunks = std::max(out.stream_peak_chunks,
-                                        static_cast<int>(world_store.size()));
+      out.stream_peak_chunks =
+          std::max(out.stream_peak_chunks, static_cast<int>(world_store.size()));
       if (!session.alive() && out.world_error.empty())
         out.world_error = session.error();
       // What the frame draws for the entities the store holds, in id order so the
@@ -2279,8 +2271,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         // is due; the waits for the server's blocks stand still, so a block
         // that has not arrived yet cannot let the walk off the end of the
         // stones.
-        input.back = shape_phase == 3 || shape_phase == 4 || shape_phase == 6 ||
-                     shape_phase == 8 || shape_phase == 13;
+        input.back = shape_phase == 3 || shape_phase == 4 || shape_phase == 6 || shape_phase == 8 ||
+                     shape_phase == 13;
         // ...and the door is walked into from its own side, southwards.
         input.forward = shape_phase == 11;
       }
@@ -2293,7 +2285,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (local) {
         const bool* keys = SDL_GetKeyboardState(nullptr);
         if (!worlds->paused())
-          local->move(input, keys && (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]), step_dt);
+          local->move(input, keys && (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]),
+                      step_dt);
       } else {
         record_tick(&position_history, client_tick, player, input, step_dt);
         step_player(&player, input, step_dt, shape_query);
@@ -2362,306 +2355,298 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (shapes_scripted) {
         char command[192];
         switch (shape_phase) {
-          case 0:
-            // The shapes first: the landing and the walk both need them. A plain
-            // name is the block's default state (a bottom slab, a stair facing
-            // north with `shape=straight`, a stone cube, and a fence with no
-            // connections — its post), which is exactly the geometry this smoke
-            // asks about.
-            if (shape_tick < 5)
-              break;
-            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_slab",
-                          shape_slab[0], shape_slab[1], shape_slab[2]);
-            session.send_chat(command);
-            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_stairs",
-                          shape_stair[0], shape_stair[1], shape_stair[2]);
-            session.send_chat(command);
-            std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
-                          shape_stone[0], shape_stone[1], shape_stone[2]);
-            session.send_chat(command);
-            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence",
-                          shape_fence[0], shape_fence[1], shape_fence[2]);
-            session.send_chat(command);
-            shape_phase = 1;
-            shape_tick = 0;
+        case 0:
+          // The shapes first: the landing and the walk both need them. A plain
+          // name is the block's default state (a bottom slab, a stair facing
+          // north with `shape=straight`, a stone cube, and a fence with no
+          // connections — its post), which is exactly the geometry this smoke
+          // asks about.
+          if (shape_tick < 5)
             break;
-          case 1: {
-            // Every block update is in the store; stand above the slab.
-            const int* const placed[] = {shape_slab, shape_stair, shape_stone, shape_fence};
-            bool all_placed = true;
-            for (const int* cell : placed)
-              all_placed =
-                  all_placed && block_shape_at(world_store, cell[0], cell[1], cell[2]).count > 0;
-            if (all_placed) {
-              std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f",
-                            shape_slab[0] + 0.5, shape_slab_top + 2.0, shape_slab[2] + 0.5);
+          std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_slab", shape_slab[0],
+                        shape_slab[1], shape_slab[2]);
+          session.send_chat(command);
+          std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_stairs", shape_stair[0],
+                        shape_stair[1], shape_stair[2]);
+          session.send_chat(command);
+          std::snprintf(command, sizeof(command), "/setblock %d %d %d stone", shape_stone[0],
+                        shape_stone[1], shape_stone[2]);
+          session.send_chat(command);
+          std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence", shape_fence[0],
+                        shape_fence[1], shape_fence[2]);
+          session.send_chat(command);
+          shape_phase = 1;
+          shape_tick = 0;
+          break;
+        case 1: {
+          // Every block update is in the store; stand above the slab.
+          const int* const placed[] = {shape_slab, shape_stair, shape_stone, shape_fence};
+          bool all_placed = true;
+          for (const int* cell : placed)
+            all_placed =
+                all_placed && block_shape_at(world_store, cell[0], cell[1], cell[2]).count > 0;
+          if (all_placed) {
+            std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f", shape_slab[0] + 0.5,
+                          shape_slab_top + 2.0, shape_slab[2] + 0.5);
+            session.send_chat(command);
+            shape_phase = 2;
+            shape_tick = 0;
+          }
+          break;
+        }
+        case 2:
+          // The slab's own top is the landing: half a block above its base.
+          if (player.on_ground && std::fabs(player.y - shape_slab_top) < 0.01) {
+            out.shape_slab_y = player.y;
+            shape_phase = 3;
+            shape_tick = 0;
+          }
+          break;
+        case 3:
+          // The step is another 0.5 above the base the walk is already on, so
+          // vanilla's 0.6 auto-step carries the player onto its top: the walk
+          // ends the first frame the feet are on that top, before the step's
+          // far edge is crossed. The threshold is the step's own 0.5, not a
+          // part-way height, so half a climb cannot pass for one.
+          if (player.on_ground && player.y > shape_slab_top + 0.49) {
+            out.shape_step_z = player.z;
+            out.shape_step_y = player.y;
+            // Keep walking: the step's top is level with the stone north of
+            // it, so the walk crosses onto the stone and reaches the fence.
+            shape_phase = 4;
+            shape_tick = 0;
+          } else if (shape_tick > 90) {
+            // Long enough to cross the 0.8 to the face and climb it (about a
+            // dozen ticks); still at the base's height means the step was not
+            // taken. Name that here instead of leaving it to the 900-tick
+            // ceiling, whose message is about scenes that never settled at
+            // all.
+            out.world_error = "the walk did not climb the stair's step";
+            quit = true;
+          }
+          break;
+        case 4:
+          // On the step's top and still walking north. The fence's post is
+          // 6..10 px into its cell, so the leading face is 0.375 in and a
+          // 0.3-wide box stops with its centre 0.675 into the cell — where a
+          // cube would have stopped it at 1.3, and a shape low enough to step
+          // would have been climbed. `on_ground` is the stone's or the step's
+          // top and `vz` zero is the sweep that hit the post.
+          if (player.on_ground && player.vz == 0.0 && shape_tick > 1) {
+            out.shape_fence_z = player.z;
+            out.shape_fence_y = player.y;
+            shape_phase = 5;
+            shape_tick = 0;
+          } else if (shape_tick > 90) {
+            out.world_error = "the walk did not stop at the fence's post";
+            quit = true;
+          }
+          break;
+        case 5:
+          // Take the fence away and lay two more stones north, with a pane on
+          // the far one: the walk that stopped at the fence continues over
+          // them and meets the pane's post.
+          if (shape_tick == 1) {
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d air", shape_fence[0],
+                          shape_fence[1], shape_fence[2]);
+            session.send_chat(command);
+            for (int step = 1; step <= 2; ++step) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d stone", shape_slab[0],
+                            shape_slab[1], shape_slab[2] - 2 - step);
               session.send_chat(command);
-              shape_phase = 2;
-              shape_tick = 0;
             }
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d glass_pane", shape_pane[0],
+                          shape_pane[1], shape_pane[2]);
+            session.send_chat(command);
             break;
           }
-          case 2:
-            // The slab's own top is the landing: half a block above its base.
-            if (player.on_ground && std::fabs(player.y - shape_slab_top) < 0.01) {
-              out.shape_slab_y = player.y;
-              shape_phase = 3;
-              shape_tick = 0;
-            }
+          // All of it is in the store: the fence gone, the two stones and the
+          // pane present.
+          if (block_shape_at(world_store, shape_fence[0], shape_fence[1], shape_fence[2]).count ==
+                  0 &&
+              block_shape_at(world_store, shape_slab[0], shape_slab[1], shape_slab[2] - 3).count >
+                  0 &&
+              block_shape_at(world_store, shape_slab[0], shape_slab[1], shape_slab[2] - 4).count >
+                  0 &&
+              block_shape_at(world_store, shape_pane[0], shape_pane[1], shape_pane[2]).count > 0) {
+            shape_phase = 6;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the pane and the stones after the fence never arrived";
+            quit = true;
+          }
+          break;
+        case 6:
+          // The pane's post is 7..9 px into its cell, so the 0.6-wide box
+          // stops with its centre 0.8625 into the cell — where a cube would
+          // have stopped it at the cell's face. The pane is a whole block
+          // tall, so there is no 0.6 step onto it.
+          if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+              player.z < static_cast<double>(shape_pane[2]) + 1.0) {
+            out.shape_pane_z = player.z;
+            out.shape_pane_y = player.y;
+            shape_phase = 7;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the walk did not stop at the pane's post";
+            quit = true;
+          }
+          break;
+        case 7:
+          // Swap the pane for a closed gate (the command sets the default
+          // facing, north, so its plane is thin in z). Standing still while
+          // the update lands keeps the walk clear of the new box.
+          if (shape_tick == 1) {
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d air", shape_pane[0],
+                          shape_pane[1], shape_pane[2]);
+            session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d stone", shape_gate[0],
+                          shape_gate[1] - 1, shape_gate[2]);
+            session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence_gate",
+                          shape_gate[0], shape_gate[1], shape_gate[2]);
+            session.send_chat(command);
             break;
-          case 3:
-            // The step is another 0.5 above the base the walk is already on, so
-            // vanilla's 0.6 auto-step carries the player onto its top: the walk
-            // ends the first frame the feet are on that top, before the step's
-            // far edge is crossed. The threshold is the step's own 0.5, not a
-            // part-way height, so half a climb cannot pass for one.
-            if (player.on_ground && player.y > shape_slab_top + 0.49) {
-              out.shape_step_z = player.z;
-              out.shape_step_y = player.y;
-              // Keep walking: the step's top is level with the stone north of
-              // it, so the walk crosses onto the stone and reaches the fence.
-              shape_phase = 4;
-              shape_tick = 0;
-            } else if (shape_tick > 90) {
-              // Long enough to cross the 0.8 to the face and climb it (about a
-              // dozen ticks); still at the base's height means the step was not
-              // taken. Name that here instead of leaving it to the 900-tick
-              // ceiling, whose message is about scenes that never settled at
-              // all.
-              out.world_error = "the walk did not climb the stair's step";
-              quit = true;
-            }
-            break;
-          case 4:
-            // On the step's top and still walking north. The fence's post is
-            // 6..10 px into its cell, so the leading face is 0.375 in and a
-            // 0.3-wide box stops with its centre 0.675 into the cell — where a
-            // cube would have stopped it at 1.3, and a shape low enough to step
-            // would have been climbed. `on_ground` is the stone's or the step's
-            // top and `vz` zero is the sweep that hit the post.
-            if (player.on_ground && player.vz == 0.0 && shape_tick > 1) {
-              out.shape_fence_z = player.z;
-              out.shape_fence_y = player.y;
-              shape_phase = 5;
-              shape_tick = 0;
-            } else if (shape_tick > 90) {
-              out.world_error = "the walk did not stop at the fence's post";
-              quit = true;
-            }
-            break;
-          case 5:
-            // Take the fence away and lay two more stones north, with a pane on
-            // the far one: the walk that stopped at the fence continues over
-            // them and meets the pane's post.
-            if (shape_tick == 1) {
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
-                            shape_fence[0], shape_fence[1], shape_fence[2]);
+          }
+          if (block_shape_at(world_store, shape_pane[0], shape_pane[1], shape_pane[2]).count == 0 &&
+              block_shape_at(world_store, shape_gate[0], shape_gate[1] - 1, shape_gate[2]).count >
+                  0 &&
+              block_shape_at(world_store, shape_gate[0], shape_gate[1], shape_gate[2]).count > 0) {
+            shape_phase = 8;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the closed gate never replaced the pane";
+            quit = true;
+          }
+          break;
+        case 8:
+          // A closed gate is a 4-px plane across the middle of the cell and
+          // 1.5 tall, so a walk from the south stops with its centre 0.925
+          // into the cell — the same contact a fence post makes, where a cube
+          // would have stopped it at 1.3 — and is not lifted over it. (An
+          // open gate has no collision at all; the unit test checks that half.)
+          if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+              player.z < static_cast<double>(shape_gate[2]) + 1.0) {
+            out.shape_gate_z = player.z;
+            out.shape_gate_y = player.y;
+            shape_phase = 9;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the walk did not stop at the closed gate";
+            quit = true;
+          }
+          break;
+        case 9:
+          // Take the gate away, lay a stone under the door and one beyond it
+          // and set it. The command takes only int and bool properties, so
+          // this is the default north-facing lower half, its panel against
+          // the cell's south face.
+          if (shape_tick == 1) {
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d air", shape_gate[0],
+                          shape_gate[1], shape_gate[2]);
+            session.send_chat(command);
+            for (int step = 0; step < 2; ++step) {
+              std::snprintf(command, sizeof(command), "/setblock %d %d %d stone", shape_door[0],
+                            shape_door[1] - 1, shape_door[2] - step);
               session.send_chat(command);
-              for (int step = 1; step <= 2; ++step) {
-                std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
-                              shape_slab[0], shape_slab[1], shape_slab[2] - 2 - step);
-                session.send_chat(command);
-              }
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d glass_pane",
-                            shape_pane[0], shape_pane[1], shape_pane[2]);
-              session.send_chat(command);
-              break;
             }
-            // All of it is in the store: the fence gone, the two stones and the
-            // pane present.
-            if (block_shape_at(world_store, shape_fence[0], shape_fence[1],
-                               shape_fence[2]).count == 0 &&
-                block_shape_at(world_store, shape_slab[0], shape_slab[1],
-                               shape_slab[2] - 3).count > 0 &&
-                block_shape_at(world_store, shape_slab[0], shape_slab[1],
-                               shape_slab[2] - 4).count > 0 &&
-                block_shape_at(world_store, shape_pane[0], shape_pane[1],
-                               shape_pane[2]).count > 0) {
-              shape_phase = 6;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the pane and the stones after the fence never arrived";
-              quit = true;
-            }
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_door", shape_door[0],
+                          shape_door[1], shape_door[2]);
+            session.send_chat(command);
             break;
-          case 6:
-            // The pane's post is 7..9 px into its cell, so the 0.6-wide box
-            // stops with its centre 0.8625 into the cell — where a cube would
-            // have stopped it at the cell's face. The pane is a whole block
-            // tall, so there is no 0.6 step onto it.
-            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
-                player.z < static_cast<double>(shape_pane[2]) + 1.0) {
-              out.shape_pane_z = player.z;
-              out.shape_pane_y = player.y;
-              shape_phase = 7;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the walk did not stop at the pane's post";
-              quit = true;
-            }
+          }
+          // The stones are there too: the box crosses into the door's cell to
+          // reach the panel, so the stop needs a floor under it.
+          if (block_shape_at(world_store, shape_gate[0], shape_gate[1], shape_gate[2]).count == 0 &&
+              block_shape_at(world_store, shape_door[0], shape_door[1] - 1, shape_door[2] - 1)
+                      .count > 0 &&
+              block_shape_at(world_store, shape_door[0], shape_door[1] - 1, shape_door[2]).count >
+                  0 &&
+              block_shape_at(world_store, shape_door[0], shape_door[1], shape_door[2]).count > 0) {
+            // Stand on the far stone: the walk has to meet the panel from its
+            // own side to see the 3 px.
+            std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f", shape_door[0] + 0.5,
+                          static_cast<double>(shape_door[1]), shape_door[2] - 0.5);
+            session.send_chat(command);
+            shape_phase = 10;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the shut door never replaced the gate";
+            quit = true;
+          }
+          break;
+        case 10:
+          // Only once the server's position packet has put the feet on that
+          // stone does the southward walk start. The reconcile replays the
+          // ticks its history holds past the packet's tick, so the landing can
+          // be a little off the teleport's centre: accept the stone's cell.
+          if (player.on_ground && std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
+              player.z < static_cast<double>(shape_door[2]) - 0.1 &&
+              player.z > static_cast<double>(shape_door[2]) - 1.1) {
+            shape_phase = 11;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the teleport behind the door never landed";
+            quit = true;
+          }
+          break;
+        case 11:
+          // The panel stands against the cell's south face, 13 px in from the
+          // north one, so the 0.6-wide box crosses the boundary and stops with
+          // its centre 0.5125 in — the panel's 0.8125 face less the 0.3
+          // half-width, where a cube's face at the boundary would have left it
+          // 0.3 outside. The feet still on the door's own floor is what
+          // separates this stop from one reached after falling off the stones.
+          if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+              std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
+              player.z > static_cast<double>(shape_door[2]) + 0.4) {
+            out.shape_door_z = player.z;
+            out.shape_door_y = player.y;
+            shape_phase = 12;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the walk did not stop at the shut door's panel";
+            quit = true;
+          }
+          break;
+        case 12:
+          // Take the door away and stand a chest in the cell beyond it, on the
+          // stone the door was laid on: the walk can then go on north.
+          if (shape_tick == 1) {
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d air", shape_door[0],
+                          shape_door[1], shape_door[2]);
+            session.send_chat(command);
+            std::snprintf(command, sizeof(command), "/setblock %d %d %d chest", shape_chest[0],
+                          shape_chest[1], shape_chest[2]);
+            session.send_chat(command);
             break;
-          case 7:
-            // Swap the pane for a closed gate (the command sets the default
-            // facing, north, so its plane is thin in z). Standing still while
-            // the update lands keeps the walk clear of the new box.
-            if (shape_tick == 1) {
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
-                            shape_pane[0], shape_pane[1], shape_pane[2]);
-              session.send_chat(command);
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
-                            shape_gate[0], shape_gate[1] - 1, shape_gate[2]);
-              session.send_chat(command);
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_fence_gate",
-                            shape_gate[0], shape_gate[1], shape_gate[2]);
-              session.send_chat(command);
-              break;
-            }
-            if (block_shape_at(world_store, shape_pane[0], shape_pane[1],
-                               shape_pane[2]).count == 0 &&
-                block_shape_at(world_store, shape_gate[0], shape_gate[1] - 1,
-                               shape_gate[2]).count > 0 &&
-                block_shape_at(world_store, shape_gate[0], shape_gate[1],
-                               shape_gate[2]).count > 0) {
-              shape_phase = 8;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the closed gate never replaced the pane";
-              quit = true;
-            }
-            break;
-          case 8:
-            // A closed gate is a 4-px plane across the middle of the cell and
-            // 1.5 tall, so a walk from the south stops with its centre 0.925
-            // into the cell — the same contact a fence post makes, where a cube
-            // would have stopped it at 1.3 — and is not lifted over it. (An
-            // open gate has no collision at all; the unit test checks that half.)
-            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
-                player.z < static_cast<double>(shape_gate[2]) + 1.0) {
-              out.shape_gate_z = player.z;
-              out.shape_gate_y = player.y;
-              shape_phase = 9;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the walk did not stop at the closed gate";
-              quit = true;
-            }
-            break;
-          case 9:
-            // Take the gate away, lay a stone under the door and one beyond it
-            // and set it. The command takes only int and bool properties, so
-            // this is the default north-facing lower half, its panel against
-            // the cell's south face.
-            if (shape_tick == 1) {
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
-                            shape_gate[0], shape_gate[1], shape_gate[2]);
-              session.send_chat(command);
-              for (int step = 0; step < 2; ++step) {
-                std::snprintf(command, sizeof(command), "/setblock %d %d %d stone",
-                              shape_door[0], shape_door[1] - 1, shape_door[2] - step);
-                session.send_chat(command);
-              }
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d oak_door",
-                            shape_door[0], shape_door[1], shape_door[2]);
-              session.send_chat(command);
-              break;
-            }
-            // The stones are there too: the box crosses into the door's cell to
-            // reach the panel, so the stop needs a floor under it.
-            if (block_shape_at(world_store, shape_gate[0], shape_gate[1],
-                               shape_gate[2]).count == 0 &&
-                block_shape_at(world_store, shape_door[0], shape_door[1] - 1,
-                               shape_door[2] - 1).count > 0 &&
-                block_shape_at(world_store, shape_door[0], shape_door[1] - 1,
-                               shape_door[2]).count > 0 &&
-                block_shape_at(world_store, shape_door[0], shape_door[1],
-                               shape_door[2]).count > 0) {
-              // Stand on the far stone: the walk has to meet the panel from its
-              // own side to see the 3 px.
-              std::snprintf(command, sizeof(command), "/tp %.3f %.3f %.3f",
-                            shape_door[0] + 0.5, static_cast<double>(shape_door[1]),
-                            shape_door[2] - 0.5);
-              session.send_chat(command);
-              shape_phase = 10;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the shut door never replaced the gate";
-              quit = true;
-            }
-            break;
-          case 10:
-            // Only once the server's position packet has put the feet on that
-            // stone does the southward walk start. The reconcile replays the
-            // ticks its history holds past the packet's tick, so the landing can
-            // be a little off the teleport's centre: accept the stone's cell.
-            if (player.on_ground &&
-                std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
-                player.z < static_cast<double>(shape_door[2]) - 0.1 &&
-                player.z > static_cast<double>(shape_door[2]) - 1.1) {
-              shape_phase = 11;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the teleport behind the door never landed";
-              quit = true;
-            }
-            break;
-          case 11:
-            // The panel stands against the cell's south face, 13 px in from the
-            // north one, so the 0.6-wide box crosses the boundary and stops with
-            // its centre 0.5125 in — the panel's 0.8125 face less the 0.3
-            // half-width, where a cube's face at the boundary would have left it
-            // 0.3 outside. The feet still on the door's own floor is what
-            // separates this stop from one reached after falling off the stones.
-            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
-                std::fabs(player.y - static_cast<double>(shape_door[1])) < 0.01 &&
-                player.z > static_cast<double>(shape_door[2]) + 0.4) {
-              out.shape_door_z = player.z;
-              out.shape_door_y = player.y;
-              shape_phase = 12;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the walk did not stop at the shut door's panel";
-              quit = true;
-            }
-            break;
-          case 12:
-            // Take the door away and stand a chest in the cell beyond it, on the
-            // stone the door was laid on: the walk can then go on north.
-            if (shape_tick == 1) {
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d air",
-                            shape_door[0], shape_door[1], shape_door[2]);
-              session.send_chat(command);
-              std::snprintf(command, sizeof(command), "/setblock %d %d %d chest",
-                            shape_chest[0], shape_chest[1], shape_chest[2]);
-              session.send_chat(command);
-              break;
-            }
-            if (block_shape_at(world_store, shape_door[0], shape_door[1],
-                               shape_door[2]).count == 0 &&
-                block_shape_at(world_store, shape_chest[0], shape_chest[1],
-                               shape_chest[2]).count > 0) {
-              shape_phase = 13;
-              shape_tick = 0;
-            } else if (shape_tick > 120) {
-              out.world_error = "the chest never replaced the shut door";
-              quit = true;
-            }
-            break;
-          case 13:
-            // The chest's near face is inset 1 px from the cell's boundary, so
-            // the walk gets past where a cube's face would have stopped it:
-            // its centre ends 1.2375 into the cell (a cube: 1.3). Fourteen
-            // pixels is above the 0.6 step, so the feet stay on the stone.
-            if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
-                player.z < static_cast<double>(shape_chest[2]) + 1.3) {
-              out.shape_chest_z = player.z;
-              out.shape_chest_y = player.y;
-              out.shape_final = true;
-              quit = true;
-            } else if (shape_tick > 120) {
-              out.world_error = "the walk did not stop at the chest's inset face";
-              quit = true;
-            }
-            break;
+          }
+          if (block_shape_at(world_store, shape_door[0], shape_door[1], shape_door[2]).count == 0 &&
+              block_shape_at(world_store, shape_chest[0], shape_chest[1], shape_chest[2]).count >
+                  0) {
+            shape_phase = 13;
+            shape_tick = 0;
+          } else if (shape_tick > 120) {
+            out.world_error = "the chest never replaced the shut door";
+            quit = true;
+          }
+          break;
+        case 13:
+          // The chest's near face is inset 1 px from the cell's boundary, so
+          // the walk gets past where a cube's face would have stopped it:
+          // its centre ends 1.2375 into the cell (a cube: 1.3). Fourteen
+          // pixels is above the 0.6 step, so the feet stay on the stone.
+          if (player.on_ground && player.vz == 0.0 && shape_tick > 1 &&
+              player.z < static_cast<double>(shape_chest[2]) + 1.3) {
+            out.shape_chest_z = player.z;
+            out.shape_chest_y = player.y;
+            out.shape_final = true;
+            quit = true;
+          } else if (shape_tick > 120) {
+            out.world_error = "the walk did not stop at the chest's inset face";
+            quit = true;
+          }
+          break;
         }
         if (!out.shape_final && shape_tick > 900) {
           out.world_error = "the shape smoke never settled on its blocks";
@@ -2676,8 +2661,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       // used for it and cannot draw over it.
       SDL_LockSurface(surface);
       const auto render_start = std::chrono::steady_clock::now();
-      const std::size_t pixels = static_cast<std::size_t>(render_width) *
-                                 static_cast<std::size_t>(render_height);
+      const std::size_t pixels =
+          static_cast<std::size_t>(render_width) * static_cast<std::size_t>(render_height);
       auto* frame = static_cast<std::uint32_t*>(surface->pixels);
       refresh_camera_environment();
       // Local air supply: bubbles drain at 20 ticks/s underwater and refill at
@@ -2705,12 +2690,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       }
       const std::vector<const std::vector<MeshQuad>*> no_batches;
       render_world_batches(frame, render_width, render_height, atlas,
-                           world_mesh != nullptr ? world_mesh->batches() : no_batches,
-                           world_camera, &world_stats,
-                           billboards.empty() ? nullptr : &billboards);
-      out.render_ms += std::chrono::duration<double, std::milli>(
-                           std::chrono::steady_clock::now() - render_start)
-                           .count();
+                           world_mesh != nullptr ? world_mesh->batches() : no_batches, world_camera,
+                           &world_stats, billboards.empty() ? nullptr : &billboards);
+      out.render_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - render_start)
+              .count();
       const int hud_scale = menu_scale(render_width, render_height);
       // Vanilla hides the crosshair, bars and hotbar while an inventory or
       // container screen is open. The screen draws before the HUD so a guard
@@ -2731,8 +2715,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         // the inventory smoke run draws it offscreen so a test can read it.
         // The other smoke frames stay pure terrain, which is what they compare.
         if (window != nullptr || options.world_inventory) {
-          const PlayerInventory& shown_inventory =
-              local ? worlds->inventory : session.inventory();
+          const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
           const PlayerVitals& vitals = local ? local_vitals : session.vitals();
           HudStatus hud;
           hud.health = vitals.health;
@@ -2781,12 +2764,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           const ContainerWindow& open_container = container_window_now();
           ContainerScreenStats screen;
           const bool interactive = window != nullptr;
-          draw_container_screen(frame, render_width, render_height, open_container, atlas,
-                                &screen, &gui_textures, hud_scale,
-                                menu_text(assets, "container.inventory", "Inventory"),
-                                interactive ? container_hover : -1,
-                                interactive ? container_cursor_x : -1,
-                                interactive ? container_cursor_y : -1, &item_icons);
+          draw_container_screen(
+              frame, render_width, render_height, open_container, atlas, &screen, &gui_textures,
+              hud_scale, menu_text(assets, "container.inventory", "Inventory"),
+              interactive ? container_hover : -1, interactive ? container_cursor_x : -1,
+              interactive ? container_cursor_y : -1, &item_icons);
           out.container_window = open_container.window;
           out.container_menu = open_container.menu_type;
           out.container_title = open_container.title;
@@ -2799,8 +2781,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           out.furnace_screen_flame = screen.flame_pixels;
           out.furnace_screen_progress = screen.progress_pixels;
         } else if (inventory_open) {
-          const PlayerInventory& shown_inventory =
-              local ? worlds->inventory : session.inventory();
+          const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
           ContainerScreenStats inv_screen;
           draw_player_inventory_screen(
               frame, render_width, render_height, shown_inventory, atlas, &inv_screen,
@@ -2838,13 +2819,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         if (options.local_container_input_smoke && window != nullptr) {
           if (!SDL_LockSurface(surface)) {
             if (out.local_container_input_error.empty())
-              out.local_container_input_error =
-                  "cannot lock the rendered frame for the HUD probe";
+              out.local_container_input_error = "cannot lock the rendered frame for the HUD probe";
           } else {
             int crosshair_pixels = 0;
             int hotbar_pixels = 0;
-            const auto* scan =
-                static_cast<const std::uint8_t*>(surface->pixels);
+            const auto* scan = static_cast<const std::uint8_t*>(surface->pixels);
             for (int y = 0; y < render_height; ++y) {
               const auto* row = reinterpret_cast<const std::uint32_t*>(
                   scan + static_cast<std::size_t>(y) * surface->pitch);
@@ -2890,15 +2869,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           out.entity_pixels = world_stats.billboard_pixels;
           if (!options.screenshot.empty())
             entity_frame_written = write_ppm(
-                entity_frame.data(), static_cast<std::size_t>(render_width) * 4,
-                render_width, render_height, options.screenshot, &entity_frame_colours,
-                &entity_frame_error);
+                entity_frame.data(), static_cast<std::size_t>(render_width) * 4, render_width,
+                render_height, options.screenshot, &entity_frame_colours, &entity_frame_error);
           if (!session.entities().empty()) {
             const int removals_before = session.entity_removals();
             pump_until([&] { return session.entities().empty(); }, options.entity_wait_ms,
                        &out.entity_removed_wait_ms);
-            out.entity_removed_seen = session.entities().empty() &&
-                                      session.entity_removals() > removals_before;
+            out.entity_removed_seen =
+                session.entities().empty() && session.entity_removals() > removals_before;
           }
           record_held(session.entities(), &out.entity_held_after_removal,
                       &out.entity_held_after_removal_types);
@@ -2919,16 +2897,14 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (local)
         worlds->overlay(renderer, &resources, *local, player, int(world_store.size()));
       else if (options.scene)
-        draw_scene(renderer, render_width, render_height,
-                   have_atlas ? &scene_textures : nullptr);
+        draw_scene(renderer, render_width, render_height, have_atlas ? &scene_textures : nullptr);
       else if (options.atlas_smoke)
         draw_atlas_smoke(renderer, render_width, render_height,
                          have_atlas ? &scene_textures : nullptr, options.atlas_mip);
       else {
         if (multiplayer && menu.busy)
           multiplayer->poll();
-        draw_menu(renderer, surface, render_width, render_height, menu, &resources,
-                  &settings);
+        draw_menu(renderer, surface, render_width, render_height, menu, &resources, &settings);
       }
       if (mods_enabled && SDL_LockSurface(surface)) {
         client_mods.begin_frame(static_cast<std::uint32_t*>(surface->pixels), render_width,
@@ -2947,7 +2923,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         x *= float(render_width) / std::max(1, width);
         y *= float(render_height) / std::max(1, height);
         return menu_button_at(menu_layout(render_width, render_height, menu.screen, menu.dialog,
-                                         menu.scroll, menu.option_scroll),
+                                          menu.scroll, menu.option_scroll),
                               x, y);
       };
       SDL_Event event;
@@ -2986,7 +2962,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           press(SDLK_ESCAPE);
           ++world_check;
         } else if (world_check == 4 && worlds->paused()) {
-          for (int i = 0; i < 6; ++i) press(SDLK_DOWN);
+          for (int i = 0; i < 6; ++i)
+            press(SDLK_DOWN);
           press(SDLK_RETURN);
           ++world_check;
         } else if (world_check == 5 && !local && menu.servers.size() == 1) {
@@ -3050,8 +3027,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         const auto click_list_row = [&](int row) {
           const MenuLayout layout = layout_now();
           click_at(layout.list.x + layout.list.w * 0.5f,
-                   layout.list.y + (static_cast<float>(row) + 0.5f) *
-                                       static_cast<float>(layout.row_height));
+                   layout.list.y +
+                       (static_cast<float>(row) + 0.5f) * static_cast<float>(layout.row_height));
         };
         const auto press = [&](SDL_Keycode key) {
           SDL_Event e{};
@@ -3083,207 +3060,201 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           return true;
         };
         switch (menu_check++) {
-          case 0:
-            if (check(menu.screen == MenuScreen::Title, "the window does not open on the title"))
-              click_button(2); // Realms is disabled: the click must do nothing.
-            break;
-          case 1:
-            if (check(menu.screen == MenuScreen::Title, "Realms is disabled but opened a screen"))
-              click_button(3); // Friends is disabled too.
-            break;
-          case 2:
-            if (check(menu.screen == MenuScreen::Title, "Friends is disabled but opened a screen"))
-              click_button(4); // Language icon.
-            break;
-          case 3:
-            if (check(menu.screen == MenuScreen::Language && assets.languages.size() >= 2 &&
-                          menu.server >= 0 && menu.search_focused && menu.filter.empty(),
-                      "the Language button did not open the focused language search") &&
-                check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
-                          assets.languages[static_cast<std::size_t>(menu.server)].code == "en_us",
-                      "the Language screen did not preselect English"))
-              type_text("日本"); // Matches the synthetic Japanese entry by name.
-            break;
-          case 4:
-            if (check(menu.filter == "日本" && menu.screen == MenuScreen::Language,
-                      "typing in the Language search box did not filter the list"))
-              click_list_row(0);
-            break;
-          case 5:
-            if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
-                          assets.languages[static_cast<std::size_t>(menu.server)].code == "ja_jp",
-                      "clicking the filtered row did not select Japanese"))
-              press(SDLK_RETURN);
-            break;
-          case 6:
-            if (check(settings.language == "ja_jp" && menu.screen == MenuScreen::Title,
-                      "Return on a language row did not apply it and return to the title"))
-              click_button(4); // Language icon again.
-            break;
-          case 7:
-            if (check(menu.screen == MenuScreen::Language && menu.filter.empty() &&
-                          menu.search_focused,
-                      "reopening Language did not reset the search box"))
-              press(SDLK_UP); // Japanese -> French.
-            break;
-          case 8:
-            if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
-                          assets.languages[static_cast<std::size_t>(menu.server)].code == "fr_fr",
-                      "the arrow key did not move to French"))
-              press(SDLK_RETURN);
-            break;
-          case 9:
-            if (check(settings.language == "fr_fr" && menu.screen == MenuScreen::Title,
-                      "Return did not apply French and return to the title"))
-              click_button(4); // Language icon again.
-            break;
-          case 10:
-            if (check(menu.screen == MenuScreen::Language, "Language did not reopen"))
-              press(SDLK_UP); // French -> English.
-            break;
-          case 11:
-            if (check(menu.server == 0 &&
-                          assets.languages[0].code == "en_us",
-                      "the arrow key did not move back to English"))
-              click_button(1); // Done.
-            break;
-          case 12:
-            if (check(settings.language == "en_us" && menu.screen == MenuScreen::Title,
-                      "Language Done did not apply English and return to the title"))
-              click_button(5); // Accessibility icon.
-            break;
-          case 13:
-            if (check(menu.screen == MenuScreen::Accessibility,
-                      "the Accessibility button did not open Accessibility"))
-              wheel(-10.0f); // Scroll to the bottom rows.
-            break;
-          case 14:
-            if (check(menu.option_scroll > 0, "the mouse wheel did not scroll Accessibility"))
-              click_button(21); // Hide Splash Texts.
-            break;
-          case 15:
-            if (check(settings.hide_splash, "Hide Splash Texts did not turn on"))
-              click_slider(20, 0.75f); // Panorama Scroll Speed -> 75%.
-            break;
-          case 16:
-            if (check(settings.panorama_speed == 75,
-                      "the Panorama Scroll Speed slider did not set 75%"))
-              click_button(25); // Reduce Motion.
-            break;
-          case 17:
-            if (check(settings.reduce_motion, "Reduce Motion did not turn on"))
-              click_button(27); // Done.
-            break;
-          case 18:
-            if (check(menu.screen == MenuScreen::Title,
-                      "Accessibility Done did not return to the title"))
-              click_button(6); // Options.
-            break;
-          case 19:
-            if (check(menu.screen == MenuScreen::Options,
-                      "the Options button did not open Options"))
-              click_slider(0, 0.625f); // FOV 30 + 0.625*80 = 80.
-            break;
-          case 20:
-            if (check(settings.fov == 80, "the FOV slider did not set 80"))
-              click_button(4); // Video Settings...
-            break;
-          case 21:
-            if (check(menu.screen == MenuScreen::Video,
-                      "Video Settings did not open from Options"))
-              click_button(4); // GUI Scale: Auto -> 1.
-            break;
-          case 22:
-            if (check(settings.gui_scale == 1, "Video GUI Scale did not cycle to 1"))
-              click_button(4); // GUI Scale: 1 -> 2.
-            break;
-          case 23:
-            if (check(settings.gui_scale == 2, "Video GUI Scale did not cycle to 2"))
-              click_button(5); // Fullscreen.
-            break;
-          case 24:
-            if (check(settings.fullscreen, "Fullscreen did not turn on"))
-              click_button(31); // Done.
-            break;
-          case 25:
-            if (check(menu.screen == MenuScreen::Options,
-                      "Video Settings Done did not return to Options"))
-              click_button(6); // Language...
-            break;
-          case 26:
-            if (check(menu.screen == MenuScreen::Language && menu.filter.empty() &&
-                          menu.server == 0,
-                      "Options -> Language did not open with English selected"))
-              press(SDLK_DOWN); // English -> French.
-            break;
-          case 27:
-            if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
-                          assets.languages[static_cast<std::size_t>(menu.server)].code == "fr_fr",
-                      "the arrow key did not select French from Options"))
-              click_button(1); // Done applies French and returns to Options.
-            break;
-          case 28:
-            if (check(settings.language == "fr_fr" && menu.screen == MenuScreen::Options,
-                      "Language Done did not return to Options with French saved"))
-              click_button(12); // Options Done.
-            break;
-          case 29:
-            if (check(menu.screen == MenuScreen::Title, "Options Done did not return to the title"))
-              click_button(0); // Singleplayer.
-            break;
-          case 30:
-            if (check(menu.screen == MenuScreen::SelectWorld,
-                      "Singleplayer did not open Select World"))
-              click_button(1); // Create New World.
-            break;
-          case 31:
-            if (check(menu.dialog == ServerDialog::Add, "Create New World did not open its dialog"))
-              click_button(1); // Cancel.
-            break;
-          case 32:
-            if (check(menu.dialog == ServerDialog::None, "the world dialog Cancel did not close it"))
-              click_button(5); // Cancel (footer).
-            break;
-          case 33:
-            if (check(menu.screen == MenuScreen::Title,
-                      "Select World Cancel did not return to the title"))
-              click_button(1); // Multiplayer.
-            break;
-          case 34:
-            if (check(menu.screen == MenuScreen::Multiplayer, "Multiplayer did not open"))
-              click_button(2); // Add Server.
-            break;
-          case 35:
-            if (check(menu.dialog == ServerDialog::Add, "Add Server did not open its dialog"))
-              click_button(1); // Cancel.
-            break;
-          case 36:
-            if (check(menu.dialog == ServerDialog::None, "the server dialog Cancel did not close it"))
-              click_button(5); // Refresh; its background probe disables other buttons.
-            break;
-          case 37:
-            if (check(menu.screen == MenuScreen::Multiplayer, "Refresh left the Multiplayer screen"))
-              click_button(6); // Cancel (footer); enabled while the probe runs.
-            break;
-          case 38: {
-            MenuSettings saved;
-            load_client_settings(options.launcher_settings, &saved);
-            const bool persisted =
-                saved.gui_scale == settings.gui_scale &&
-                saved.hide_splash == settings.hide_splash &&
-                saved.reduce_motion == settings.reduce_motion &&
-                saved.panorama_speed == settings.panorama_speed &&
-                saved.fov == settings.fov && saved.fullscreen == settings.fullscreen &&
-                saved.language == settings.language;
-            if (check(menu.screen == MenuScreen::Title && persisted,
-                      "the saved settings do not match the screen's settings")) {
-              menu_input_done = true;
-              click_button(7); // Quit Game; the event loop below must close the run.
-            }
-            break;
+        case 0:
+          if (check(menu.screen == MenuScreen::Title, "the window does not open on the title"))
+            click_button(2); // Realms is disabled: the click must do nothing.
+          break;
+        case 1:
+          if (check(menu.screen == MenuScreen::Title, "Realms is disabled but opened a screen"))
+            click_button(3); // Friends is disabled too.
+          break;
+        case 2:
+          if (check(menu.screen == MenuScreen::Title, "Friends is disabled but opened a screen"))
+            click_button(4); // Language icon.
+          break;
+        case 3:
+          if (check(menu.screen == MenuScreen::Language && assets.languages.size() >= 2 &&
+                        menu.server >= 0 && menu.search_focused && menu.filter.empty(),
+                    "the Language button did not open the focused language search") &&
+              check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
+                        assets.languages[static_cast<std::size_t>(menu.server)].code == "en_us",
+                    "the Language screen did not preselect English"))
+            type_text("日本"); // Matches the synthetic Japanese entry by name.
+          break;
+        case 4:
+          if (check(menu.filter == "日本" && menu.screen == MenuScreen::Language,
+                    "typing in the Language search box did not filter the list"))
+            click_list_row(0);
+          break;
+        case 5:
+          if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
+                        assets.languages[static_cast<std::size_t>(menu.server)].code == "ja_jp",
+                    "clicking the filtered row did not select Japanese"))
+            press(SDLK_RETURN);
+          break;
+        case 6:
+          if (check(settings.language == "ja_jp" && menu.screen == MenuScreen::Title,
+                    "Return on a language row did not apply it and return to the title"))
+            click_button(4); // Language icon again.
+          break;
+        case 7:
+          if (check(menu.screen == MenuScreen::Language && menu.filter.empty() &&
+                        menu.search_focused,
+                    "reopening Language did not reset the search box"))
+            press(SDLK_UP); // Japanese -> French.
+          break;
+        case 8:
+          if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
+                        assets.languages[static_cast<std::size_t>(menu.server)].code == "fr_fr",
+                    "the arrow key did not move to French"))
+            press(SDLK_RETURN);
+          break;
+        case 9:
+          if (check(settings.language == "fr_fr" && menu.screen == MenuScreen::Title,
+                    "Return did not apply French and return to the title"))
+            click_button(4); // Language icon again.
+          break;
+        case 10:
+          if (check(menu.screen == MenuScreen::Language, "Language did not reopen"))
+            press(SDLK_UP); // French -> English.
+          break;
+        case 11:
+          if (check(menu.server == 0 && assets.languages[0].code == "en_us",
+                    "the arrow key did not move back to English"))
+            click_button(1); // Done.
+          break;
+        case 12:
+          if (check(settings.language == "en_us" && menu.screen == MenuScreen::Title,
+                    "Language Done did not apply English and return to the title"))
+            click_button(5); // Accessibility icon.
+          break;
+        case 13:
+          if (check(menu.screen == MenuScreen::Accessibility,
+                    "the Accessibility button did not open Accessibility"))
+            wheel(-10.0f); // Scroll to the bottom rows.
+          break;
+        case 14:
+          if (check(menu.option_scroll > 0, "the mouse wheel did not scroll Accessibility"))
+            click_button(21); // Hide Splash Texts.
+          break;
+        case 15:
+          if (check(settings.hide_splash, "Hide Splash Texts did not turn on"))
+            click_slider(20, 0.75f); // Panorama Scroll Speed -> 75%.
+          break;
+        case 16:
+          if (check(settings.panorama_speed == 75,
+                    "the Panorama Scroll Speed slider did not set 75%"))
+            click_button(25); // Reduce Motion.
+          break;
+        case 17:
+          if (check(settings.reduce_motion, "Reduce Motion did not turn on"))
+            click_button(27); // Done.
+          break;
+        case 18:
+          if (check(menu.screen == MenuScreen::Title,
+                    "Accessibility Done did not return to the title"))
+            click_button(6); // Options.
+          break;
+        case 19:
+          if (check(menu.screen == MenuScreen::Options, "the Options button did not open Options"))
+            click_slider(0, 0.625f); // FOV 30 + 0.625*80 = 80.
+          break;
+        case 20:
+          if (check(settings.fov == 80, "the FOV slider did not set 80"))
+            click_button(4); // Video Settings...
+          break;
+        case 21:
+          if (check(menu.screen == MenuScreen::Video, "Video Settings did not open from Options"))
+            click_button(4); // GUI Scale: Auto -> 1.
+          break;
+        case 22:
+          if (check(settings.gui_scale == 1, "Video GUI Scale did not cycle to 1"))
+            click_button(4); // GUI Scale: 1 -> 2.
+          break;
+        case 23:
+          if (check(settings.gui_scale == 2, "Video GUI Scale did not cycle to 2"))
+            click_button(5); // Fullscreen.
+          break;
+        case 24:
+          if (check(settings.fullscreen, "Fullscreen did not turn on"))
+            click_button(31); // Done.
+          break;
+        case 25:
+          if (check(menu.screen == MenuScreen::Options,
+                    "Video Settings Done did not return to Options"))
+            click_button(6); // Language...
+          break;
+        case 26:
+          if (check(menu.screen == MenuScreen::Language && menu.filter.empty() && menu.server == 0,
+                    "Options -> Language did not open with English selected"))
+            press(SDLK_DOWN); // English -> French.
+          break;
+        case 27:
+          if (check(menu.server >= 0 && menu.server < static_cast<int>(assets.languages.size()) &&
+                        assets.languages[static_cast<std::size_t>(menu.server)].code == "fr_fr",
+                    "the arrow key did not select French from Options"))
+            click_button(1); // Done applies French and returns to Options.
+          break;
+        case 28:
+          if (check(settings.language == "fr_fr" && menu.screen == MenuScreen::Options,
+                    "Language Done did not return to Options with French saved"))
+            click_button(12); // Options Done.
+          break;
+        case 29:
+          if (check(menu.screen == MenuScreen::Title, "Options Done did not return to the title"))
+            click_button(0); // Singleplayer.
+          break;
+        case 30:
+          if (check(menu.screen == MenuScreen::SelectWorld,
+                    "Singleplayer did not open Select World"))
+            click_button(1); // Create New World.
+          break;
+        case 31:
+          if (check(menu.dialog == ServerDialog::Add, "Create New World did not open its dialog"))
+            click_button(1); // Cancel.
+          break;
+        case 32:
+          if (check(menu.dialog == ServerDialog::None, "the world dialog Cancel did not close it"))
+            click_button(5); // Cancel (footer).
+          break;
+        case 33:
+          if (check(menu.screen == MenuScreen::Title,
+                    "Select World Cancel did not return to the title"))
+            click_button(1); // Multiplayer.
+          break;
+        case 34:
+          if (check(menu.screen == MenuScreen::Multiplayer, "Multiplayer did not open"))
+            click_button(2); // Add Server.
+          break;
+        case 35:
+          if (check(menu.dialog == ServerDialog::Add, "Add Server did not open its dialog"))
+            click_button(1); // Cancel.
+          break;
+        case 36:
+          if (check(menu.dialog == ServerDialog::None, "the server dialog Cancel did not close it"))
+            click_button(5); // Refresh; its background probe disables other buttons.
+          break;
+        case 37:
+          if (check(menu.screen == MenuScreen::Multiplayer, "Refresh left the Multiplayer screen"))
+            click_button(6); // Cancel (footer); enabled while the probe runs.
+          break;
+        case 38: {
+          MenuSettings saved;
+          load_client_settings(options.launcher_settings, &saved);
+          const bool persisted =
+              saved.gui_scale == settings.gui_scale && saved.hide_splash == settings.hide_splash &&
+              saved.reduce_motion == settings.reduce_motion &&
+              saved.panorama_speed == settings.panorama_speed && saved.fov == settings.fov &&
+              saved.fullscreen == settings.fullscreen && saved.language == settings.language;
+          if (check(menu.screen == MenuScreen::Title && persisted,
+                    "the saved settings do not match the screen's settings")) {
+            menu_input_done = true;
+            click_button(7); // Quit Game; the event loop below must close the run.
           }
-          default:
-            break;
+          break;
+        }
+        default:
+          break;
         }
       }
       if (options.local_container_input_smoke && !quit) {
@@ -3458,8 +3429,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                        worlds->inventory.hotbar(1).count == 4,
                    "number-key swapped stack did not persist to the player hotbar");
           out.local_container_input_ok =
-              out.local_container_input_error.empty() &&
-              out.local_container_input_checks > 0 &&
+              out.local_container_input_error.empty() && out.local_container_input_checks > 0 &&
               out.local_container_input_checks == out.local_container_input_checks_passed;
           quit = true;
           lc_step = 11;
@@ -3525,8 +3495,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             player_inventory_click(&worlds->inventory, inventory_hover, button, quick_move);
           }
         } else if (local && window != nullptr && !worlds->paused() && !inventory_open &&
-                   mouse_captured && event.type == SDL_EVENT_KEY_DOWN &&
-                   event.key.key == SDLK_E) {
+                   mouse_captured && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_E) {
           inventory_open = true;
           inventory_hover = -1;
           inventory_cursor_x = render_width / 2;
@@ -3575,8 +3544,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
               ignore_motion_this_frame = mouse_captured;
             } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key >= SDLK_1 &&
                        event.key.key <= SDLK_9 && inventory_hover >= 0) {
-              session.click_player_slot(inventory_hover,
-                                        static_cast<int>(event.key.key - SDLK_1),
+              session.click_player_slot(inventory_hover, static_cast<int>(event.key.key - SDLK_1),
                                         LiveSession::kClickSwap);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
               inventory_cursor_x = static_cast<int>(std::lround(event.motion.x * sx));
@@ -3608,7 +3576,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             mouse_captured = false;
             ignore_motion_this_frame = false;
           } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-              event.button.button == SDL_BUTTON_LEFT && !mouse_captured) {
+                     event.button.button == SDL_BUTTON_LEFT && !mouse_captured) {
             mouse_captured = SDL_SetWindowRelativeMouseMode(window, true);
             // The capture call usually warps the cursor to the window centre;
             // on some platforms that warp arrives as a relative motion event.
@@ -3625,9 +3593,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             // use. Creative breaks on START_DESTROY_BLOCK; survival tracks the dig
             // and finishes it on release, because mining time is not modelled yet
             // (that is 14C's mining slice, not this one).
-            const BlockPick pick =
-                pick_block(world_store, world_camera.x, world_camera.y, world_camera.z,
-                           world_camera.yaw, world_camera.pitch);
+            const BlockPick pick = pick_block(world_store, world_camera.x, world_camera.y,
+                                              world_camera.z, world_camera.yaw, world_camera.pitch);
             if (!pick.hit) {
               // Nothing in reach: the click is not a dig and not a placement.
             } else if (event.button.button == SDL_BUTTON_LEFT) {
@@ -3649,11 +3616,11 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           } else if (event.type == SDL_EVENT_MOUSE_MOTION && mouse_captured) {
             if (!ignore_motion_this_frame) {
               player.yaw += event.motion.xrel * kLookDegreesPerPixel;
-              player.pitch = std::clamp(
-                  player.pitch + event.motion.yrel * kLookDegreesPerPixel, -90.0f, 90.0f);
+              player.pitch = std::clamp(player.pitch + event.motion.yrel * kLookDegreesPerPixel,
+                                        -90.0f, 90.0f);
             }
-          } else if (event.type == SDL_EVENT_KEY_DOWN &&
-                     event.key.key == SDLK_ESCAPE && mouse_captured) {
+          } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE &&
+                     mouse_captured) {
             // Escape leaves the container screen first, as the game's does, and
             // only then releases the mouse: the close is the server's packet,
             // so its own close and this one cannot disagree.
@@ -3668,7 +3635,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             ignore_motion_this_frame = false;
           }
         } else if (worlds) {
-          if (!worlds->launch && worlds->event(event)) back_to_title();
+          if (!worlds->launch && worlds->event(event))
+            back_to_title();
         } else if (multiplayer) {
           if (multiplayer->event(event))
             back_to_title();
@@ -3702,9 +3670,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
                 menu.selected = hit;
                 quit = activate(hit, true);
               } else if (layout.list.contains(mx, my) && layout.row_height > 0) {
-                const int row = menu.scroll + static_cast<int>(
-                                                  (my - layout.list.y) /
-                                                  static_cast<float>(layout.row_height));
+                const int row =
+                    menu.scroll +
+                    static_cast<int>((my - layout.list.y) / static_cast<float>(layout.row_height));
                 const std::vector<int> filtered = menu_filtered_languages(menu, assets);
                 if (row >= 0 && row < static_cast<int>(filtered.size())) {
                   menu.server = filtered[static_cast<std::size_t>(row)];
@@ -3730,8 +3698,7 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           }
         } else if (event.type == SDL_EVENT_MOUSE_WHEEL && menu.dialog == ServerDialog::None &&
                    (menu.screen == MenuScreen::Language ||
-                    menu.screen == MenuScreen::Accessibility ||
-                    menu.screen == MenuScreen::Video)) {
+                    menu.screen == MenuScreen::Accessibility || menu.screen == MenuScreen::Video)) {
           if (menu.screen == MenuScreen::Language) {
             const MenuLayout layout = layout_now();
             const int count = static_cast<int>(menu_filtered_languages(menu, assets).size());
@@ -3739,11 +3706,10 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             menu.scroll = std::clamp(menu.scroll - (event.wheel.y > 0 ? 1 : -1), 0, max_scroll);
           } else {
             const MenuLayout layout = layout_now();
-            const int notches = std::max(
-                1, static_cast<int>(std::lround(std::fabs(event.wheel.y))));
+            const int notches =
+                std::max(1, static_cast<int>(std::lround(std::fabs(event.wheel.y))));
             const int step = event.wheel.y > 0 ? -25 * notches : 25 * notches;
-            menu.option_scroll =
-                std::clamp(menu.option_scroll + step, 0, layout.option_max_scroll);
+            menu.option_scroll = std::clamp(menu.option_scroll + step, 0, layout.option_max_scroll);
           }
         } else if (event.type == SDL_EVENT_TEXT_INPUT && menu.screen == MenuScreen::Language &&
                    menu.search_focused && menu.dialog == ServerDialog::None) {
@@ -3760,113 +3726,111 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
             const std::vector<int> filtered = menu_filtered_languages(menu, assets);
             const int count = static_cast<int>(filtered.size());
             switch (event.key.key) {
-              case SDLK_ESCAPE:
-                close_sub_screen();
-                break;
-              case SDLK_BACKSPACE:
-                if (menu.search_focused) {
-                  if (!menu.filter.empty()) {
-                    std::size_t i = menu.filter.size() - 1;
-                    while (i > 0 && (static_cast<unsigned char>(menu.filter[i]) & 0xC0) == 0x80)
-                      --i;
-                    menu.filter.erase(i);
-                  }
-                  menu.scroll = 0;
+            case SDLK_ESCAPE:
+              close_sub_screen();
+              break;
+            case SDLK_BACKSPACE:
+              if (menu.search_focused) {
+                if (!menu.filter.empty()) {
+                  std::size_t i = menu.filter.size() - 1;
+                  while (i > 0 && (static_cast<unsigned char>(menu.filter[i]) & 0xC0) == 0x80)
+                    --i;
+                  menu.filter.erase(i);
                 }
-                break;
-              case SDLK_TAB:
-                if (menu.search_focused) {
-                  menu.search_focused = false;
-                  menu.selected = 0;
-                } else if (menu.selected == 0) {
-                  menu.selected = 1;
-                } else if (menu.selected == 1) {
-                  menu.selected = -1;
-                  menu.search_focused = true;
-                  if (window != nullptr)
-                    SDL_StartTextInput(window);
-                } else {
-                  menu.selected = 0;
-                }
-                break;
-              case SDLK_DOWN:
-              case SDLK_UP: {
-                if (count > 0) {
-                  int position = 0;
-                  bool found = false;
-                  for (int i = 0; i < count; ++i)
-                    if (filtered[static_cast<std::size_t>(i)] == menu.server) {
-                      position = i;
-                      found = true;
-                      break;
-                    }
-                  if (!found)
-                    position = event.key.key == SDLK_DOWN ? 0 : count - 1;
-                  else
-                    position = std::clamp(position + (event.key.key == SDLK_DOWN ? 1 : -1), 0,
-                                          count - 1);
-                  menu.server = filtered[static_cast<std::size_t>(position)];
-                  menu.selected = -1;
-                  menu.search_focused = false;
-                  if (position < menu.scroll)
-                    menu.scroll = position;
-                  if (position >= menu.scroll + layout.visible_rows)
-                    menu.scroll = position - layout.visible_rows + 1;
-                  menu.scroll = std::clamp(menu.scroll, 0,
-                                           std::max(0, count - layout.visible_rows));
-                }
-                break;
+                menu.scroll = 0;
               }
-              case SDLK_RETURN:
-              case SDLK_KP_ENTER:
-              case SDLK_SPACE:
-                if (menu.selected == 0) {
-                  quit = activate(0, false);
-                } else if (menu.selected == 1) {
-                  quit = activate(1, false);
-                } else if (menu.server >= 0 &&
-                           menu.server < static_cast<int>(assets.languages.size())) {
-                  if (apply_language(
-                          assets.languages[static_cast<std::size_t>(menu.server)].code)) {
-                    close_sub_screen();
+              break;
+            case SDLK_TAB:
+              if (menu.search_focused) {
+                menu.search_focused = false;
+                menu.selected = 0;
+              } else if (menu.selected == 0) {
+                menu.selected = 1;
+              } else if (menu.selected == 1) {
+                menu.selected = -1;
+                menu.search_focused = true;
+                if (window != nullptr)
+                  SDL_StartTextInput(window);
+              } else {
+                menu.selected = 0;
+              }
+              break;
+            case SDLK_DOWN:
+            case SDLK_UP: {
+              if (count > 0) {
+                int position = 0;
+                bool found = false;
+                for (int i = 0; i < count; ++i)
+                  if (filtered[static_cast<std::size_t>(i)] == menu.server) {
+                    position = i;
+                    found = true;
+                    break;
                   }
+                if (!found)
+                  position = event.key.key == SDLK_DOWN ? 0 : count - 1;
+                else
+                  position =
+                      std::clamp(position + (event.key.key == SDLK_DOWN ? 1 : -1), 0, count - 1);
+                menu.server = filtered[static_cast<std::size_t>(position)];
+                menu.selected = -1;
+                menu.search_focused = false;
+                if (position < menu.scroll)
+                  menu.scroll = position;
+                if (position >= menu.scroll + layout.visible_rows)
+                  menu.scroll = position - layout.visible_rows + 1;
+                menu.scroll = std::clamp(menu.scroll, 0, std::max(0, count - layout.visible_rows));
+              }
+              break;
+            }
+            case SDLK_RETURN:
+            case SDLK_KP_ENTER:
+            case SDLK_SPACE:
+              if (menu.selected == 0) {
+                quit = activate(0, false);
+              } else if (menu.selected == 1) {
+                quit = activate(1, false);
+              } else if (menu.server >= 0 &&
+                         menu.server < static_cast<int>(assets.languages.size())) {
+                if (apply_language(assets.languages[static_cast<std::size_t>(menu.server)].code)) {
+                  close_sub_screen();
                 }
-                break;
-              default:
-                break;
+              }
+              break;
+            default:
+              break;
             }
           } else {
             const MenuLayout layout = layout_now();
             const int count = layout.count;
             switch (event.key.key) {
-              case SDLK_ESCAPE:
-                // The title does not close on Escape, as vanilla's does not; a
-                // submenu returns to the screen it opened from.
-                if (menu.screen != MenuScreen::Title)
-                  close_sub_screen();
-                break;
-              case SDLK_TAB:
-                focus_step(count, (event.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
-                ensure_selected_visible();
-                break;
-              case SDLK_DOWN:
-              case SDLK_RIGHT:
-                focus_step(count, 1);
-                ensure_selected_visible();
-                break;
-              case SDLK_UP:
-              case SDLK_LEFT:
-                focus_step(count, -1);
-                ensure_selected_visible();
-                break;
-              case SDLK_RETURN:
-              case SDLK_KP_ENTER:
-              case SDLK_SPACE:
-                if (menu.selected >= 0)
-                  quit = activate(menu.selected, false);
-                break;
-              default:
-                break;
+            case SDLK_ESCAPE:
+              // The title does not close on Escape, as vanilla's does not; a
+              // submenu returns to the screen it opened from.
+              if (menu.screen != MenuScreen::Title)
+                close_sub_screen();
+              break;
+            case SDLK_TAB:
+              focus_step(count, (event.key.mod & SDL_KMOD_SHIFT) != 0 ? -1 : 1);
+              ensure_selected_visible();
+              break;
+            case SDLK_DOWN:
+            case SDLK_RIGHT:
+              focus_step(count, 1);
+              ensure_selected_visible();
+              break;
+            case SDLK_UP:
+            case SDLK_LEFT:
+              focus_step(count, -1);
+              ensure_selected_visible();
+              break;
+            case SDLK_RETURN:
+            case SDLK_KP_ENTER:
+            case SDLK_SPACE:
+              if (menu.selected >= 0)
+                quit = activate(menu.selected, false);
+              break;
+            default:
+              break;
             }
           }
         }
@@ -3930,8 +3894,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
     if (!session.alive() && out.world_error.empty())
       out.world_error = session.error();
     if (scripted && reconcile_seen < 2 && out.world_error.empty())
-      out.world_error = "the reconcile smoke waited for two teleports and saw " +
-                        std::to_string(reconcile_seen);
+      out.world_error =
+          "the reconcile smoke waited for two teleports and saw " + std::to_string(reconcile_seen);
   }
 
   // The entity smoke already wrote the frame it kept (before waiting for the
@@ -3949,7 +3913,8 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         const auto* row = reinterpret_cast<const std::uint32_t*>(
             static_cast<const std::uint8_t*>(surface->pixels) + y * surface->pitch);
         for (int x = 0; x < surface->w; ++x)
-          for (int shift : {16, 8, 0}) rgb.push_back(static_cast<char>(row[x] >> shift));
+          for (int shift : {16, 8, 0})
+            rgb.push_back(static_cast<char>(row[x] >> shift));
       }
       SDL_UnlockSurface(surface);
       out.atlas_sha1 = sha1_hex(rgb);
@@ -3960,18 +3925,15 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
         distinct = entity_frame_colours;
       } else {
         screenshot_written = false;
-        error = entity_frame_error.empty() ? "the first frame was not written"
-                                           : entity_frame_error;
+        error = entity_frame_error.empty() ? "the first frame was not written" : entity_frame_error;
       }
     }
     if (screenshot_written && !entity_removed_frame.empty() &&
         !options.entity_removed_screenshot.empty()) {
       int removed_distinct = 0;
-      screenshot_written = write_ppm(entity_removed_frame.data(),
-                                     static_cast<std::size_t>(render_width) * 4,
-                                     render_width, render_height,
-                                     options.entity_removed_screenshot, &removed_distinct,
-                                     &error);
+      screenshot_written = write_ppm(
+          entity_removed_frame.data(), static_cast<std::size_t>(render_width) * 4, render_width,
+          render_height, options.entity_removed_screenshot, &removed_distinct, &error);
     }
   } else if (!options.screenshot.empty()) {
     // SDL3's lock is a bool (true on success), not the int SDL2's was.
@@ -3979,10 +3941,9 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       screenshot_written = false;
       error = std::string("cannot lock the surface: ") + SDL_GetError();
     } else {
-      screenshot_written =
-          write_ppm(static_cast<const std::uint32_t*>(surface->pixels),
-                    static_cast<std::size_t>(surface->pitch), surface->w, surface->h,
-                    options.screenshot, &distinct, &error);
+      screenshot_written = write_ppm(static_cast<const std::uint32_t*>(surface->pixels),
+                                     static_cast<std::size_t>(surface->pitch), surface->w,
+                                     surface->h, options.screenshot, &distinct, &error);
       SDL_UnlockSurface(surface);
     }
   }

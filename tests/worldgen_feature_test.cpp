@@ -59,11 +59,11 @@
 
 #include <zlib.h>
 
-#include "world/installed_templates.h"
 #include "world/block_tags.h"
 #include "world/chunk.h"
 #include "world/container.h" // block_property
 #include "world/generated_chunk.h"
+#include "world/installed_templates.h"
 #include "world/leaves.h"
 #include "world/living_entity_table.h"
 #include "world/registry.h" // full_block_states, NameListBiomeTable
@@ -1710,8 +1710,7 @@ void test_shipwreck_pieces() {
       std::vector<std::string> rows;
       rows.reserve(t.block_count);
       for (const WgPieceBlock& block : layout.blocks) {
-        const WgState& state =
-            kWgPieceStates[palette[block.state]];
+        const WgState& state = kWgPieceStates[palette[block.state]];
         std::string row = state_text(state);
         row += "@" + std::to_string(block.x) + "," + std::to_string(block.y) + "," +
                std::to_string(block.z);
@@ -1908,8 +1907,7 @@ void test_shipwreck_pieces() {
       return;
     const auto& palette = layout.palettes.front();
     for (const WgPieceBlock& block : layout.blocks) {
-      const WgState& state =
-          kWgPieceStates[palette[block.state]];
+      const WgState& state = kWgPieceStates[palette[block.state]];
       if (std::strcmp(state.name, "minecraft:structure_block") == 0 ||
           std::strcmp(state.name, "minecraft:air") == 0)
         ++ignored;

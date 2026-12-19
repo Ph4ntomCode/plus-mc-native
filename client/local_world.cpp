@@ -74,8 +74,7 @@ DecodedChunk decode_raw(const world::Chunk& raw, int x, int z) {
       const int max_index = static_cast<int>(section.biome_palette.size()) - 1;
       const size_t count = std::min(kBiomeCellsPerSection, s.biome_cells.size());
       for (size_t i = 0; i < count; ++i)
-        section.biome_cells[i] =
-            static_cast<uint16_t>(std::clamp(s.biome_cells[i], 0, max_index));
+        section.biome_cells[i] = static_cast<uint16_t>(std::clamp(s.biome_cells[i], 0, max_index));
     }
     if (s.sky_light)
       section.sky_light.assign(s.sky_light->begin(), s.sky_light->end());
@@ -359,8 +358,7 @@ bool LocalWorld::spawn() {
       return true;
   }
   const bool initial_surface =
-      surface && target.biome.empty() &&
-      (!data.visits[dimension()].visited || recovering_save);
+      surface && target.biome.empty() && (!data.visits[dimension()].visited || recovering_save);
   if (initial_surface) {
     // A fresh overworld spawn belongs on dry, open ground: not on a river or
     // ocean surface and not inside a tree's leaves/trunk. Search every loaded
@@ -383,8 +381,7 @@ bool LocalWorld::spawn() {
           columns.push_back({bx, bz, (bx - x) * (bx - x) + (bz - z) * (bz - z)});
     }
     std::sort(columns.begin(), columns.end(), [](const Column& a, const Column& b) {
-      return a.dist != b.dist ? a.dist < b.dist
-                               : (a.bx != b.bx ? a.bx < b.bx : a.bz < b.bz);
+      return a.dist != b.dist ? a.dist < b.dist : (a.bx != b.bx ? a.bx < b.bx : a.bz < b.bz);
     });
     const auto find_surface = [&](const Column& col, bool require_open, bool allow_fluid,
                                   int* out_y, bool* out_fluid) {
@@ -411,8 +408,8 @@ bool LocalWorld::spawn() {
                 const int nid = store.id_at(nx, ny, nz);
                 if (nid == water || nid == lava)
                   return false;
-                if (nid != 0 && (block_solid_at(store, nx, ny, nz) ||
-                                 tree_material(block_name(nid))))
+                if (nid != 0 &&
+                    (block_solid_at(store, nx, ny, nz) || tree_material(block_name(nid))))
                   return false;
               }
             }
@@ -656,56 +653,52 @@ bool LocalWorld::update() {
   const auto cancel_flag = batch.cancel;
   const auto generator_copy = generator;
   const int dim = dimension();
-  batch.task = std::async(
-      std::launch::async,
-      [generator_copy, dim, rx0, rz0, rw, rh, cancel_flag]() {
-        std::vector<DecodedChunk> chunks;
-        if (dim == 0) {
-          std::vector<world::Chunk> raw;
-          world::fill_generated_local_region(*generator_copy, rx0, rz0, rw, rh, raw,
-                                            cancel_flag);
-          if (raw.size() != static_cast<size_t>(rw) * static_cast<size_t>(rh))
-            return chunks;
-          chunks.reserve(raw.size());
-          for (int oz = 0; oz < rh; ++oz)
-            for (int ox = 0; ox < rw; ++ox)
-              chunks.push_back(decode_raw(
-                  raw[static_cast<size_t>(oz * rw + ox)], rx0 + ox, rz0 + oz));
-        } else {
-          const int count = rw * rh;
-          std::vector<DecodedChunk> decoded(static_cast<size_t>(count));
-          std::atomic<int> next{0};
-          const auto worker = [&]() {
-            for (;;) {
-              if (cancel_flag->load(std::memory_order_relaxed))
-                return;
-              const int index = next.fetch_add(1, std::memory_order_relaxed);
-              if (index >= count)
-                return;
-              const int ox = index % rw;
-              const int oz = index / rw;
-              decoded[static_cast<size_t>(index)] =
-                  generate(*generator_copy, dim, rx0 + ox, rz0 + oz);
-            }
-          };
-          const unsigned hardware = std::thread::hardware_concurrency();
-          const unsigned workers = std::max(1u, std::min(4u, hardware == 0 ? 4u : hardware));
-          if (workers == 1) {
-            worker();
-          } else {
-            std::vector<std::thread> threads;
-            threads.reserve(workers);
-            for (unsigned i = 0; i < workers; ++i)
-              threads.emplace_back(worker);
-            for (std::thread& thread : threads)
-              thread.join();
-          }
-          if (cancel_flag->load(std::memory_order_relaxed))
-            return chunks;
-          chunks = std::move(decoded);
-        }
+  batch.task = std::async(std::launch::async, [generator_copy, dim, rx0, rz0, rw, rh,
+                                               cancel_flag]() {
+    std::vector<DecodedChunk> chunks;
+    if (dim == 0) {
+      std::vector<world::Chunk> raw;
+      world::fill_generated_local_region(*generator_copy, rx0, rz0, rw, rh, raw, cancel_flag);
+      if (raw.size() != static_cast<size_t>(rw) * static_cast<size_t>(rh))
         return chunks;
-      });
+      chunks.reserve(raw.size());
+      for (int oz = 0; oz < rh; ++oz)
+        for (int ox = 0; ox < rw; ++ox)
+          chunks.push_back(decode_raw(raw[static_cast<size_t>(oz * rw + ox)], rx0 + ox, rz0 + oz));
+    } else {
+      const int count = rw * rh;
+      std::vector<DecodedChunk> decoded(static_cast<size_t>(count));
+      std::atomic<int> next{0};
+      const auto worker = [&]() {
+        for (;;) {
+          if (cancel_flag->load(std::memory_order_relaxed))
+            return;
+          const int index = next.fetch_add(1, std::memory_order_relaxed);
+          if (index >= count)
+            return;
+          const int ox = index % rw;
+          const int oz = index / rw;
+          decoded[static_cast<size_t>(index)] = generate(*generator_copy, dim, rx0 + ox, rz0 + oz);
+        }
+      };
+      const unsigned hardware = std::thread::hardware_concurrency();
+      const unsigned workers = std::max(1u, std::min(4u, hardware == 0 ? 4u : hardware));
+      if (workers == 1) {
+        worker();
+      } else {
+        std::vector<std::thread> threads;
+        threads.reserve(workers);
+        for (unsigned i = 0; i < workers; ++i)
+          threads.emplace_back(worker);
+        for (std::thread& thread : threads)
+          thread.join();
+      }
+      if (cancel_flag->load(std::memory_order_relaxed))
+        return chunks;
+      chunks = std::move(decoded);
+    }
+    return chunks;
+  });
   return ready;
 }
 bool LocalWorld::change(int x, int y, int z, int id) {
@@ -754,7 +747,8 @@ std::shared_ptr<world::BlockContainer> LocalWorld::container_at(int x, int y, in
     if (partner) {
       auto other_state = world::block_state_by_id(store.id_at(partner->x, partner->y, partner->z));
       if (other_state && other_state->name == state->name) {
-        const std::string my_type = world::chest_type_is(state->properties, "left") ? "left" : "right";
+        const std::string my_type =
+            world::chest_type_is(state->properties, "left") ? "left" : "right";
         const std::string want = my_type == "left" ? "right" : "left";
         if (world::chest_type_is(other_state->properties, want)) {
           const std::string facing = world::chest_facing(state->properties);
@@ -841,9 +835,8 @@ bool LocalWorld::open_container_at(int x, int y, int z) {
   container_window_.data.clear();
   if (container->is_cooking()) {
     container_window_.data = {container->furnace.lit_time_remaining,
-                             container->furnace.lit_total_time,
-                             container->furnace.cooking_timer,
-                             container->furnace.cooking_total_time};
+                              container->furnace.lit_total_time, container->furnace.cooking_timer,
+                              container->furnace.cooking_total_time};
   } else if (container->is_brewing()) {
     container_window_.data = {container->brewing.brew_time, container->brewing.fuel};
   } else if (container->spec.menu_id == 24) {
@@ -851,7 +844,8 @@ bool LocalWorld::open_container_at(int x, int y, int z) {
   }
   container_window_.slots_reported = static_cast<int>(container_window_.slots.size());
   container_window_.updates = 0;
-  open_container_pos_ = container->parts.empty() ? world::BlockPosKey{x, y, z} : container->parts.front();
+  open_container_pos_ =
+      container->parts.empty() ? world::BlockPosKey{x, y, z} : container->parts.front();
   // Store opened container pointer by ensuring map contains it (container_at did).
   return true;
 }
@@ -899,7 +893,8 @@ void LocalWorld::write_back_container() {
   }
 }
 
-static bool move_stack_into_range(std::vector<ItemStack>& slots, int first, int count, ItemStack* source) {
+static bool move_stack_into_range(std::vector<ItemStack>& slots, int first, int count,
+                                  ItemStack* source) {
   if (source == nullptr || source->empty() || count <= 0)
     return false;
   bool changed = false;
@@ -912,7 +907,8 @@ static bool move_stack_into_range(std::vector<ItemStack>& slots, int first, int 
       break;
     }
     if (slots[static_cast<size_t>(slot)].item == source->item) {
-      int moved = std::min(source->count, std::max(0, limit - slots[static_cast<size_t>(slot)].count));
+      int moved =
+          std::min(source->count, std::max(0, limit - slots[static_cast<size_t>(slot)].count));
       if (moved > 0) {
         slots[static_cast<size_t>(slot)].count += moved;
         source->count -= moved;
@@ -1073,7 +1069,7 @@ void LocalWorld::tick_containers() {
       auto& c = *it->second;
       if (c.is_cooking())
         container_window_.data = {c.furnace.lit_time_remaining, c.furnace.lit_total_time,
-                                 c.furnace.cooking_timer, c.furnace.cooking_total_time};
+                                  c.furnace.cooking_timer, c.furnace.cooking_total_time};
       else if (c.is_brewing())
         container_window_.data = {c.brewing.brew_time, c.brewing.fuel};
     }
@@ -1108,7 +1104,7 @@ void LocalWorld::remember_containers() {
     }
     if (c->is_cooking())
       v.container_data[anchor] = {c->furnace.lit_time_remaining, c->furnace.lit_total_time,
-                                 c->furnace.cooking_timer, c->furnace.cooking_total_time};
+                                  c->furnace.cooking_timer, c->furnace.cooking_total_time};
     else if (c->is_brewing())
       v.container_data[anchor] = {c->brewing.brew_time, c->brewing.fuel};
     else if (c->spec.menu_id == 24)
@@ -1138,8 +1134,8 @@ void LocalWorld::move(PlayerInput input, bool down, double dt) {
       player.z = z;
     }
     const double ceiling = dimension() == 1 ? 126.0 : dimension() == 2 ? 256.0 : 320.0;
-    player.y = std::clamp(player.y + dt * 10 * (input.jump - down),
-                          dimension() == 0 ? -63.0 : 1.0, ceiling);
+    player.y = std::clamp(player.y + dt * 10 * (input.jump - down), dimension() == 0 ? -63.0 : 1.0,
+                          ceiling);
     player.vx = player.vy = player.vz = 0;
     player.on_ground = false;
   } else {

@@ -183,8 +183,7 @@ bool valid_library_coordinate(const std::string& coordinate) {
   return parts >= 3 && parts <= 4;
 }
 
-bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
-                    std::string* error) {
+bool parse_manifest(const std::string& text, bool paper, PluginManifest* out, std::string* error) {
   *out = PluginManifest{};
   out->paper = paper;
   std::vector<Frame> stack;
@@ -196,8 +195,8 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
     if (!paper_dependency_active)
       return true;
     if (paper_dependency.name.empty()) {
-      *error = "line " + std::to_string(paper_dependency_line) +
-               ": Paper dependency entry has no name";
+      *error =
+          "line " + std::to_string(paper_dependency_line) + ": Paper dependency entry has no name";
       return false;
     }
     out->paper_dependencies.push_back(std::move(paper_dependency));
@@ -240,8 +239,7 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
     if (paper_dependency_active && indent <= paper_dependency_indent) {
       if (!finish_paper_dependency())
         return false;
-    } else if (paper_dependency_active && content.rfind("- ", 0) != 0 &&
-               content != "-") {
+    } else if (paper_dependency_active && content.rfind("- ", 0) != 0 && content != "-") {
       const std::size_t colon = content.find(':');
       if (colon != std::string::npos) {
         const std::string field = lower_ascii(trim(content.substr(0, colon)));
@@ -292,11 +290,9 @@ bool parse_manifest(const std::string& text, bool paper, PluginManifest* out,
       }
       std::string item = unquote(trim(content.substr(1)));
       const std::string path = join_path(stack);
-      if (paper && (path == "dependencies.server" ||
-                    path == "dependencies.bootstrap")) {
+      if (paper && (path == "dependencies.server" || path == "dependencies.bootstrap")) {
         const std::size_t colon = item.find(':');
-        if (colon == std::string::npos ||
-            lower_ascii(trim(item.substr(0, colon))) != "name") {
+        if (colon == std::string::npos || lower_ascii(trim(item.substr(0, colon))) != "name") {
           *error = "line " + std::to_string(line_number) +
                    ": Paper dependency entry must start with 'name: value'";
           return false;
@@ -395,8 +391,8 @@ bool read_manifest(const std::filesystem::path& jar, PluginManifest* out, std::s
     return false;
   }
   if (entry->uncompressed_size > kMaxManifestBytes) {
-    *error = std::string(manifest_name) + " is larger than " +
-             std::to_string(kMaxManifestBytes) + " bytes";
+    *error = std::string(manifest_name) + " is larger than " + std::to_string(kMaxManifestBytes) +
+             " bytes";
     return false;
   }
   std::vector<uint8_t> bytes;
@@ -482,8 +478,7 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
   const auto for_each_dependency = [&](std::size_t index, auto&& visit) {
     for (const std::string& name : plugins[index].depend)
       visit(name, true, PluginManifest::PaperDependency::LoadOrder::After);
-    for (const PluginManifest::PaperDependency& dependency :
-         plugins[index].paper_dependencies)
+    for (const PluginManifest::PaperDependency& dependency : plugins[index].paper_dependencies)
       visit(dependency.name, dependency.required, dependency.load_order);
   };
 
@@ -672,8 +667,7 @@ LoadPlan plan(const std::vector<PluginManifest>& plugins) {
       if (at < count && !refused[at])
         add_edge(i, at);
     }
-    for (const PluginManifest::PaperDependency& dependency :
-         plugins[i].paper_dependencies) {
+    for (const PluginManifest::PaperDependency& dependency : plugins[i].paper_dependencies) {
       const std::size_t at = lookup(dependency.name);
       if (at == count || refused[at] ||
           dependency.load_order == PluginManifest::PaperDependency::LoadOrder::Omit)

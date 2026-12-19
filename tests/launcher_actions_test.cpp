@@ -362,10 +362,8 @@ int main(int argc, char** argv) {
     check(persist_servers(&state), "add changed server");
     const auto changed_layout = make_work_layout(View::Content, 1120, 760);
     click(changed_layout.content_check);
-    check(state.status_error &&
-              state.status.find("revoked this author") != std::string::npos &&
-              !state.approval_pending &&
-              state.servers.servers.back().pack_sha256.empty(),
+    check(state.status_error && state.status.find("revoked this author") != std::string::npos &&
+              !state.approval_pending && state.servers.servers.back().pack_sha256.empty(),
           "UI catalog revocation refusal at probe");
     state.servers.servers.back().catalog = argv[7];
     check(persist_servers(&state), "save valid catalog");
@@ -378,8 +376,7 @@ int main(int argc, char** argv) {
     state.servers.servers.back().catalog = argv[9];
     check(persist_servers(&state), "save revoked catalog");
     click(changed_layout.content_install);
-    check(state.status_error &&
-              state.status.find("revoked this author") != std::string::npos &&
+    check(state.status_error && state.status.find("revoked this author") != std::string::npos &&
               !state.approval_pending && active_revision(changed_profile).empty(),
           "UI catalog revocation refusal at install");
     state.servers.servers.back().catalog = argv[7];

@@ -66,10 +66,16 @@ void on_unload(void* opaque) {
   delete state;
 }
 
-const pmc_plugin plugin = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "multi-a", "1.0.0", "+MC",
-    "First two-plugin live-server acceptance fixture", &on_load, &on_enable,
-    &on_disable, &on_unload};
+const pmc_plugin plugin = {sizeof(pmc_plugin),
+                           PMC_PLUGIN_ABI_VERSION,
+                           "multi-a",
+                           "1.0.0",
+                           "+MC",
+                           "First two-plugin live-server acceptance fixture",
+                           &on_load,
+                           &on_enable,
+                           &on_disable,
+                           &on_unload};
 
 } // namespace
 

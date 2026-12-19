@@ -39,9 +39,8 @@ inline void parallel_rows(int height, const std::function<void(int, int)>& fn) {
     const int first = static_cast<int>(i) * band;
     if (first >= height)
       break;
-    workers.emplace_back([&fn, first, band, height]() {
-      fn(first, std::min(height, first + band));
-    });
+    workers.emplace_back(
+        [&fn, first, band, height]() { fn(first, std::min(height, first + band)); });
   }
   fn(0, std::min(height, band));
   for (std::thread& worker : workers)

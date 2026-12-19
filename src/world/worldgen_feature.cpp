@@ -38,17 +38,17 @@
 #include <vector>
 
 #include "world/chunk.h"
-#include "world/container.h" // with_property
-#include "world/leaves.h"    // settle_generated_leaf_distances
-#include "world/registry.h"  // default_block_state
-#include "world/weather.h"   // biome_precipitation_at, kOverworldSeaLevel
+#include "world/container.h"             // with_property
+#include "world/leaves.h"                // settle_generated_leaf_distances
+#include "world/registry.h"              // default_block_state
+#include "world/weather.h"               // biome_precipitation_at, kOverworldSeaLevel
+#include "world/worldgen_chest_facing.h" // wg_reoriented_chest_facing
 #include "world/worldgen_chunk.h"
 #include "world/worldgen_feature_table.h"
 #include "world/worldgen_loot.h"
 #include "world/worldgen_noise.h"
 #include "world/worldgen_random.h"
 #include "world/worldgen_state.h"
-#include "world/worldgen_chest_facing.h" // wg_reoriented_chest_facing
 #include "world/worldgen_surface.h"
 #include "world/worldgen_table.h"
 
@@ -659,9 +659,8 @@ uint32_t place_ore(Chunk& chunk, const WgOreConfig& cfg, const WgOreTarget* targ
 
   static const bool ore_trace_enabled = worldgen_trace_enabled("PLUSMC_ORE_TRACE");
   static const bool ore_cell_trace_enabled = worldgen_trace_enabled("PLUSMC_ORE_CELLS");
-  const bool ore_trace =
-      ore_trace_enabled &&
-      std::strcmp(targets[cfg.target_offset].state.name, "minecraft:magma_block") == 0;
+  const bool ore_trace = ore_trace_enabled && std::strcmp(targets[cfg.target_offset].state.name,
+                                                          "minecraft:magma_block") == 0;
   const bool ore_trace_cells = ore_trace && ore_cell_trace_enabled;
   int trace_cand = 0, trace_out = 0, trace_notarget = 0, trace_set = 0, trace_fail = 0;
   const size_t tested_size =
@@ -2002,8 +2001,8 @@ int motion_blocking_height_at(Chunk& chunk, int wx, int wz) {
     const Chunk* source = region_chunk_at(wx, wz);
     if (source == nullptr)
       return chunk_min_y(chunk);
-    return const_cast<Chunk*>(source)->height_at(HeightmapType::MotionBlocking,
-                                                floor_mod16(wx), floor_mod16(wz));
+    return const_cast<Chunk*>(source)->height_at(HeightmapType::MotionBlocking, floor_mod16(wx),
+                                                 floor_mod16(wz));
   }
   const int lx = wx - chunk.x * 16;
   const int lz = wz - chunk.z * 16;
@@ -3414,8 +3413,7 @@ uint32_t place_nether_forest_vegetation(Chunk& chunk, const WgExtraConfig& cfg, 
       continue;
     if (!would_survive(chunk, name, px, py, pz))
       continue;
-    placed += try_set(chunk, px, py, pz, name,
-                      name == cfg.a.name ? cfg.a.properties : "", false)
+    placed += try_set(chunk, px, py, pz, name, name == cfg.a.name ? cfg.a.properties : "", false)
                   ? 1u
                   : 0u;
   }
@@ -3444,8 +3442,7 @@ uint32_t place_vine_column(Chunk& chunk, WgRandom& rng, int x, int y, int z, int
       if (last) {
         placed += try_set(chunk, x, py, z,
                           twisting ? "minecraft:twisting_vines" : "minecraft:weeping_vines",
-                          "age=" + std::to_string(between_inclusive(rng, age_min, age_max)),
-                          false)
+                          "age=" + std::to_string(between_inclusive(rng, age_min, age_max)), false)
                       ? 1u
                       : 0u;
         break;
@@ -4519,13 +4516,12 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
   // draw, a miss two, a hat three, a drop one, so the first cell whose
   // outcome differs is where the shared stream leaves vanilla's.
   static const bool cell_trace = worldgen_trace_enabled("PLUSMC_FUNGUS_TRACE_CELLS");
-  static const unsigned long long cell_limit =
-      worldgen_trace_limit("PLUSMC_FUNGUS_TRACE_LIMIT", 4);
+  static const unsigned long long cell_limit = worldgen_trace_limit("PLUSMC_FUNGUS_TRACE_LIMIT", 4);
   const BlockStateKey below = block_at(chunk, x, y - 1, z);
   if (below.name != cfg.ref2) {
     if (fungus_trace)
-      std::fprintf(stderr, "FUNGUS #%llu x=%d y=%d z=%d cfg=%s base=%s skip=base\n", call, x, y,
-                   z, std::string(cfg.a.name).c_str(), below.name.c_str());
+      std::fprintf(stderr, "FUNGUS #%llu x=%d y=%d z=%d cfg=%s base=%s skip=base\n", call, x, y, z,
+                   std::string(cfg.a.name).c_str(), below.name.c_str());
     return 0;
   }
   // `HugeFungusFeature`: `Mth.nextInt(random, 4, 13)` (inclusive), then a
@@ -4599,10 +4595,10 @@ uint32_t place_huge_fungus(Chunk& chunk, const WgExtraConfig& cfg, WgRandom& rng
         const char* branch = bottom ? "bottom" : (inside ? "inside" : (corner ? "corner" : "edge"));
         const auto log_cell = [&](const char* out) {
           if (cell_trace && call <= cell_limit)
-            std::fprintf(
-                stderr, "HCELL #%llu dx=%d dy=%d dz=%d x=%d y=%d z=%d br=%s out=%s now=%s\n", call,
-                dx, dy, dz, x + dx, y + dy, z + dz, branch, out,
-                block_at(chunk, x + dx, y + dy, z + dz).name.c_str());
+            std::fprintf(stderr,
+                         "HCELL #%llu dx=%d dy=%d dz=%d x=%d y=%d z=%d br=%s out=%s now=%s\n", call,
+                         dx, dy, dz, x + dx, y + dy, z + dz, branch, out,
+                         block_at(chunk, x + dx, y + dy, z + dz).name.c_str());
         };
         if (!replaceable_hat(x + dx, y + dy, z + dz)) {
           log_cell("skip");

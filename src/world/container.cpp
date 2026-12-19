@@ -651,7 +651,8 @@ std::vector<ItemStack> read_block_entity_items(const nbt::Value& be, int size) {
     const auto* variant = nbt::child(entry, "PlusMCItem");
     const auto* label = nbt::child(entry, "PlusMCLabel");
     if (variant && label && variant->type == nbt::Tag::String && label->type == nbt::Tag::String &&
-        !variant->s.empty() && variant->s.size() < 64 && !label->s.empty() && label->s.size() <= 64) {
+        !variant->s.empty() && variant->s.size() < 64 && !label->s.empty() &&
+        label->s.size() <= 64) {
       stack.variant_id = variant->s;
       stack.variant_label = label->s;
     }

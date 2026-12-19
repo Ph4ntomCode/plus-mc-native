@@ -42,7 +42,7 @@ class ContentPack;
 namespace mc::plugins {
 struct StackView;
 struct StackReceipt;
-}
+} // namespace mc::plugins
 
 namespace mc::server {
 
@@ -63,8 +63,7 @@ struct SessionSettings {
   // text without its leading slash.
   using PluginCommandNamesProvider = std::function<std::vector<std::string>()>;
   using PluginCommandSuggestionProvider = std::function<bool(
-      const std::string& player, const std::string& input,
-      std::vector<std::string>* values)>;
+      const std::string& player, const std::string& input, std::vector<std::string>* values)>;
   PluginCommandNamesProvider plugin_command_names;
   PluginCommandSuggestionProvider command_suggestion_provider;
   int max_players = 20;
@@ -418,8 +417,7 @@ InventoryResult plugin_inventory_get(const std::string& player, int slot, Plugin
 // Thread-safe.
 InventoryResult plugin_inventory_set(const std::string& player, int slot, const std::string& item,
                                      int count);
-int plugin_inventory_stack_get(const std::string& player, int slot,
-                               mc::plugins::StackView* out);
+int plugin_inventory_stack_get(const std::string& player, int slot, mc::plugins::StackView* out);
 int plugin_inventory_stack_replace(const std::string& player, int slot,
                                    const mc::plugins::StackView& stack,
                                    const std::shared_ptr<mc::plugins::StackReceipt>& receipt);

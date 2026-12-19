@@ -38,8 +38,8 @@ int main() {
   CHECK(cache.hits() == 1 && cache.misses() == 2);
   // Deduplication across overlapping squares and negative distance treated as
   // no view.
-  const auto overlap = cache.chunks_for(
-      {ViewChunkKey{0, 0, 1}, ViewChunkKey{1, 0, 0}, ViewChunkKey{-1, -1, 0}});
+  const auto overlap =
+      cache.chunks_for({ViewChunkKey{0, 0, 1}, ViewChunkKey{1, 0, 0}, ViewChunkKey{-1, -1, 0}});
   CHECK(overlap->size() == 9);
   const auto negative = cache.chunks_for({ViewChunkKey{-1, -1, 0}, ViewChunkKey{0, 0, -1}});
   CHECK(negative->size() == 1);

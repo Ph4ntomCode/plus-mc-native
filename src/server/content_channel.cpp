@@ -78,8 +78,7 @@ bool handle_request(const mc::content::ContentPack* pack, const std::string& cha
 
   if (action == "manifest") {
     const std::string& json = pack->manifest_json();
-    push_chunked(out, "manifest", reinterpret_cast<const std::uint8_t*>(json.data()),
-                 json.size());
+    push_chunked(out, "manifest", reinterpret_cast<const std::uint8_t*>(json.data()), json.size());
     return true;
   }
 

@@ -813,8 +813,7 @@ bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& w
     for (int dx = -2; dx <= 2; ++dx)
       world.ensure_chunk_stored(cx + dx, cz + dz);
 
-  const auto restore_light = [](Chunk& chunk,
-                                const std::vector<std::optional<LightArray>>& sky,
+  const auto restore_light = [](Chunk& chunk, const std::vector<std::optional<LightArray>>& sky,
                                 const std::vector<std::optional<LightArray>>& block) {
     const size_t count = std::min(chunk.sections.size(), sky.size());
     for (size_t i = 0; i < count; ++i) {

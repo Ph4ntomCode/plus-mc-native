@@ -48,18 +48,18 @@
 #include <atomic>
 #endif
 
+#include "bridge/jvm_host.h"
+#include "bridge/plugin_loader.h"
+#include "content/content_pack.h"
 #include "core/json_util.h"
 #include "core/log.h"
 #include "core/metrics.h"
 #include "core/page_alloc.h"
-#include "bridge/plugin_loader.h"
-#include "bridge/jvm_host.h"
-#include "content/content_pack.h"
 #include "core/slab_pool.h"
 #include "modapi/mod_package.h"
 #include "net/tcp_server.h"
-#include "pluginapi/plugin_host.h"
 #include "pluginapi/native_worker.h"
+#include "pluginapi/plugin_host.h"
 #include "server/backup.h"
 #include "server/client_config.h"
 #include "server/mods_advert.h"
@@ -211,8 +211,8 @@ fs::path default_bridge_classpath(const char* argv0) {
 #if defined(_WIN32)
   std::vector<wchar_t> buffer(1024);
   for (;;) {
-    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
-                                             static_cast<DWORD>(buffer.size()));
+    const DWORD length =
+        GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     if (length == 0)
       break;
     if (length < buffer.size()) {
@@ -252,10 +252,8 @@ fs::path default_bridge_classpath(const char* argv0) {
 
 // Shared by the dry run and startup; checking paths must never create a JVM.
 std::string bridge_configuration_error(const Config& cfg) {
-  const bool any_paper_input = !cfg.paper_boot_jar.empty() ||
-                               !cfg.paper_server_jar.empty() ||
-                               !cfg.paper_libraries.empty() ||
-                               !cfg.paper_patch_dir.empty() ||
+  const bool any_paper_input = !cfg.paper_boot_jar.empty() || !cfg.paper_server_jar.empty() ||
+                               !cfg.paper_libraries.empty() || !cfg.paper_patch_dir.empty() ||
                                !cfg.paper_data_dir.empty();
   if (cfg.bridge_java_home.empty()) {
     if (cfg.bridge_paper)
@@ -278,10 +276,8 @@ std::string bridge_configuration_error(const Config& cfg) {
     if (cfg.bridge_java_home.empty())
       return "--bridge-paper requires --bridge-jvm";
     const std::pair<const char*, const fs::path*> inputs[] = {
-        {"--paper-boot-jar", &cfg.paper_boot_jar},
-        {"--paper-server-jar", &cfg.paper_server_jar},
-        {"--paper-libraries", &cfg.paper_libraries},
-        {"--paper-patch-dir", &cfg.paper_patch_dir},
+        {"--paper-boot-jar", &cfg.paper_boot_jar},   {"--paper-server-jar", &cfg.paper_server_jar},
+        {"--paper-libraries", &cfg.paper_libraries}, {"--paper-patch-dir", &cfg.paper_patch_dir},
         {"--paper-data-dir", &cfg.paper_data_dir},
     };
     for (const auto& [flag, path] : inputs) {
@@ -292,8 +288,7 @@ std::string bridge_configuration_error(const Config& cfg) {
       return "--paper-boot-jar " + cfg.paper_boot_jar.string() +
              " is not a regular file (the bridge boot classes JAR)";
     if (!fs::is_regular_file(cfg.paper_server_jar, ec))
-      return "--paper-server-jar " + cfg.paper_server_jar.string() +
-             " is not a regular file";
+      return "--paper-server-jar " + cfg.paper_server_jar.string() + " is not a regular file";
     if (!fs::is_directory(cfg.paper_libraries, ec))
       return "--paper-libraries " + cfg.paper_libraries.string() + " is not a directory";
     if (!fs::is_directory(cfg.paper_patch_dir, ec))
@@ -862,8 +857,8 @@ bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* 
   reports.reserve(packages.size());
   for (const fs::path& package : packages) {
     std::vector<uint8_t> client_pack;
-    reports.push_back(mc::modapi::verify_package(package, verify_options,
-                                                  advert_packs ? &client_pack : nullptr));
+    reports.push_back(
+        mc::modapi::verify_package(package, verify_options, advert_packs ? &client_pack : nullptr));
   }
   const mc::modapi::DependencyResolution resolution =
       mc::modapi::resolve_package_dependencies(reports);
@@ -884,11 +879,11 @@ bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* 
   for (const std::size_t i : resolution.load_order) {
     const fs::path& package = packages[i];
     const mc::modapi::VerifyReport& report = reports[i];
-    const auto missing_extracted_dependency = std::find_if(
-        report.dependencies.begin(), report.dependencies.end(),
-        [&extracted_ids](const mc::modapi::PackageDependency& dependency) {
-          return extracted_ids.find(dependency.id) == extracted_ids.end();
-        });
+    const auto missing_extracted_dependency =
+        std::find_if(report.dependencies.begin(), report.dependencies.end(),
+                     [&extracted_ids](const mc::modapi::PackageDependency& dependency) {
+                       return extracted_ids.find(dependency.id) == extracted_ids.end();
+                     });
     if (missing_extracted_dependency != report.dependencies.end()) {
       logging::error("mods: ", package.filename().string(), ": dependency '",
                      missing_extracted_dependency->id, "' was not extracted");
@@ -908,13 +903,11 @@ bool prepare_mods(const Config& cfg, std::vector<fs::path>* roots, std::string* 
     extract_options.preserve_data = true;
     const mc::modapi::ExtractReport extracted =
         mc::modapi::extract_package(package, destination, extract_options);
-    if (!extracted.extracted ||
-        extracted.verification.archive_sha256 != report.archive_sha256 ||
+    if (!extracted.extracted || extracted.verification.archive_sha256 != report.archive_sha256 ||
         extracted.verification.id != report.id ||
         extracted.verification.version != report.version) {
-      const std::string reason = !extracted.extracted
-                                     ? extracted.error
-                                     : "package changed after dependency verification";
+      const std::string reason =
+          !extracted.extracted ? extracted.error : "package changed after dependency verification";
       logging::error("mods: ", package.filename().string(), ": ", reason);
       ++failed;
       continue;
@@ -1156,8 +1149,8 @@ std::vector<ConfigIssue> validate_config(const Config& cfg, bool properties_pres
       reports.reserve(packages.size());
       for (const fs::path& package : packages) {
         std::vector<uint8_t> client_pack;
-        reports.push_back(mc::modapi::verify_package(package, mod_verify_options(cfg),
-                                                      cfg.mods_url.empty() ? nullptr : &client_pack));
+        reports.push_back(mc::modapi::verify_package(
+            package, mod_verify_options(cfg), cfg.mods_url.empty() ? nullptr : &client_pack));
       }
       const mc::modapi::DependencyResolution resolution =
           mc::modapi::resolve_package_dependencies(reports);
@@ -1625,21 +1618,21 @@ int main(int argc, char** argv) {
   // all-commands ops.json gate enforced before plugin dispatch above.
   mc::server::PluginPermissionOverrides plugin_permission_overrides;
   std::string plugin_permission_error;
-  if (!mc::server::load_plugin_permission_overrides(
-          cfg.config_dir / "plugin-permissions.json", &plugin_permission_overrides,
-          &plugin_permission_error)) {
+  if (!mc::server::load_plugin_permission_overrides(cfg.config_dir / "plugin-permissions.json",
+                                                    &plugin_permission_overrides,
+                                                    &plugin_permission_error)) {
     logging::warn("plugins: ignoring plugin-permissions.json: ", plugin_permission_error);
     plugin_permission_overrides.clear();
   }
   if (!plugin_permission_overrides.empty())
     logging::info("plugins: loaded per-player permission overrides for ",
                   plugin_permission_overrides.size(), " player(s)");
-  const bool uuid_permission_overrides = std::any_of(
-      plugin_permission_overrides.begin(), plugin_permission_overrides.end(),
-      [](const auto& player) { return player.first.size() == 36; });
+  const bool uuid_permission_overrides =
+      std::any_of(plugin_permission_overrides.begin(), plugin_permission_overrides.end(),
+                  [](const auto& player) { return player.first.size() == 36; });
   mc::plugins::host().set_permission_provider(
-      [overrides = std::move(plugin_permission_overrides), uuid_permission_overrides](
-          const std::string& player_name, const std::string& node) -> int {
+      [overrides = std::move(plugin_permission_overrides),
+       uuid_permission_overrides](const std::string& player_name, const std::string& node) -> int {
         // UUID entries bind to the actual live login identity. They override
         // a name entry only for nodes explicitly present in that UUID entry.
         std::string uuid;
@@ -1658,9 +1651,8 @@ int main(int argc, char** argv) {
         if (player == overrides.end())
           return PMC_PERMISSION_DEFER;
         const auto permission = player->second.find(node);
-        return permission == player->second.end()
-                   ? static_cast<int>(PMC_PERMISSION_DEFER)
-                   : permission->second;
+        return permission == player->second.end() ? static_cast<int>(PMC_PERMISSION_DEFER)
+                                                  : permission->second;
       });
   // Slice 16: the world clock and weather. The reads are the tick loop's own
   // clock and the session's weather snapshot; the writes go through the same
@@ -1984,13 +1976,12 @@ int main(int argc, char** argv) {
     content_pack = std::make_unique<mc::content::ContentPack>();
     mc::content::ContentPackReport content_report;
     if (!content_pack->load(cfg.content_dir, &content_report)) {
-      logging::error("content: refusing ", cfg.content_dir.string(), ": ",
-                     content_report.reason);
+      logging::error("content: refusing ", cfg.content_dir.string(), ": ", content_report.reason);
       return 1;
     }
     logging::info("content: ", content_report.name, " v", content_report.version, ": ",
-                  content_report.asset_count, " asset(s), ",
-                  content_report.total_bytes / 1024, " KiB, every sha256 verified");
+                  content_report.asset_count, " asset(s), ", content_report.total_bytes / 1024,
+                  " KiB, every sha256 verified");
     settings.content = content_pack.get();
   }
 
@@ -2216,9 +2207,8 @@ int main(int argc, char** argv) {
       [](const std::string& player, int slot, const std::string& item, int count) {
         return static_cast<int>(mc::server::plugin_inventory_set(player, slot, item, count));
       });
-  mc::plugins::host().set_inventory_stacks(
-      &mc::server::plugin_inventory_stack_get,
-      &mc::server::plugin_inventory_stack_replace);
+  mc::plugins::host().set_inventory_stacks(&mc::server::plugin_inventory_stack_get,
+                                           &mc::server::plugin_inventory_stack_replace);
   // The population load sits between the world registration and the listener:
   // nothing has spawned yet, so the file's mobs and id counter can be adopted
   // whole. A file that cannot be read is not fatal — the world still serves,
@@ -2233,7 +2223,8 @@ int main(int argc, char** argv) {
   // reason — a join's `adopt_saved_stats` and the board's first command must
   // see what the last boot left.
   if (!save_dir.empty() && !mc::server::load_inventory_state(save_dir)) {
-    logging::error("inventory: could not read inventory.dat; refusing to overwrite saved inventories");
+    logging::error(
+        "inventory: could not read inventory.dat; refusing to overwrite saved inventories");
     return 1;
   }
   if (!save_dir.empty() && !mc::server::load_stats_state(save_dir))
@@ -2285,16 +2276,16 @@ int main(int argc, char** argv) {
     // one complete {sha256} token, and multi-package sets require that token.
     constexpr std::string_view kHashToken = "{sha256}";
     const std::size_t token = cfg.mods_url.find(kHashToken);
-    const bool one_token = token != std::string::npos &&
-                           cfg.mods_url.find(kHashToken, token + kHashToken.size()) ==
-                               std::string::npos;
+    const bool one_token =
+        token != std::string::npos &&
+        cfg.mods_url.find(kHashToken, token + kHashToken.size()) == std::string::npos;
     std::string remainder = cfg.mods_url;
     if (one_token)
       remainder.erase(token, kHashToken.size());
     const bool stray_brace = remainder.find_first_of("{}") != std::string::npos;
     const bool template_required = advert_packs.size() > 1;
-    if ((template_required && !one_token) || (token != std::string::npos &&
-                                               (!one_token || stray_brace)) ||
+    if ((template_required && !one_token) ||
+        (token != std::string::npos && (!one_token || stray_brace)) ||
         (token == std::string::npos && stray_brace)) {
       logging::error("mods: --mods-url must use exactly one {sha256} placeholder for multiple "
                      "packages, and any placeholder must be well-formed");
@@ -2308,10 +2299,9 @@ int main(int argc, char** argv) {
     advert.packs = advert_packs;
     settings.mods_manifest = mc::server::mods::manifest_json(advert);
     if (settings.mods_manifest.size() > mc::server::mods::kMaxManifestBytes) {
-      logging::error("mods: the advertisement for ", advert.packs.size(),
-                     " package(s) is ", settings.mods_manifest.size(),
-                     " bytes, over the ", mc::server::mods::kMaxManifestBytes,
-                     "-byte login probe limit");
+      logging::error("mods: the advertisement for ", advert.packs.size(), " package(s) is ",
+                     settings.mods_manifest.size(), " bytes, over the ",
+                     mc::server::mods::kMaxManifestBytes, "-byte login probe limit");
       return 1;
     }
     for (const auto& pack : advert.packs)
@@ -2330,7 +2320,8 @@ int main(int argc, char** argv) {
   } else if (!cfg.mods_url.empty()) {
     logging::warn("mods: --mods-url is set but no package verified, so nothing is advertised");
   } else if (cfg.mods_required) {
-    logging::error("mods: --mods-required needs --mods-url: a required pack has to be downloadable");
+    logging::error(
+        "mods: --mods-required needs --mods-url: a required pack has to be downloadable");
     return 1;
   }
 
@@ -2382,7 +2373,8 @@ int main(int argc, char** argv) {
       logging::error("bridge: JVM ping failed: ", bridge_error);
       return 1;
     }
-    logging::info("bridge: JVM ready (", reply, "); bridge-only PluginEntrypoint lifecycle available");
+    logging::info("bridge: JVM ready (", reply,
+                  "); bridge-only PluginEntrypoint lifecycle available");
   }
   // The loader reads each jar's manifest, resolves the enable order and reports
   // every refusal on the server's own startup path.
@@ -2414,34 +2406,33 @@ int main(int argc, char** argv) {
       if (plugins.empty() && unreadable.empty())
         logging::info("bridge: no plugin jars in ", bridge_dir.string());
       else
-        logging::info("bridge: ", bridge_plan.order.size(), " plugin(s) in load order: ",
-                      order.empty() ? "(none)" : order);
+        logging::info("bridge: ", bridge_plan.order.size(),
+                      " plugin(s) in load order: ", order.empty() ? "(none)" : order);
       for (const mc::bridge::Refusal& refusal : unreadable)
-        logging::error("bridge: refusing ", refusal.jar.filename().string(), ": ",
-                       refusal.reason);
+        logging::error("bridge: refusing ", refusal.jar.filename().string(), ": ", refusal.reason);
       for (const mc::bridge::Refusal& refusal : bridge_plan.refused)
-        logging::error("bridge: refusing ", refusal.name, " (",
-                       refusal.jar.filename().string(), "): ", refusal.reason);
+        logging::error("bridge: refusing ", refusal.name, " (", refusal.jar.filename().string(),
+                       "): ", refusal.reason);
       for (const std::string& warning : warnings)
         logging::warn("bridge: ", warning);
       for (const std::string& warning : bridge_plan.warnings)
         logging::warn("bridge: ", warning);
       if (!bridge_plan.libraries.empty())
-        logging::info("bridge: ", bridge_plan.libraries.size(),
-                      " Maven librar(y/ies) declared; runtime library resolution is not implemented");
+        logging::info(
+            "bridge: ", bridge_plan.libraries.size(),
+            " Maven librar(y/ies) declared; runtime library resolution is not implemented");
       std::vector<mc::bridge::PluginDescriptor> java_plugins;
       java_plugins.reserve(bridge_plan.order.size());
       for (const std::string& name : bridge_plan.order) {
-        const auto plugin = std::find_if(plugins.begin(), plugins.end(),
-                                         [&name](const mc::bridge::PluginManifest& entry) {
-                                           return entry.name == name;
-                                         });
+        const auto plugin = std::find_if(
+            plugins.begin(), plugins.end(),
+            [&name](const mc::bridge::PluginManifest& entry) { return entry.name == name; });
         if (plugin == plugins.end()) {
           logging::error("bridge: internal load plan references missing plugin ", name);
           return 1;
         }
-        java_plugins.push_back({plugin->name, plugin->version, plugin->main,
-                                plugin->jar, plugin->paper});
+        java_plugins.push_back(
+            {plugin->name, plugin->version, plugin->main, plugin->jar, plugin->paper});
       }
       if (bridge_jvm.running()) {
         std::vector<mc::bridge::PluginStatus> statuses;
@@ -2488,17 +2479,16 @@ int main(int argc, char** argv) {
       logging::error("bridge: --bridge-paper requires a running bridge JVM");
       return 1;
     }
-    const fs::path bridge_plugins = cfg.bridge_plugins_dir.empty()
-                                        ? cfg.config_dir / "plugins"
-                                        : cfg.bridge_plugins_dir;
+    const fs::path bridge_plugins =
+        cfg.bridge_plugins_dir.empty() ? cfg.config_dir / "plugins" : cfg.bridge_plugins_dir;
     mc::bridge::PaperBootOptions paper;
     paper.server_jar = fs::absolute(cfg.paper_server_jar);
     paper.libraries = fs::absolute(cfg.paper_libraries);
     paper.patch_dir = fs::absolute(cfg.paper_patch_dir);
     paper.plugins_dir = fs::absolute(bridge_plugins);
     paper.data_dir = fs::absolute(cfg.paper_data_dir);
-    logging::info("bridge: booting Paper headless from ", paper.server_jar.string(),
-                  " (data ", paper.data_dir.string(), ")");
+    logging::info("bridge: booting Paper headless from ", paper.server_jar.string(), " (data ",
+                  paper.data_dir.string(), ")");
     std::string paper_status;
     std::string paper_error;
     if (!bridge_jvm.boot_paper(paper, &paper_status, &paper_error)) {
@@ -2512,18 +2502,18 @@ int main(int argc, char** argv) {
     // caps outstanding pings; a timeout or full queue keeps the base MOTD.
     constexpr auto kPaperPingTimeout = std::chrono::milliseconds(2000);
     constexpr std::size_t kPaperPingQueueCap = mc::bridge::kMaxOutstandingPaperPings;
-    settings.status_motd_provider =
-        [&bridge_jvm, kPaperPingTimeout](const mc::server::StatusInfo& info) {
-          std::string motd;
-          std::string ping_error;
-          if (!bridge_jvm.paper_ping(info.motd, info.online_players, info.max_players,
-                                     info.protocol, info.version_name, kPaperPingTimeout,
-                                     kPaperPingQueueCap, &motd, &ping_error)) {
-            logging::warn("bridge: Paper status ping failed: ", ping_error);
-            return info.motd;
-          }
-          return motd;
-        };
+    settings.status_motd_provider = [&bridge_jvm,
+                                     kPaperPingTimeout](const mc::server::StatusInfo& info) {
+      std::string motd;
+      std::string ping_error;
+      if (!bridge_jvm.paper_ping(info.motd, info.online_players, info.max_players, info.protocol,
+                                 info.version_name, kPaperPingTimeout, kPaperPingQueueCap, &motd,
+                                 &ping_error)) {
+        logging::warn("bridge: Paper status ping failed: ", ping_error);
+        return info.motd;
+      }
+      return motd;
+    };
     // A +MC session already fired the native join event; this places the same
     // session in Paper as a real ServerPlayer, so an unchanged Paper plugin
     // sees a real player. Paper fires its own PlayerJoinEvent on its server
@@ -2544,13 +2534,10 @@ int main(int argc, char** argv) {
       constexpr auto kPaperLeaveTimeout = std::chrono::milliseconds(5000);
       std::string leave_status;
       std::string leave_error;
-      if (!bridge_jvm.paper_leave(player, "", kPaperLeaveTimeout, &leave_status,
-                                  &leave_error)) {
-        logging::warn("bridge: Paper PlayerQuitEvent for ", player, " failed: ",
-                      leave_error);
+      if (!bridge_jvm.paper_leave(player, "", kPaperLeaveTimeout, &leave_status, &leave_error)) {
+        logging::warn("bridge: Paper PlayerQuitEvent for ", player, " failed: ", leave_error);
       } else {
-        logging::info("bridge: Paper PlayerQuitEvent for ", player, " (", leave_status,
-                      ")");
+        logging::info("bridge: Paper PlayerQuitEvent for ", player, " (", leave_status, ")");
       }
     });
     // Advertise Paper's plugin command roots in the +MC command tree and
@@ -2572,8 +2559,8 @@ int main(int argc, char** argv) {
       const auto now = std::chrono::steady_clock::now();
       if (paper_command_cache->names &&
           now - paper_command_cache->refreshed_at < kPaperCommandsTtl) {
-        logging::debug("bridge: Paper command root cache hit (",
-                       paper_command_cache->names->size(), " roots)");
+        logging::debug("bridge: Paper command root cache hit (", paper_command_cache->names->size(),
+                       " roots)");
         return *paper_command_cache->names;
       }
       paper_command_cache->refreshed_at = now;
@@ -2583,27 +2570,25 @@ int main(int argc, char** argv) {
         logging::warn("bridge: Paper command list failed: ", list_error);
         if (paper_command_cache->names) {
           logging::warn("bridge: Paper command roots stale; using cached ",
-                        paper_command_cache->names->size(),
-                        " roots after refresh failure");
+                        paper_command_cache->names->size(), " roots after refresh failure");
           return *paper_command_cache->names;
         }
         return std::vector<std::string>{};
       }
       auto fresh = std::make_shared<std::vector<std::string>>(std::move(names));
       paper_command_cache->names = fresh;
-      logging::info("bridge: Paper command roots refreshed (", fresh->size(),
-                    " roots)");
+      logging::info("bridge: Paper command roots refreshed (", fresh->size(), " roots)");
       return *fresh;
     };
-    settings.command_suggestion_provider = [&bridge_jvm](
-        const std::string& player, const std::string& line,
-        std::vector<std::string>* values) {
+    settings.command_suggestion_provider = [&bridge_jvm](const std::string& player,
+                                                         const std::string& line,
+                                                         std::vector<std::string>* values) {
       constexpr auto kPaperSuggestionTimeout = std::chrono::milliseconds(2000);
       std::string suggestion_error;
       if (!bridge_jvm.paper_suggest(player, "", line, kPaperSuggestionTimeout, values,
-                                   &suggestion_error)) {
-        logging::warn("bridge: Paper command suggestion for ", player, " failed: ",
-                      suggestion_error);
+                                    &suggestion_error)) {
+        logging::warn("bridge: Paper command suggestion for ", player,
+                      " failed: ", suggestion_error);
         return false;
       }
       return true;

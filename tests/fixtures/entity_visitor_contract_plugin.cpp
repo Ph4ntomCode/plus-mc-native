@@ -62,8 +62,7 @@ int on_load(const pmc_host_api* api, void** plugin_data) {
 
   // The failed traversal must not poison a later call through the same host API.
   Visits after_failure;
-  if (api->entities(api->host, &collect, &after_failure) != 3 ||
-      !has_expected_ids(after_failure))
+  if (api->entities(api->host, &collect, &after_failure) != 3 || !has_expected_ids(after_failure))
     return 5;
   *plugin_data = new State{api};
   return 0;
@@ -82,11 +81,22 @@ void on_enable(void* opaque) {
     throw std::runtime_error("unavailable entity lookup did not fail safely");
 }
 
-void on_unload(void* opaque) { delete static_cast<State*>(opaque); }
+void on_unload(void* opaque) {
+  delete static_cast<State*>(opaque);
+}
 
-const pmc_plugin descriptor = {
-    sizeof(pmc_plugin), PMC_PLUGIN_ABI_VERSION, "entity-visitor-contract", "1.0.0", "tests",
-    "Pins safe entity visitor error handling", &on_load, &on_enable, nullptr, &on_unload};
+const pmc_plugin descriptor = {sizeof(pmc_plugin),
+                               PMC_PLUGIN_ABI_VERSION,
+                               "entity-visitor-contract",
+                               "1.0.0",
+                               "tests",
+                               "Pins safe entity visitor error handling",
+                               &on_load,
+                               &on_enable,
+                               nullptr,
+                               &on_unload};
 } // namespace
 
-extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) { return &descriptor; }
+extern "C" PMC_PLUGIN_EXPORT const pmc_plugin* pmc_plugin_entry(void) {
+  return &descriptor;
+}

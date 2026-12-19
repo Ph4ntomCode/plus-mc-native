@@ -94,9 +94,8 @@ void run_case(const std::filesystem::path& module, const std::filesystem::path& 
 
   mc::plugins::Host host;
   CallbackGate gate;
-  host.set_writer([&gate](int32_t x, int32_t, int32_t, const std::string&) {
-    return gate.write(x);
-  });
+  host.set_writer(
+      [&gate](int32_t x, int32_t, int32_t, const std::string&) { return gate.write(x); });
   std::string error;
   require(host.load_directory((root / "plugins").string(), &error),
           "in-flight lifecycle plugin did not load: " + error);
@@ -131,9 +130,9 @@ void run_case(const std::filesystem::path& module, const std::filesystem::path& 
       std::this_thread::yield();
     }
     require(saw_retirement, "new command callbacks were not refused during retirement");
-    const std::vector<std::string> before_release = reload
-        ? std::vector<std::string>{"load", "callback-enter", "load"}
-        : std::vector<std::string>{"load", "callback-enter"};
+    const std::vector<std::string> before_release =
+        reload ? std::vector<std::string>{"load", "callback-enter", "load"}
+               : std::vector<std::string>{"load", "callback-enter"};
     require(lines(read_file(data / "lifecycle.log")) == before_release,
             "disable/unload/module close ran before the in-flight callback completed");
   } catch (...) {
@@ -163,12 +162,13 @@ void run_case(const std::filesystem::path& module, const std::filesystem::path& 
   }
   host.unload_all();
 
-  const std::vector<std::string> expected = reload
-      ? std::vector<std::string>{"load", "callback-enter", "load", "callback-return", "disable",
-                                 "unload", "module-close", "disable", "unload",
-                                 "module-close"}
-      : std::vector<std::string>{"load", "callback-enter", "callback-return", "disable",
-                                 "unload", "module-close"};
+  const std::vector<std::string> expected =
+      reload
+          ? std::vector<std::string>{"load",    "callback-enter", "load",         "callback-return",
+                                     "disable", "unload",         "module-close", "disable",
+                                     "unload",  "module-close"}
+          : std::vector<std::string>{"load",    "callback-enter", "callback-return",
+                                     "disable", "unload",         "module-close"};
   require(lines(read_file(data / "lifecycle.log")) == expected,
           "callback completion, teardown, reload, or module-close order was incorrect");
   std::filesystem::remove_all(root, ec);
