@@ -456,6 +456,7 @@ jobs:
         run: >-
           cmake --build build-launcher --parallel 4 --target
           plusmc-mod plusmc-plugin-greeter plusmc plusmc-launch plusmc-client
+          plusmc-launcher-servers-test
 
       - name: Cargo build (locked)
         working-directory: launcher/desktop
