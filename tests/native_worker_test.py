@@ -150,7 +150,8 @@ def compile_child(compiler, root):
                    "/Fe:" + str(executable)]
     else:
         command = [str(compiler), "-std=c++20", str(source), "-o", str(executable)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(command, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=120)
     if result.returncode or not executable.is_file():
         raise RuntimeError(f"child fixture compile failed ({result.returncode}): "
                            f"{command!r}\n{result.stdout}{result.stderr}")

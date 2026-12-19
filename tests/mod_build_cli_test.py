@@ -78,7 +78,7 @@ def run(arguments, expect=None, timeout=300):
     extra = {"start_new_session": True} if os.name == "posix" else {
         "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, **extra)
+                            text=True, encoding="utf-8", errors="replace", **extra)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as error:

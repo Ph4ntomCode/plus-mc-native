@@ -141,7 +141,9 @@ int main(int argc, char** argv) {
       const char* pid_path = std::getenv("PLUSMC_FAKE_TOOL_DESCENDANT_PID_FILE");
       if (pid_path != nullptr && *pid_path != '\0') {
         for (int attempt = 0; attempt < 200; ++attempt) {
-          if (std::ifstream(pid_path).good())
+          std::ifstream in(pid_path);
+          std::string pid;
+          if (in && std::getline(in, pid) && !pid.empty())
             break;
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }

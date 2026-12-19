@@ -26,7 +26,7 @@ TIMEOUT = 60
 
 def run(args, expect=None):
     proc = subprocess.run([str(arg) for arg in args], capture_output=True, text=True,
-                          timeout=TIMEOUT)
+                          encoding="utf-8", errors="replace", timeout=TIMEOUT)
     if expect is not None and proc.returncode != expect:
         raise AssertionError(
             f"command exited {proc.returncode}, expected {expect}: {proc.args}\n"
@@ -348,7 +348,8 @@ def main():
         # At least eight independent processes contend for the same cache key.
         procs = [subprocess.Popen([str(cli), "extract", str(package), "--out", str(parallel),
                                    "--key", str(public), "--replace", "--preserve-data"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  encoding="utf-8", errors="replace")
                  for _ in range(8)]
         for proc in procs:
             stdout, stderr = proc.communicate(timeout=TIMEOUT)

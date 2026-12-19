@@ -23,7 +23,7 @@ TIMEOUT = 120
 
 
 def run(args, expect=None, env=None, timeout=TIMEOUT):
-    proc = subprocess.run([str(arg) for arg in args], capture_output=True, text=True,
+    proc = subprocess.run([str(arg) for arg in args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout, env=env)
     if expect is not None and proc.returncode != expect:
         raise AssertionError(
@@ -185,7 +185,7 @@ def main():
         variants = [case_parent / ("Entry" if i % 2 == 0 else "eNTry") for i in range(4)]
         procs = [subprocess.Popen([str(cli), "extract", str(package), "--out", str(dest),
                                     "--key", str(public), "--replace", "--preserve-data"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
                  for dest in variants]
         for proc in procs:
             stdout, stderr = proc.communicate(timeout=TIMEOUT)

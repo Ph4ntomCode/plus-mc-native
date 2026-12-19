@@ -300,6 +300,11 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
   startup.StartupInfo.hStdInput = null_input != nullptr ? null_input : GetStdHandle(STD_INPUT_HANDLE);
   std::vector<BYTE> attribute_storage;
   bool attribute_list_ready = false;
+  // The attribute list keeps a pointer to this handle array, and
+  // CreateProcessW validates its entries when the process is created, so it
+  // must stay alive outside the initialization block.
+  HANDLE inherited[2] = {write_handle, null_input};
+  const DWORD inherited_count = null_input != nullptr ? 2u : 1u;
   SIZE_T attribute_size = 0;
   InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_size);
   if (attribute_size != 0) {
@@ -307,14 +312,20 @@ bool run_process(const std::vector<std::string>& argv, const fs::path& cwd,
     startup.lpAttributeList =
         reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
     if (InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attribute_size)) {
-      HANDLE inherited[2] = {write_handle, null_input};
-      const DWORD inherited_count = null_input != nullptr ? 2u : 1u;
       if (UpdateProcThreadAttribute(startup.lpAttributeList, 0,
                                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
-                                    inherited_count * sizeof(HANDLE), nullptr, nullptr))
+                                    inherited_count * sizeof(HANDLE), nullptr, nullptr)) {
         attribute_list_ready = true;
+      } else {
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+        startup.lpAttributeList = nullptr;
+      }
+    } else {
+      startup.lpAttributeList = nullptr;
     }
   }
+  if (!attribute_list_ready)
+    startup.StartupInfo.cb = sizeof(STARTUPINFOW);
   std::wstring command_line;
   for (std::size_t i = 0; i < argv.size(); ++i) {
     if (i)
@@ -1433,6 +1444,7 @@ bool make_zig_linker_wrapper(BuildContext& context, const TargetInfo& target, fs
   const fs::path source = context.scratch / ("zig-wrapper-" + target.name + ".c");
   const std::string source_text =
       "#include <process.h>\n"
+      "#include <stdint.h>\n"
       "#include <stdlib.h>\n"
       "#include <string.h>\n"
       "int main(int argc, char** argv) {\n"

@@ -106,7 +106,7 @@ def main_posix(cli, repo):
         env.update({"PLUSMC_TEST_PROCESS_MODE": "orphan",
                     "PLUSMC_TEST_CHILD_PID": str(root / "orphan.pid")})
         started = time.time()
-        proc = subprocess.run(base_cmd, capture_output=True, text=True, env=env, timeout=15)
+        proc = subprocess.run(base_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=15)
         elapsed = time.time() - started
         assert elapsed < 10, f"orphan pipe hung for {elapsed:.1f}s"
         output = proc.stdout + proc.stderr
@@ -121,7 +121,7 @@ def main_posix(cli, repo):
                     "PLUSMC_TEST_CHILD_PID": str(root / "timeout.pid")})
         started = time.time()
         proc = subprocess.run([*base_cmd, "--command-timeout-ms", "600"],
-                              capture_output=True, text=True, env=env, timeout=15)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=15)
         elapsed = time.time() - started
         output = proc.stdout + proc.stderr
         assert proc.returncode != 0, output
@@ -138,7 +138,7 @@ def main_posix(cli, repo):
                     "PLUSMC_TEST_CHILD_PID": str(root / "cancel.pid"),
                     "PLUSMC_TEST_READY": str(root / "ready")})
         proc = subprocess.Popen(base_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env)
+                                text=True, encoding="utf-8", errors="replace", env=env)
         deadline = time.time() + 10
         while not (root / "ready").exists() and time.time() < deadline:
             time.sleep(0.05)
@@ -190,7 +190,7 @@ def main_windows(cli, repo):
                     "PLUSMC_FAKE_TOOL_DESCENDANT_PID_FILE": str(orphan_child),
                     "PLUSMC_FAKE_TOOL_PID_FILE": str(orphan_direct)})
         started = time.time()
-        proc = subprocess.run(base_cmd, capture_output=True, text=True, env=env, timeout=20)
+        proc = subprocess.run(base_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20)
         elapsed = time.time() - started
         assert elapsed < 10, f"orphan pipe hung for {elapsed:.1f}s"
         output = proc.stdout + proc.stderr
@@ -214,7 +214,7 @@ def main_windows(cli, repo):
                     "PLUSMC_FAKE_TOOL_PID_FILE": str(timeout_direct)})
         started = time.time()
         proc = subprocess.run([*base_cmd, "--command-timeout-ms", "600"],
-                              capture_output=True, text=True, env=env, timeout=20)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20)
         elapsed = time.time() - started
         output = proc.stdout + proc.stderr
         assert proc.returncode != 0, output
@@ -234,7 +234,7 @@ def main_windows(cli, repo):
                     "PLUSMC_FAKE_TOOL_DESCENDANT_PID_FILE": str(cancel_child),
                     "PLUSMC_FAKE_TOOL_PID_FILE": str(cancel_direct)})
         proc = subprocess.Popen(base_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, env=env,
+                                text=True, encoding="utf-8", errors="replace", env=env,
                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         pids = wait_for_pids([cancel_child, cancel_direct])
         proc.send_signal(signal.CTRL_BREAK_EVENT)

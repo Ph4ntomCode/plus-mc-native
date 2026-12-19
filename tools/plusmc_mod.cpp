@@ -167,11 +167,18 @@ bool write_private_bytes(const fs::path& path, const char* data, std::size_t siz
     *error = "cannot initialize private key security descriptor";
     return false;
   }
-  SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED);
+  if (!SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+    LocalFree(acl);
+    *error = "cannot protect private key security descriptor";
+    return false;
+  }
   SECURITY_ATTRIBUTES attributes{sizeof(attributes), &descriptor, FALSE};
   const std::wstring wide = windows_extended_path(path).wstring();
-  HANDLE file = CreateFileW(wide.c_str(), GENERIC_WRITE | GENERIC_READ, 0, &attributes,
-                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // WRITE_DAC is required for SetSecurityInfo. CreateFileW ignores
+  // lpSecurityDescriptor when it opens an existing file, so the protected DACL
+  // must also be enforced on the opened handle before writing key material.
+  HANDLE file = CreateFileW(wide.c_str(), GENERIC_WRITE | GENERIC_READ | WRITE_DAC, 0,
+                            &attributes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) {
     const DWORD code = GetLastError();
     LocalFree(acl);
@@ -181,15 +188,15 @@ bool write_private_bytes(const fs::path& path, const char* data, std::size_t siz
   }
   // CreateFileW can retain an existing file's old DACL; enforce the protected
   // owner-only ACL on the opened handle before writing any key material.
-  if (!SetSecurityInfo(file, SE_FILE_OBJECT,
-                       DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                       nullptr, nullptr, acl, nullptr)) {
-    const DWORD code = GetLastError();
+  const DWORD acl_code = SetSecurityInfo(
+      file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+      nullptr, nullptr, acl, nullptr);
+  if (acl_code != ERROR_SUCCESS) {
     CloseHandle(file);
     DeleteFileW(wide.c_str());
     LocalFree(acl);
     *error = "cannot restrict private key ACL (Windows error " +
-             std::to_string(static_cast<unsigned long>(code)) + ")";
+             std::to_string(static_cast<unsigned long>(acl_code)) + ")";
     return false;
   }
   LocalFree(acl);
