@@ -886,7 +886,6 @@ bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs
                   const mc::modapi::VerifyOptions& options, const PolicyRequest* policy,
                   InstallResult* result, std::string* error, std::string* error_code) {
   const fs::path destination = profile / pack.sha256;
-  std::error_code ec;
   result->sha256 = pack.sha256;
   std::string cache_error;
   std::vector<mc::modapi::VerifyReport> checked;
@@ -955,11 +954,9 @@ bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs
     *error = "archive changed during installation";
     return false;
   }
-  fs::rename(archive, staging / ".plusmc-archive", ec);
-  if (ec) {
-    *error = "cannot retain signed package: " + ec.message();
-    return false;
-  }
+  // extract_package already wrote the exact verified snapshot to
+  // `.plusmc-archive`; keep those verified bytes rather than re-reading the
+  // downloaded file after verification.
   std::ofstream marker(staging / ".plusmc-installed", std::ios::binary | std::ios::trunc);
   marker << pack.sha256 << "\n";
   marker.close();

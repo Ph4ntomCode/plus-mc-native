@@ -127,6 +127,49 @@ int main() {
         require(entry.path().filename().string().find(".previous-") == std::string::npos,
                 "successful install leaked backup scratch path");
     }
+    // Interrupted directory-cache replacement: the previous package was
+    // renamed into `<destination>.previous-.../package` (a directory) and the
+    // process stopped before publishing the new tree. Recovery must restore
+    // the directory backup, not ignore it because it is not a regular file.
+    {
+      const fs::path recover_root = root / "recover-directory";
+      fs::create_directories(recover_root);
+      const fs::path destination = recover_root / "cache";
+      const fs::path backup = recover_root / "cache.previous-4242-0" / "package";
+      fs::create_directories(backup / "data");
+      std::ofstream(backup / "module") << "old-directory";
+      std::ofstream(backup / "data" / "state") << "private-state";
+      error.clear();
+      require(mc::modapi::detail::recover_interrupted_install(destination, &error), error);
+      require(fs::is_directory(destination), "interrupted directory backup was not restored");
+      require(read(destination / "module") == "old-directory",
+              "recovered directory backup lost package bytes");
+      require(read(destination / "data" / "state") == "private-state",
+              "recovered directory backup lost private data");
+      require(!fs::exists(backup.parent_path()), "directory recovery leaked backup container");
+
+      // The full transaction sees the recovered destination, replaces it
+      // cleanly, and leaves no scratch directories behind.
+      const fs::path install_root = root / "recover-install";
+      fs::create_directories(install_root);
+      const fs::path cached = install_root / "cache";
+      const fs::path interrupted = install_root / "cache.previous-4242-1" / "package";
+      fs::create_directories(interrupted / "data");
+      std::ofstream(interrupted / "module") << "old-directory";
+      std::ofstream(interrupted / "data" / "state") << "private-state";
+      const fs::path staged = install_root / "staged-cache";
+      fs::create_directory(staged);
+      std::ofstream(staged / "module") << "new-directory";
+      error.clear();
+      require(install_package_path(staged, cached, true, &error), error);
+      require(read(cached / "module") == "new-directory",
+              "replacement after directory recovery installed wrong bytes");
+      require(!fs::exists(interrupted.parent_path()),
+              "replacement after directory recovery leaked backup");
+      for (const auto& entry : fs::directory_iterator(install_root))
+        require(entry.path().filename().string().find(".previous-") == std::string::npos,
+                "replacement after directory recovery leaked scratch");
+    }
     fs::remove_all(root);
     std::cout << "PASS: archive/cache replacement failures restore prior bytes and private data; "
                  "failed rollback retains a named recoverable backup; retry succeeds; "

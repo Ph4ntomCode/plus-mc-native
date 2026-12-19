@@ -122,6 +122,18 @@ std::string current_host_target();
 VerifyReport verify_package(const std::filesystem::path& path, const VerifyOptions& options,
                             std::vector<uint8_t>* client_archive = nullptr);
 
+// Revalidate an extracted sealed package directory from its retained
+// `.plusmc-archive`: verifies the Ed25519 signature with trusted keys, the
+// archive/identity/version/engine binding, and byte-equality of every extracted
+// file (mutable `data/` excluded) plus the v2 marker. Fails closed when the
+// archive, signature, marker or any extracted file is missing, altered or
+// symlinked. When `runtime_manifest` is not null, it receives the verified
+// `+mc-plugin.toml` text from the archive snapshot so callers never parse
+// mutable on-disk metadata after verification.
+bool verify_extracted_package(const std::filesystem::path& directory,
+                              const VerifyOptions& options, VerifyReport* report,
+                              std::string* error, std::string* runtime_manifest = nullptr);
+
 // Validate a configured catalog policy before any network or package action.
 // Empty options return an empty string. A partially configured, missing,
 // unreadable, invalid or expired catalog returns a refusal reason so callers

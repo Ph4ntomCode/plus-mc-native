@@ -12,12 +12,15 @@
 #include "pluginapi/native_worker.h"
 #include "pluginapi/config_document.h"
 
+#include <openssl/evp.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -48,11 +51,15 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "core/log.h"
 #include "json.hpp"
 #include "modapi/mod_manifest.h"
+#include "modapi/mod_package.h"
 
 #ifndef PLUSMC_VERSION_STRING
 #define PLUSMC_VERSION_STRING "0.1.0"
@@ -113,6 +120,8 @@ struct SealedPluginInfo {
   std::string engine_range;
   std::string signature;
   std::string signed_library;
+  std::string module_sha256;
+  uint64_t module_size = 0;
   std::vector<Manifest::Dependency> package_depends;
 };
 
@@ -375,96 +384,156 @@ std::string plugin_host_target() {
   return "unsupported";
 }
 
-bool safe_sealed_relative_path(const std::string& path, std::string* error) {
-  if (path.empty() || path.size() > 1024) {
-    *error = "sealed package path is empty or too long";
+std::string plugin_sha256_hex(const std::vector<uint8_t>& bytes) {
+  EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+  if (ctx == nullptr)
+    return {};
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int length = 0;
+  const void* input = bytes.empty() ? static_cast<const void*>("")
+                                    : static_cast<const void*>(bytes.data());
+  const bool ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1 &&
+                  EVP_DigestUpdate(ctx, input, bytes.size()) == 1 &&
+                  EVP_DigestFinal_ex(ctx, digest, &length) == 1;
+  EVP_MD_CTX_free(ctx);
+  if (!ok || length != 32)
+    return {};
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(64);
+  for (unsigned int i = 0; i < length; ++i) {
+    out.push_back(kHex[digest[i] >> 4]);
+    out.push_back(kHex[digest[i] & 0x0f]);
+  }
+  return out;
+}
+
+// Read one regular file without following a symlink at the final component.
+// The bytes come from a single open handle; a path replacement after open
+// cannot change what was read. Used to bind module loading to verified bytes.
+bool read_module_no_follow(const std::filesystem::path& path, std::size_t limit,
+                           std::vector<uint8_t>* out, std::string* error) {
+  out->clear();
+#if defined(_WIN32)
+  const std::filesystem::path absolute = std::filesystem::absolute(path);
+  const std::wstring wide = absolute.wstring();
+  HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
+                              nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    *error = "cannot open module " + path.string() + ": " + windows_error_text(GetLastError());
     return false;
   }
-  if (path.front() == '/' || path.front() == '\\' || path.find('\\') != std::string::npos ||
-      path.find(':') != std::string::npos) {
-    *error = "sealed package path '" + path + "' is not a portable relative path";
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(handle, &info)) {
+    *error = "cannot inspect module " + path.string() + ": " +
+             windows_error_text(GetLastError());
+    CloseHandle(handle);
     return false;
   }
-  for (const unsigned char c : path) {
-    if (c < 0x20 || c == 0x7f) {
-      *error = "sealed package path contains a control character";
+  if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+      GetFileType(handle) != FILE_TYPE_DISK) {
+    *error = "plugin module is a symlink, directory or special file: " + path.string();
+    CloseHandle(handle);
+    return false;
+  }
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 ||
+      static_cast<uint64_t>(size.QuadPart) > limit) {
+    *error = "plugin module is too large or unreadable: " + path.string();
+    CloseHandle(handle);
+    return false;
+  }
+  out->reserve(static_cast<std::size_t>(size.QuadPart));
+  std::array<uint8_t, 65536> buffer{};
+  for (;;) {
+    DWORD got = 0;
+    if (!ReadFile(handle, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) {
+      *error = "cannot read module " + path.string() + ": " +
+               windows_error_text(GetLastError());
+      CloseHandle(handle);
+      out->clear();
+      return false;
+    }
+    if (got == 0)
+      break;
+    out->insert(out->end(), buffer.begin(), buffer.begin() + got);
+    if (out->size() > limit) {
+      *error = "plugin module is too large: " + path.string();
+      CloseHandle(handle);
+      out->clear();
       return false;
     }
   }
-  std::size_t start = 0;
-  while (start <= path.size()) {
-    const std::size_t slash = path.find('/', start);
-    const std::string segment = path.substr(
-        start, slash == std::string::npos ? std::string::npos : slash - start);
-    if (segment.empty() || segment == "." || segment == ".." || segment.back() == '.' ||
-        segment.back() == ' ') {
-      *error = "sealed package path '" + path + "' has an unsafe segment";
+  CloseHandle(handle);
+  return true;
+#else
+  int flags = O_RDONLY | O_CLOEXEC;
+#if defined(O_NOFOLLOW)
+  flags |= O_NOFOLLOW;
+#endif
+  const int fd = ::open(path.c_str(), flags);
+  if (fd < 0) {
+    *error = "cannot open module " + path.string() + ": " + std::strerror(errno);
+    return false;
+  }
+  struct stat before {};
+  if (::fstat(fd, &before) != 0 || !S_ISREG(before.st_mode) || before.st_size < 0 ||
+      static_cast<uint64_t>(before.st_size) > limit) {
+    *error = "plugin module is a symlink, directory, special file or too large: " +
+             path.string();
+    ::close(fd);
+    return false;
+  }
+  out->reserve(static_cast<std::size_t>(before.st_size));
+  std::array<uint8_t, 65536> buffer{};
+  for (;;) {
+    const ssize_t got = ::read(fd, buffer.data(), buffer.size());
+    if (got < 0) {
+      if (errno == EINTR)
+        continue;
+      *error = "cannot read module " + path.string() + ": " + std::strerror(errno);
+      ::close(fd);
+      out->clear();
       return false;
     }
-    if (slash == std::string::npos)
+    if (got == 0)
       break;
-    start = slash + 1;
-  }
-  const std::string lower = [&] {
-    std::string v = path;
-    for (char& c : v)
-      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return v;
-  }();
-  if (lower == ".plusmc" || lower.rfind(".plusmc-", 0) == 0 ||
-      lower.find("/.plusmc") != std::string::npos) {
-    *error = "sealed package path uses reserved plusmc metadata";
-    return false;
-  }
-  return true;
-}
-
-std::string sealed_module_stem(std::string path) {
-  std::string lower = path;
-  for (char& c : lower)
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  for (const char* suffix : {".so", ".dylib", ".dll", ".exe", ".bundle"}) {
-    const std::string s(suffix);
-    if (lower.size() > s.size() && lower.compare(lower.size() - s.size(), s.size(), s) == 0) {
-      path.resize(path.size() - s.size());
-      break;
+    out->insert(out->end(), buffer.begin(), buffer.begin() + got);
+    if (out->size() > limit) {
+      *error = "plugin module is too large: " + path.string();
+      ::close(fd);
+      out->clear();
+      return false;
     }
   }
-  return path;
+  struct stat after {};
+  if (::fstat(fd, &after) != 0 || after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
+      after.st_size != before.st_size) {
+    *error = "plugin module changed while being read: " + path.string();
+    ::close(fd);
+    out->clear();
+    return false;
+  }
+  ::close(fd);
+  return true;
+#endif
 }
 
-bool read_regular_bounded(const std::filesystem::path& path, std::size_t limit, std::string* out,
-                          std::string* error) {
-  std::error_code ec;
-  const auto status = std::filesystem::symlink_status(path, ec);
-  if (ec || !std::filesystem::is_regular_file(status) || std::filesystem::is_symlink(status)) {
-    *error = "sealed package file is missing or not a regular file: " + path.string();
-    return false;
-  }
-  const auto size = std::filesystem::file_size(path, ec);
-  if (ec || size > limit) {
-    *error = "sealed package file is too large or unreadable: " + path.string();
-    return false;
-  }
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
-    *error = "cannot read sealed package file: " + path.string();
-    return false;
-  }
-  out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-  if (!in.good() && !in.eof()) {
-    *error = "cannot finish reading sealed package file: " + path.string();
-    return false;
-  }
-  return true;
-}
+bool parse_manifest_text(const std::string& text, const std::string& source, Manifest* out,
+                         std::string* error);
 
 // Validate the signed package identity of an extracted .pmcmod directory.
-// A directory with mod.json or .plusmc-verified is sealed: both files must be
-// present, regular, matching, signed, and compatible with this engine. Any
-// failure refuses the plugin instead of silently treating it as a dev plugin.
+// A directory with any sealed-package metadata (mod.json, .plusmc-verified or
+// .plusmc-archive) is sealed: all of them must be present, regular, matching,
+// signed, and compatible with this engine. Any failure refuses the plugin
+// instead of silently treating it as a dev plugin. The signed runtime manifest
+// is parsed from the verified archive snapshot, not from disk, so mutable
+// files cannot change which plugin is loaded after verification.
 bool read_sealed_info(const std::filesystem::path& dir, Manifest* manifest,
-                      SealedPluginInfo* out, std::string* error) {
+                      SealedPluginInfo* out, std::string* error,
+                      const std::vector<std::filesystem::path>& trusted_keys) {
   *out = SealedPluginInfo{};
   std::error_code ec;
   const auto exists_any = [&](const char* name, bool* exists, bool* bad) {
@@ -486,211 +555,92 @@ bool read_sealed_info(const std::filesystem::path& dir, Manifest* manifest,
       *bad = true;
     return true;
   };
-  bool has_manifest = false, has_marker = false, bad_manifest = false, bad_marker = false;
+  bool has_manifest = false, has_marker = false, has_archive = false;
+  bool bad_manifest = false, bad_marker = false, bad_archive = false;
   if (!exists_any("mod.json", &has_manifest, &bad_manifest) ||
-      !exists_any(".plusmc-verified", &has_marker, &bad_marker)) {
+      !exists_any(".plusmc-verified", &has_marker, &bad_marker) ||
+      !exists_any(".plusmc-archive", &has_archive, &bad_archive)) {
     return false;
   }
-  if (!has_manifest && !has_marker) {
+  if (!has_manifest && !has_marker && !has_archive) {
     out->sealed = false;
     return true;
   }
   if (!has_manifest) {
-    *error = "sealed package marker present without mod.json in " + dir.string();
+    *error = "sealed package metadata present without mod.json in " + dir.string();
     return false;
   }
   if (!has_marker) {
     *error = "sealed package mod.json present without .plusmc-verified marker in " + dir.string();
     return false;
   }
-  if (bad_manifest || bad_marker) {
+  if (!has_archive) {
+    *error = "sealed package is missing its retained .plusmc-archive in " + dir.string();
+    return false;
+  }
+  if (bad_manifest || bad_marker || bad_archive) {
     *error = "sealed package metadata contains a symlink or non-regular file in " + dir.string();
     return false;
   }
-  std::string marker_text;
-  if (!read_regular_bounded(dir / ".plusmc-verified", 4096, &marker_text, error))
-    return false;
-  mc::modapi::VerifiedPackageMarker marker;
-  std::string why;
-  if (!mc::modapi::manifest_parse_marker(marker_text, &marker, &why)) {
-    *error = "invalid sealed package marker: " + why;
+  if (trusted_keys.empty()) {
+    *error = "sealed package requires at least one trusted mod key";
     return false;
   }
-  if (marker.version != mc::modapi::kVerifiedMarkerVersion) {
-    *error = "unsupported sealed package marker version";
+  mc::modapi::VerifyOptions verify_options;
+  verify_options.trusted_keys = trusted_keys;
+  verify_options.allow_unsigned = false;
+  verify_options.host_target = plugin_host_target();
+  verify_options.engine_version = PLUSMC_VERSION_STRING;
+  verify_options.abi_version = std::to_string(PMC_PLUGIN_ABI_VERSION);
+  mc::modapi::VerifyReport verified;
+  std::string verification_error;
+  std::string runtime_manifest_text;
+  if (!mc::modapi::verify_extracted_package(dir, verify_options, &verified,
+                                            &verification_error, &runtime_manifest_text)) {
+    *error = "sealed package verification failed: " + verification_error;
     return false;
   }
-  if (marker.signature != "signed") {
-    *error = "sealed package marker is not signed";
+  if (verified.signature != "signed" || verified.module.path.empty() ||
+      verified.module.sha256.empty()) {
+    *error = "sealed package verification did not produce a signed module identity";
     return false;
   }
-  std::string manifest_text;
-  if (!read_regular_bounded(dir / "mod.json", 256 * 1024, &manifest_text, error))
-    return false;
-  pj::J doc;
-  try {
-    doc = pj::J::parse(manifest_text);
-  } catch (const std::exception& e) {
-    *error = std::string("sealed package mod.json is invalid: ") + e.what();
+  Manifest signed_manifest;
+  std::string manifest_error;
+  if (!parse_manifest_text(runtime_manifest_text, (dir / kManifestName).string(), &signed_manifest,
+                           &manifest_error)) {
+    *error = "sealed package runtime manifest is invalid: " + manifest_error;
     return false;
   }
-  if (!doc.is_object()) {
-    *error = "sealed package mod.json must be an object";
+  if (signed_manifest.api != PMC_PLUGIN_ABI_VERSION) {
+    *error = "sealed package runtime manifest wants ABI " +
+             std::to_string(signed_manifest.api) + " but this engine is ABI " +
+             std::to_string(PMC_PLUGIN_ABI_VERSION);
     return false;
   }
-  const pj::J* schema = doc.find("schema");
-  if (schema == nullptr || !schema->is_number() || schema->as_int() != 2 ||
-      schema->as_number() != 2.0) {
-    *error = "sealed package mod.json must use schema 2";
+  if (signed_manifest.library != verified.runtime_library) {
+    *error = "sealed package runtime manifest library does not match the verified archive";
     return false;
-  }
-  const pj::J* id = doc.find("id");
-  const pj::J* version = doc.find("version");
-  if (id == nullptr || !id->is_string() || id->as_string().empty() ||
-      version == nullptr || !version->is_string()) {
-    *error = "sealed package mod.json is missing id or version";
-    return false;
-  }
-  mc::modapi::ManifestVersion parsed_version;
-  if (!mc::modapi::manifest_parse_version(version->as_string(), &parsed_version, false, &why)) {
-    *error = "sealed package mod.json has an invalid version: " + why;
-    return false;
-  }
-  if (id->as_string() != marker.id) {
-    *error = "sealed package marker id does not match mod.json";
-    return false;
-  }
-  if (version->as_string() != marker.package_version) {
-    *error = "sealed package marker version does not match mod.json";
-    return false;
-  }
-  const pj::J* server = doc.find("server");
-  if (server == nullptr || !server->is_object()) {
-    *error = "sealed package mod.json is missing server identity";
-    return false;
-  }
-  const pj::J* engine = server->find("engine");
-  const pj::J* api = server->find("api");
-  if (engine == nullptr || !engine->is_string() || api == nullptr || !api->is_string()) {
-    *error = "sealed package mod.json is missing server.engine or server.api";
-    return false;
-  }
-  if (engine->as_string() != marker.engine_range) {
-    *error = "sealed package marker engine range does not match mod.json";
-    return false;
-  }
-  if (!mc::modapi::manifest_valid_version_range(marker.engine_range, &why)) {
-    *error = "sealed package has an invalid engine range: " + why;
-    return false;
-  }
-  if (!mc::modapi::manifest_version_in_range(marker.engine_range, PLUSMC_VERSION_STRING, false,
-                                             &why)) {
-    *error = "sealed package engine range '" + marker.engine_range +
-             "' does not accept this engine: " + why;
-    return false;
-  }
-  if (!mc::modapi::manifest_abi_version_in_range(api->as_string(),
-                                                 std::to_string(PMC_PLUGIN_ABI_VERSION), &why)) {
-    *error = "sealed package server.api does not accept this plugin ABI: " + why;
-    return false;
-  }
-  const pj::J* targets = server->find("targets");
-  if (targets == nullptr || !targets->is_object()) {
-    *error = "sealed package mod.json is missing server.targets";
-    return false;
-  }
-  const std::string host = plugin_host_target();
-  std::vector<std::pair<std::string, std::string>> declared_targets;
-  for (const auto& [target_name, target_value] : targets->object_items()) {
-    if (!target_value.is_object()) {
-      *error = "sealed package server.targets." + target_name + " must be an object";
-      return false;
-    }
-    const pj::J* module = target_value.find("module");
-    if (module == nullptr || !module->is_string()) {
-      *error = "sealed package target " + target_name + " is missing its module path";
-      return false;
-    }
-    const std::string declared_module = module->as_string();
-    if (!safe_sealed_relative_path(declared_module, &why)) {
-      *error = why;
-      return false;
-    }
-    const std::string target_prefix = "server/" + target_name + "/";
-    if (declared_module.rfind(target_prefix, 0) != 0 ||
-        declared_module.size() == target_prefix.size()) {
-      *error = "sealed package target " + target_name + " module must be under " + target_prefix;
-      return false;
-    }
-    declared_targets.emplace_back(target_name, declared_module);
-  }
-  const std::string signed_module = [&]() -> std::string {
-    for (const auto& [target_name, declared_module] : declared_targets)
-      if (target_name == host)
-        return declared_module;
-    return {};
-  }();
-  if (signed_module.empty()) {
-    *error = "sealed package has no module for host " + host;
-    return false;
-  }
-  // The runtime library must name the module selected for this host (by bare
-  // stem or path). A foreign target library is refused rather than silently
-  // replaced with the host module at load time.
-  const std::string runtime_library = manifest->library;
-  if (!safe_sealed_relative_path(runtime_library, &why)) {
-    *error = why;
-    return false;
-  }
-  const std::filesystem::path runtime_path(runtime_library);
-  const std::string runtime_parent = runtime_path.parent_path().generic_string();
-  const std::filesystem::path signed_path(signed_module);
-  const std::string signed_parent = signed_path.parent_path().generic_string();
-  if (sealed_module_stem(runtime_library) != sealed_module_stem(signed_module) ||
-      (!runtime_parent.empty() && runtime_parent != signed_parent)) {
-    *error = "sealed package runtime library does not match the selected host target module";
-    return false;
-  }
-  std::vector<Manifest::Dependency> package_depends;
-  if (const pj::J* depends = doc.find("depends"); depends != nullptr) {
-    if (!depends->is_array()) {
-      *error = "sealed package mod.json depends must be an array";
-      return false;
-    }
-    std::unordered_set<std::string> seen_ids;
-    for (const pj::J& item : depends->array_items()) {
-      if (!item.is_object()) {
-        *error = "sealed package mod.json dependency must be an object";
-        return false;
-      }
-      const pj::J* dep_id = item.find("id");
-      const pj::J* dep_range = item.find("range");
-      if (dep_id == nullptr || !dep_id->is_string() || dep_id->as_string().empty() ||
-          dep_range == nullptr || !dep_range->is_string()) {
-        *error = "sealed package mod.json dependency needs id and range";
-        return false;
-      }
-      if (!mc::modapi::manifest_valid_version_range(dep_range->as_string(), &why)) {
-        *error = "sealed package dependency '" + dep_id->as_string() + "' has a bad range: " + why;
-        return false;
-      }
-      if (!seen_ids.insert(dep_id->as_string()).second) {
-        *error = "sealed package has duplicate dependency id " + dep_id->as_string();
-        return false;
-      }
-      package_depends.push_back(Manifest::Dependency{dep_id->as_string(), dep_range->as_string()});
-    }
   }
   out->sealed = true;
-  out->package_id = marker.id;
-  out->package_version = marker.package_version;
-  out->archive_sha256 = marker.archive_sha256;
-  out->engine_range = marker.engine_range;
-  out->signature = marker.signature;
-  out->signed_library = signed_module;
-  out->package_depends = std::move(package_depends);
-  manifest->library = signed_module;
-  manifest->depends = out->package_depends;
+  out->package_id = verified.id;
+  out->package_version = verified.version;
+  out->archive_sha256 = verified.archive_sha256;
+  out->engine_range = verified.engine_range;
+  out->signature = verified.signature;
+  out->signed_library = verified.module.path;
+  out->module_sha256 = verified.module.sha256;
+  out->module_size = verified.module.size;
+  std::vector<Manifest::Dependency> package_depends;
+  package_depends.reserve(verified.dependencies.size());
+  for (const auto& dependency : verified.dependencies)
+    package_depends.push_back(Manifest::Dependency{dependency.id, dependency.range});
+  out->package_depends = package_depends;
+  // Load the module through the signed host-target path, not the runtime
+  // library alias (which may be a bare stem).
+  signed_manifest.library = verified.module.path;
+  signed_manifest.depends = std::move(package_depends);
+  *manifest = std::move(signed_manifest);
   return true;
 }
 
@@ -709,12 +659,10 @@ bool plugin_depends_on_identity(const LoadedPlugin& plugin, bool target_sealed,
          plugin.depends.end();
 }
 
-bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string* error) {
-  std::ifstream in(path);
-  if (!in) {
-    *error = "cannot read " + path.string();
-    return false;
-  }
+bool parse_manifest_text(const std::string& text, const std::string& source, Manifest* out,
+                         std::string* error) {
+  *out = Manifest{};
+  std::istringstream in(text);
   std::string line;
   int number = 0;
   while (std::getline(in, line)) {
@@ -726,7 +674,7 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
       continue;
     const auto eq = line.find('=');
     if (eq == std::string::npos) {
-      *error = path.string() + ":" + std::to_string(number) + ": expected key = value";
+      *error = source + ":" + std::to_string(number) + ": expected key = value";
       return false;
     }
     const std::string key = trim(line.substr(0, eq));
@@ -755,7 +703,7 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
               [](unsigned char c) { return c >= 32 && c < 127; }) ||
           out->variants.size() >= 128 ||
           !out->variants.emplace(id, Manifest::Variant{fields[0], fields[1]}).second) {
-        *error = path.string() + ":" + std::to_string(number) + ": invalid item variant " + id;
+        *error = source + ":" + std::to_string(number) + ": invalid item variant " + id;
         return false;
       }
     } else if (key == "depends") {
@@ -763,7 +711,7 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
       std::vector<std::string> raw;
       if (!parse_string_array(trim(line.substr(eq + 1)), &raw, &why) ||
           !parse_dependency_specs(raw, &out->depends, &why)) {
-        *error = path.string() + ":" + std::to_string(number) + ": depends: " + why;
+        *error = source + ":" + std::to_string(number) + ": depends: " + why;
         return false;
       }
     } else if (key == "api") {
@@ -772,7 +720,7 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
       const unsigned long parsed = std::strtoul(value.c_str(), &end, 10);
       if (end == value.c_str() || *end != '\0' || errno == ERANGE ||
           parsed > std::numeric_limits<uint32_t>::max()) {
-        *error = path.string() + ":" + std::to_string(number) +
+        *error = source + ":" + std::to_string(number) +
                  ": api must be a 32-bit unsigned integer";
         return false;
       }
@@ -784,15 +732,38 @@ bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string
   for (const auto& entry : out->variants) {
     if (out->name == "minecraft" || out->name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-.") !=
             std::string::npos || out->name.size() + 1 + entry.first.size() >= sizeof(pmc_item_stack::name)) {
-      *error = path.string() + ": invalid item namespace or oversized item identifier";
+      *error = source + ": invalid item namespace or oversized item identifier";
       return false;
     }
   }
   if (out->name.empty() || out->version.empty() || out->library.empty()) {
-    *error = path.string() + ": name, version and library are required";
+    *error = source + ": name, version and library are required";
     return false;
   }
   return true;
+}
+
+
+bool read_manifest(const std::filesystem::path& path, Manifest* out, std::string* error) {
+  std::error_code manifest_ec;
+  const auto manifest_status = std::filesystem::symlink_status(path, manifest_ec);
+  if (manifest_ec || !std::filesystem::is_regular_file(manifest_status) ||
+      std::filesystem::is_symlink(manifest_status)) {
+    *error = path.string() + " is missing, symlinked or not a regular file";
+    return false;
+  }
+  std::ifstream in(path);
+  if (!in) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  if (in.bad()) {
+    *error = "cannot read " + path.string();
+    return false;
+  }
+  return parse_manifest_text(buffer.str(), path.string(), out, error);
 }
 
 // Choose one format before callbacks and read a bounded immutable snapshot.
@@ -1076,19 +1047,196 @@ template <typename Fn> Fn symbol_as(LibrarySymbol symbol) {
   return fn;
 }
 
-std::filesystem::path resolve_library(const std::filesystem::path& dir, const std::string& name) {
-  const std::filesystem::path exact = dir / name;
-  std::error_code ec;
-  if (std::filesystem::is_regular_file(exact, ec))
-    return exact;
-  for (const std::string& candidate : {name + library_suffix(), "lib" + name + library_suffix(),
-                                       name + ".so", name + ".dylib", name + ".dll"}) {
-    const std::filesystem::path path = dir / candidate;
-    if (std::filesystem::is_regular_file(path, ec))
-      return path;
+bool inspect_library_candidate(const std::filesystem::path& dir,
+                               const std::filesystem::path& relative,
+                               std::filesystem::path* out, bool* found, std::string* error) {
+  namespace fs = std::filesystem;
+  *found = false;
+  if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
+      relative.has_root_directory()) {
+    *error = "plugin module path is not a safe relative path";
+    return false;
   }
+  std::error_code ec;
+  const auto root_status = fs::symlink_status(dir, ec);
+  if (ec || fs::is_symlink(root_status) || !fs::is_directory(root_status)) {
+    *error = "plugin directory is a symlink or not a directory: " + dir.string();
+    return false;
+  }
+  std::size_t count = 0;
+  for (const auto& part : relative) {
+    (void)part;
+    ++count;
+  }
+  fs::path current = dir;
+  std::size_t index = 0;
+  for (const auto& part : relative) {
+    const std::string segment = part.string();
+    if (segment.empty() || segment == "." || segment == "..") {
+      *error = "plugin module path has an unsafe segment";
+      return false;
+    }
+    current /= part;
+    ++index;
+    const bool last = index == count;
+    const auto status = fs::symlink_status(current, ec);
+    if (ec == std::errc::no_such_file_or_directory) {
+      ec.clear();
+      return true;
+    }
+    if (ec) {
+      *error = "cannot inspect plugin module path " + current.string() + ": " + ec.message();
+      return false;
+    }
+    if (fs::is_symlink(status)) {
+      *error = "refusing symlinked plugin module path component: " + current.string();
+      return false;
+    }
+    if (!last) {
+      if (!fs::is_directory(status)) {
+        return true;
+      }
+      continue;
+    }
+    if (!fs::is_regular_file(status)) {
+      *error = "plugin module is not a regular file: " + current.string();
+      return false;
+    }
+    *out = current;
+    *found = true;
+    return true;
+  }
+  return true;
+}
+
+std::filesystem::path resolve_library(const std::filesystem::path& dir, const std::string& name,
+                                      std::string* error = nullptr) {
+  namespace fs = std::filesystem;
+  const auto reject = [&](std::string message) {
+    if (error != nullptr)
+      *error = std::move(message);
+    return fs::path{};
+  };
+  if (name.empty()) {
+    if (error != nullptr)
+      *error = "plugin module library name is empty";
+    return {};
+  }
+  std::vector<fs::path> candidates;
+  candidates.push_back(fs::path(name));
+  for (const std::string& candidate :
+       {name + library_suffix(), "lib" + name + library_suffix(), name + ".so", name + ".dylib",
+        name + ".dll"}) {
+    candidates.emplace_back(candidate);
+  }
+  for (const fs::path& candidate : candidates) {
+    fs::path found_path;
+    bool found = false;
+    std::string why;
+    if (!inspect_library_candidate(dir, candidate, &found_path, &found, &why))
+      return reject(why);
+    if (found)
+      return found_path;
+  }
+  if (error != nullptr)
+    *error = "cannot find a regular, non-symlinked module '" + name + "' in " + dir.string();
   return {};
 }
+
+bool write_private_module_copy(const std::filesystem::path& source,
+                               const std::vector<uint8_t>& bytes,
+                               std::filesystem::path* staged, std::string* error) {
+  namespace fs = std::filesystem;
+  static std::atomic<uint64_t> sequence{0};
+  const fs::path parent = source.parent_path().empty() ? fs::path(".") : source.parent_path();
+  const std::string extension = source.extension().string();
+  const auto nonce = static_cast<unsigned long long>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+  for (unsigned int attempt = 0; attempt != 128; ++attempt) {
+    const std::string name = ".pmc-load-" + std::to_string(nonce) + "-" +
+                             std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)) +
+                             "-" + std::to_string(attempt) + extension;
+    const fs::path target = parent / name;
+#if defined(_WIN32)
+    const std::wstring wide = fs::absolute(target).wstring();
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+      const DWORD code = GetLastError();
+      if (code == ERROR_FILE_EXISTS)
+        continue;
+      *error = "cannot create private module staging file: " + windows_error_text(code);
+      return false;
+    }
+    std::size_t offset = 0;
+    bool ok = true;
+    while (offset < bytes.size()) {
+      const DWORD chunk =
+          static_cast<DWORD>(std::min<std::size_t>(bytes.size() - offset, 1u << 20));
+      DWORD wrote = 0;
+      if (!WriteFile(handle, bytes.data() + offset, chunk, &wrote, nullptr) || wrote == 0) {
+        *error = "cannot write private module staging file: " +
+                 windows_error_text(GetLastError());
+        ok = false;
+        break;
+      }
+      offset += wrote;
+    }
+    CloseHandle(handle);
+#else
+    int flags = O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC;
+#if defined(O_NOFOLLOW)
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = ::open(target.c_str(), flags, 0600);
+    if (fd < 0) {
+      if (errno == EEXIST)
+        continue;
+      *error = "cannot create private module staging file: " + std::string(std::strerror(errno));
+      return false;
+    }
+    std::size_t offset = 0;
+    bool ok = true;
+    while (offset < bytes.size()) {
+      const ssize_t wrote = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+      if (wrote < 0) {
+        if (errno == EINTR)
+          continue;
+        *error = "cannot write private module staging file: " + std::string(std::strerror(errno));
+        ok = false;
+        break;
+      }
+      if (wrote == 0) {
+        *error = "short write to private module staging file";
+        ok = false;
+        break;
+      }
+      offset += static_cast<std::size_t>(wrote);
+    }
+    ::close(fd);
+#endif
+    if (!ok) {
+      std::error_code ignore;
+      fs::remove(target, ignore);
+      return false;
+    }
+    *staged = target;
+    return true;
+  }
+  *error = "cannot create a unique private module staging file";
+  return false;
+}
+
+struct StagedModuleCleanup {
+  std::filesystem::path path;
+  bool keep = false;
+  ~StagedModuleCleanup() {
+    if (!keep && !path.empty()) {
+      std::error_code ignore;
+      std::filesystem::remove(path, ignore);
+    }
+  }
+};
 
 mc::log::Level log_level(int level) {
   switch (level) {
@@ -1245,6 +1393,7 @@ struct Host::Impl {
   std::condition_variable operations_idle_cv;
   std::size_t active_operations = 0;
   std::vector<std::unique_ptr<LoadedPlugin>> plugins;
+  std::vector<std::filesystem::path> trusted_mod_keys;
   // Bucket by the sparse ABI event number so firing an event only copies its
   // own callbacks, rather than scanning every plugin registration.  Keep the
   // bucket ordered: plugin callbacks observe registration order.
@@ -2907,14 +3056,43 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
                                     LoadedPlugin* replaces,
                                     const std::filesystem::path& replacement_library,
                                     const SealedPluginInfo* sealed) {
-  const std::filesystem::path library = replacement_library.empty()
-      ? resolve_library(dir, manifest.library) : replacement_library;
-  if (library.empty()) {
-    mc::log::error("plugins: ", manifest.name, ": cannot find library '", manifest.library, "' in ",
-                   dir.string());
+  std::string resolve_error;
+  const std::filesystem::path source_library =
+      replacement_library.empty() ? resolve_library(dir, manifest.library, &resolve_error)
+                                  : replacement_library;
+  if (source_library.empty()) {
+    mc::log::error("plugins: ", manifest.name, ": ",
+                   resolve_error.empty()
+                       ? "cannot find library '" + manifest.library + "' in " + dir.string()
+                       : resolve_error);
     ++failed;
     return nullptr;
   }
+  std::vector<uint8_t> module_bytes;
+  std::string module_error;
+  constexpr std::size_t kMaxModuleBytes = 256ull * 1024 * 1024;
+  if (!read_module_no_follow(source_library, kMaxModuleBytes, &module_bytes, &module_error)) {
+    mc::log::error("plugins: ", manifest.name, ": ", module_error);
+    ++failed;
+    return nullptr;
+  }
+  if (sealed != nullptr && sealed->sealed) {
+    if (sealed->module_sha256.empty() || module_bytes.size() != sealed->module_size ||
+        plugin_sha256_hex(module_bytes) != sealed->module_sha256) {
+      mc::log::error("plugins: ", manifest.name,
+                     ": sealed module content changed after package verification");
+      ++failed;
+      return nullptr;
+    }
+  }
+  std::filesystem::path staged_library;
+  if (!write_private_module_copy(source_library, module_bytes, &staged_library, &module_error)) {
+    mc::log::error("plugins: ", manifest.name, ": ", module_error);
+    ++failed;
+    return nullptr;
+  }
+  StagedModuleCleanup staged_cleanup{staged_library};
+  const std::filesystem::path library = staged_library;
   auto process = worker::create(api);
   LibraryHandle handle = nullptr;
   const pmc_plugin* descriptor = nullptr;
@@ -3028,7 +3206,8 @@ LoadedPlugin* Host::Impl::load_one(const std::filesystem::path& dir, const Manif
   auto plugin = std::make_unique<LoadedPlugin>();
   plugin->replaces = replaces;
   plugin->dispatch_ready.store(replaces == nullptr);
-  plugin->temporary_library = replacement_library;
+  plugin->temporary_library = staged_library;
+  staged_cleanup.keep = true;
   plugin->name = manifest.name;
   plugin->version = manifest.version;
   if (sealed != nullptr && sealed->sealed) {
@@ -3508,6 +3687,11 @@ void Host::set_player_state(PlayerGamemodeSetter gamemode, PlayerHealthSetter he
   impl_->player_food = std::move(food);
 }
 
+void Host::set_trusted_mod_keys(std::vector<std::filesystem::path> keys) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->trusted_mod_keys = std::move(keys);
+}
+
 Host::~Host() {
   unload_all();
 }
@@ -3523,19 +3707,40 @@ bool Host::load_directory(const std::string& dir, std::string* error) {
   }
   const std::filesystem::path root(dir);
   std::error_code ec;
-  if (!std::filesystem::is_directory(root, ec)) {
+  const auto root_status = std::filesystem::symlink_status(root, ec);
+  if (ec || !std::filesystem::is_directory(root_status) ||
+      std::filesystem::is_symlink(root_status)) {
     if (error != nullptr)
-      *error = "plugins: " + dir + " is not a directory";
+      *error = "plugins: " + dir + " is not a regular directory";
     return false;
   }
   std::vector<std::filesystem::path> candidates;
-  if (std::filesystem::is_regular_file(root / kManifestName, ec)) {
+  const auto root_manifest_status =
+      std::filesystem::symlink_status(root / kManifestName, ec);
+  if (!ec && std::filesystem::is_regular_file(root_manifest_status) &&
+      !std::filesystem::is_symlink(root_manifest_status)) {
     candidates.push_back(root);
   } else {
-    for (const auto& entry : std::filesystem::directory_iterator(root, ec))
-      if (entry.is_directory())
-        candidates.push_back(entry.path());
+    ec.clear();
+    for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+      std::error_code entry_ec;
+      const auto entry_status = entry.symlink_status(entry_ec);
+      if (entry_ec || std::filesystem::is_symlink(entry_status) ||
+          !std::filesystem::is_directory(entry_status))
+        continue;
+      candidates.push_back(entry.path());
+    }
+    if (ec) {
+      if (error != nullptr)
+        *error = "plugins: cannot read " + dir + ": " + ec.message();
+      return false;
+    }
     std::sort(candidates.begin(), candidates.end());
+  }
+  std::vector<std::filesystem::path> trusted_mod_keys;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    trusted_mod_keys = impl_->trusted_mod_keys;
   }
 
   struct Candidate {
@@ -3560,8 +3765,14 @@ bool Host::load_directory(const std::string& dir, std::string* error) {
     }
   }
   for (const std::filesystem::path& candidate : candidates) {
-    if (!std::filesystem::is_regular_file(candidate / kManifestName, ec))
-      continue;
+    {
+      std::error_code manifest_ec;
+      const auto manifest_status =
+          std::filesystem::symlink_status(candidate / kManifestName, manifest_ec);
+      if (manifest_ec || !std::filesystem::is_regular_file(manifest_status) ||
+          std::filesystem::is_symlink(manifest_status))
+        continue;
+    }
     Manifest manifest;
     std::string why;
     if (!read_manifest(candidate / kManifestName, &manifest, &why)) {
@@ -3576,7 +3787,7 @@ bool Host::load_directory(const std::string& dir, std::string* error) {
       continue;
     }
     SealedPluginInfo sealed;
-    if (!read_sealed_info(candidate, &manifest, &sealed, &why)) {
+    if (!read_sealed_info(candidate, &manifest, &sealed, &why, trusted_mod_keys)) {
       mc::log::error("plugins: ", manifest.name, ": ", why);
       ++impl_->failed;
       continue;
@@ -4064,8 +4275,14 @@ void Host::Impl::reload_one(const std::string& name) {
                    " but this engine is ABI ", PMC_PLUGIN_ABI_VERSION);
     return;
   }
+  std::vector<std::filesystem::path> trusted_mod_keys;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    trusted_mod_keys = this->trusted_mod_keys;
+  }
   SealedPluginInfo sealed_info;
-  if (!read_sealed_info(std::filesystem::path(dir), &manifest, &sealed_info, &why)) {
+  if (!read_sealed_info(std::filesystem::path(dir), &manifest, &sealed_info, &why,
+                        trusted_mod_keys)) {
     mc::log::error("plugins: reload ", name, " failed: ", why);
     return;
   }
@@ -4128,8 +4345,10 @@ void Host::Impl::reload_one(const std::string& name) {
       }
     }
   }
-  if (resolve_library(std::filesystem::path(dir), manifest.library).empty()) {
-    mc::log::error("plugins: reload ", name, " failed: cannot find module ", manifest.library);
+  std::string resolve_why;
+  if (resolve_library(std::filesystem::path(dir), manifest.library, &resolve_why).empty()) {
+    mc::log::error("plugins: reload ", name, " failed: ",
+                   resolve_why.empty() ? "cannot find module " + manifest.library : resolve_why);
     return;
   }
   ConfigValues config;
@@ -4137,30 +4356,12 @@ void Host::Impl::reload_one(const std::string& name) {
     mc::log::error("plugins: reload ", name, " failed: ", why);
     return;
   }
-  // Use a distinct module path even when the binary on disk has the same
-  // filename. dlopen/LoadLibrary otherwise reuse the still-mapped old image.
-  // Keep it beside the original for libraries with relative dependencies.
-  const auto source = resolve_library(std::filesystem::path(dir), manifest.library);
-  static std::atomic<uint64_t> replacement_id{0};
-  std::filesystem::path staged;
-  std::error_code copy_ec;
-  for (int attempt = 0; attempt < 32; ++attempt) {
-    staged = source.parent_path() / (".pmc-reload-" +
-        std::to_string(replacement_id.fetch_add(1)) + source.extension().string());
-    if (std::filesystem::copy_file(source, staged, std::filesystem::copy_options::none, copy_ec))
-      break;
-    if (copy_ec != std::errc::file_exists)
-      break;
-  }
-  if (copy_ec) {
-    mc::log::error("plugins: reload ", name, " failed: cannot stage module: ", copy_ec.message());
-    return;
-  }
+  // load_one re-reads the module without following symlinks, verifies the
+  // sealed content digest when present, and stages a unique private copy for
+  // the new image so dlopen/LoadLibrary never reuse the still-mapped old one.
   LoadedPlugin* loaded =
-      load_one(std::filesystem::path(dir), manifest, original, staged, &sealed_info);
+      load_one(std::filesystem::path(dir), manifest, original, {}, &sealed_info);
   if (loaded == nullptr) {
-    std::error_code remove_ec;
-    std::filesystem::remove(staged, remove_ec);
     mc::log::error("plugins: reload ", name, " failed: the module did not load");
     return;
   }

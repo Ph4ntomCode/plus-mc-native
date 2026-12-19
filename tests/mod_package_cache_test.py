@@ -396,6 +396,26 @@ def main():
         assert not leftovers(old), leftovers(old)
         print("PASS D5 transactional extraction fault injection")
 
+        # D5b: an interrupted directory-cache replacement leaves
+        # `<destination>.previous-.../package` (a directory) with the
+        # destination missing. The next extract restores that directory backup
+        # and preserves its private data instead of orphaning it.
+        recover = root / "recover" / "entry"
+        run([cli, "extract", package, "--out", recover, "--key", public], expect=0)
+        (recover / "data").mkdir()
+        (recover / "data" / "state.bin").write_bytes(b"recovered-state")
+        backup_package = recover.parent / "entry.previous-9001-0" / "package"
+        backup_package.parent.mkdir()
+        recover.rename(backup_package)
+        output = run([cli, "extract", package, "--out", recover, "--key", public,
+                      "--replace", "--preserve-data"], expect=0).stdout
+        assert "status: extracted" in output, output
+        assert marker(recover)["id"] == "org.test.package", marker(recover)
+        assert (recover / "data" / "state.bin").read_bytes() == b"recovered-state"
+        assert not backup_package.parent.exists(), "directory recovery left backup behind"
+        assert not leftovers(recover), leftovers(recover)
+        print("PASS interrupted directory-backup recovery")
+
     print("PASS mod package cache/path policy tests")
     return 0
 

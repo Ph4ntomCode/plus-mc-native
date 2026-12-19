@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -423,6 +424,12 @@ public:
   // and queue the write for the target's session, so Ok means accepted.
   void set_player_state(PlayerGamemodeSetter gamemode, PlayerHealthSetter health,
                         PlayerFoodSetter food);
+
+  // Trusted Ed25519 author public keys (PEM, raw 32-byte, or 64 hex chars)
+  // used to authenticate sealed .pmcmod packages on load and reload. Empty
+  // means every sealed package is refused; development plugins still load
+  // when no modifier/marker metadata is present.
+  void set_trusted_mod_keys(std::vector<std::filesystem::path> keys);
 
 private:
   std::unique_ptr<Impl> impl_;

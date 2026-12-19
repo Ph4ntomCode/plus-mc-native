@@ -2333,6 +2333,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  mc::plugins::host().set_trusted_mod_keys(cfg.mod_keys);
   if (!cfg.plugins_dir.empty()) {
     std::string plugin_error;
     if (!mc::plugins::host().load_directory(cfg.plugins_dir.string(), &plugin_error)) {

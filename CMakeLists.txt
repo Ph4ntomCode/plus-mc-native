@@ -142,6 +142,8 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(plusmc-modapi PRIVATE -Wall -Wextra)
 endif()
+# plugin_host calls the package verifier during sealed load/reload.
+target_link_libraries(plusmc-core PUBLIC plusmc-modapi)
 
 add_executable(plusmc-mod tools/plusmc_mod.cpp)
 target_link_libraries(plusmc-mod PRIVATE plusmc-modapi)

@@ -758,6 +758,26 @@ bool tree_matches_snapshot(const fs::path& root, const ZipArchive& zip, const Ve
     return false;
   std::set<fs::path> expected_files;
   expected_files.insert((root / kVerifiedMarkerName).lexically_normal());
+  // Extracted packages retain the exact verified archive bytes so load/reload
+  // can re-verify the signature and bind the marker's archive digest rather
+  // than trusting the marker on its own.
+  const fs::path retained_archive = (root / ".plusmc-archive").lexically_normal();
+  {
+    detail::PortablePathStatus archive_status;
+    if (!detail::portable_path_status(retained_archive, &archive_status, ec) || ec ||
+        !archive_status.regular || archive_status.symlink) {
+      *error = "extracted package archive is missing or not a regular file";
+      return false;
+    }
+    std::vector<uint8_t> archive_bytes;
+    if (!read_file(retained_archive, &archive_bytes, error))
+      return false;
+    if (archive_bytes != zip.bytes()) {
+      *error = "extracted package archive does not match the verified snapshot";
+      return false;
+    }
+    expected_files.insert(retained_archive);
+  }
   for (const ZipEntry& entry : zip.entries()) {
     if (entry.name.empty() || entry.name.back() == '/')
       continue;
@@ -1402,6 +1422,50 @@ VerifyReport verify_package(const fs::path& path, const VerifyOptions& options,
   return verify_package_snapshot(path, options, nullptr, client_archive);
 }
 
+bool verify_extracted_package(const fs::path& directory, const VerifyOptions& options,
+                              VerifyReport* report, std::string* error,
+                              std::string* runtime_manifest) {
+  const auto fail = [&](std::string message) {
+    if (error != nullptr)
+      *error = std::move(message);
+    return false;
+  };
+  if (report == nullptr)
+    return fail("missing verification report destination");
+  std::error_code ec;
+  detail::PortablePathStatus directory_status;
+  if (!detail::portable_path_status(directory, &directory_status, ec) || ec ||
+      !directory_status.directory || directory_status.symlink)
+    return fail("extracted package is not a regular directory");
+  const fs::path archive = directory / ".plusmc-archive";
+  detail::PortablePathStatus archive_status;
+  if (!detail::portable_path_status(archive, &archive_status, ec) || ec ||
+      !archive_status.regular || archive_status.symlink)
+    return fail("extracted package archive is missing or not a regular file");
+  ZipArchive zip;
+  VerifyReport verified = verify_package_snapshot(archive, options, &zip);
+  if (!verified.ready)
+    return fail(verified.reason.empty() ? "extracted package verification failed"
+                                        : verified.reason);
+  if (verified.signature != "signed")
+    return fail("sealed package is not signed");
+  std::string why;
+  if (!tree_matches_snapshot(directory, zip, verified, true, &why))
+    return fail(why);
+  if (runtime_manifest != nullptr) {
+    const ZipEntry* entry = zip.find("+mc-plugin.toml");
+    if (entry == nullptr)
+      return fail("extracted package has no +mc-plugin.toml");
+    std::vector<uint8_t> bytes;
+    std::string read_error;
+    if (!zip.read(*entry, &bytes, &read_error))
+      return fail(read_error);
+    runtime_manifest->assign(bytes.begin(), bytes.end());
+  }
+  *report = std::move(verified);
+  return true;
+}
+
 std::string check_catalog_configuration(const VerifyOptions& options) {
   ParsedCatalog catalog;
   bool configured = false;
@@ -1484,6 +1548,7 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
       if (!marked(root, hash) || !regular(archive))
         return fail("invalid installed package");
       expected.insert(root / ".plusmc-installed");
+      expected.insert(root / kVerifiedMarkerName);
       expected.insert(archive);
       ZipArchive zip;
       auto client_policy = options;
@@ -1491,6 +1556,9 @@ bool verify_profile(const fs::path& directory, const std::string& revision,
       auto report = verify_package_snapshot(archive, client_policy, &zip);
       if (!report.ready || report.signature != "signed" || report.archive_sha256 != hash)
         return fail(report.reason.empty() ? "installed archive mismatch" : report.reason);
+      std::string marker_error;
+      if (!marker_file_matches(root, report, &marker_error))
+        return fail(marker_error);
       for (const auto& entry : zip.entries()) {
         if (ends_with(entry.name, "/"))
           continue;
@@ -1792,6 +1860,15 @@ ExtractReport extract_package(const fs::path& path, const fs::path& destination,
         detail::portable_remove_all(temporary, ec);
         return report;
       }
+    }
+    // Retain the exact verified archive snapshot inside the extracted tree so
+    // load/reload can cryptographically re-verify signature and content binding.
+    const fs::path retained_archive = temporary / ".plusmc-archive";
+    if (!detail::portable_write_file(retained_archive, zip.bytes().data(), zip.bytes().size(),
+                                     ec)) {
+      report.error = "cannot write " + retained_archive.string() + ": " + ec.message();
+      detail::portable_remove_all(temporary, ec);
+      return report;
     }
 
     if (options.test_hook == "extract") {

@@ -880,7 +880,8 @@ private:
 };
 
 // Recover a package interrupted between backing up the old install and moving
-// the staged tree into place. Called with the per-destination lock held.
+// the staged tree into place. File archive backups and directory cache backups
+// are both handled. Called with the per-destination lock held.
 inline bool recover_interrupted_install(const std::filesystem::path& destination,
                                         std::string* error) {
   namespace fs = std::filesystem;
@@ -910,8 +911,12 @@ inline bool recover_interrupted_install(const std::filesystem::path& destination
       continue;
     PortablePathStatus package_status;
     std::error_code package_ec;
-    if (portable_path_status(entry.path / "package", &package_status, package_ec) &&
-        package_status.regular)
+    if (!portable_path_status(entry.path / "package", &package_status, package_ec) ||
+        package_ec || !package_status.exists || package_status.symlink)
+      continue;
+    // File archives back up one regular file; directory caches back up a
+    // directory tree. Both are restorable previous packages.
+    if (package_status.regular || package_status.directory)
       backups.push_back(entry.path);
   }
   if (backups.empty())
