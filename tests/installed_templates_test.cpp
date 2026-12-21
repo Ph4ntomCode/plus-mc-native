@@ -636,6 +636,29 @@ void concurrent_null_error_tests() {
   const fs::path mismatch_path = write_install(root, "mismatch", good.bytes, "deadbeef");
   const fs::path missing_path = root / "versions" / "missing" / "missing.jar";
 
+  auto run_once = [&](int thread, int iteration) {
+    mc::content::InstalledJar jar;
+    std::vector<std::uint8_t> out;
+    const int mode = (iteration + thread) % 5;
+    if (mode == 0) {
+      return jar.open(valid_path, nullptr, valid_digest) && jar.index_id == "test-index" &&
+             jar.index_digest == "0123456789abcdef0123456789abcdef01234567" &&
+             jar.names().size() == 2 && jar.read("data/a.txt", &out) && out == plain &&
+             jar.read("data/b.bin", &out) && out == plain;
+    }
+    if (mode == 1)
+      return jar.open(valid_path, nullptr) && jar.read("data/b.bin", &out) && out == plain;
+    out = {9};
+    if (mode == 2)
+      return !jar.open(corrupt_path, nullptr, corrupt_digest) && jar.names().empty() &&
+             jar.index_id.empty() && !jar.read("data/a.txt", &out) && out.empty();
+    if (mode == 3)
+      return !jar.open(mismatch_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
+             !jar.read("data/a.txt", &out) && out.empty();
+    return !jar.open(missing_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
+           !jar.read("data/a.txt", &out) && out.empty();
+  };
+
   auto run_workload = [&](int thread_count, int iterations) {
     std::atomic<int> ready{0};
     std::atomic<bool> go{false};
@@ -648,31 +671,7 @@ void concurrent_null_error_tests() {
         while (!go.load(std::memory_order_acquire))
           std::this_thread::yield();
         for (int n = 0; n < iterations; ++n) {
-          mc::content::InstalledJar jar;
-          std::vector<std::uint8_t> out;
-          const int mode = (n + t) % 5;
-          bool ok = false;
-          if (mode == 0) {
-            ok = jar.open(valid_path, nullptr, valid_digest) && jar.index_id == "test-index" &&
-                 jar.index_digest == "0123456789abcdef0123456789abcdef01234567" &&
-                 jar.names().size() == 2 && jar.read("data/a.txt", &out) && out == plain &&
-                 jar.read("data/b.bin", &out) && out == plain;
-          } else if (mode == 1) {
-            ok = jar.open(valid_path, nullptr) && jar.read("data/b.bin", &out) && out == plain;
-          } else if (mode == 2) {
-            out = {9};
-            ok = !jar.open(corrupt_path, nullptr, corrupt_digest) && jar.names().empty() &&
-                 jar.index_id.empty() && !jar.read("data/a.txt", &out) && out.empty();
-          } else if (mode == 3) {
-            out = {9};
-            ok = !jar.open(mismatch_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
-                 !jar.read("data/a.txt", &out) && out.empty();
-          } else {
-            out = {9};
-            ok = !jar.open(missing_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
-                 !jar.read("data/a.txt", &out) && out.empty();
-          }
-          if (!ok)
+          if (!run_once(t, n))
             bad.fetch_add(1, std::memory_order_relaxed);
         }
       });
@@ -686,14 +685,33 @@ void concurrent_null_error_tests() {
   };
 
   CHECK(run_workload(2, 5) == 0);
-  const int handles_before = open_handle_count();
   const int bad = run_workload(8, 200);
-  const int handles_after = open_handle_count();
   if (bad != 0)
     std::fprintf(stderr, "concurrent null-error workload: %d failure(s)\n", bad);
   CHECK(bad == 0);
-  if (handles_before >= 0)
+
+  // Measure handle release on the calling thread. Worker-thread creation and
+  // teardown perturbs process-wide handle counts on Windows independently of
+  // the handles InstalledJar opens for archives and profiles.
+  int serial_bad = 0;
+  for (int n = 0; n < 25; ++n) {
+    if (!run_once(0, n))
+      ++serial_bad;
+  }
+  CHECK(serial_bad == 0);
+  const int handles_before = open_handle_count();
+  serial_bad = 0;
+  for (int n = 0; n < 200; ++n) {
+    if (!run_once(0, n))
+      ++serial_bad;
+  }
+  const int handles_after = open_handle_count();
+  CHECK(serial_bad == 0);
+  if (handles_before >= 0) {
+    if (handles_after != handles_before)
+      std::fprintf(stderr, "open handle count changed: %d -> %d\n", handles_before, handles_after);
     CHECK(handles_after == handles_before);
+  }
   fs::remove_all(root, ec);
 }
 
