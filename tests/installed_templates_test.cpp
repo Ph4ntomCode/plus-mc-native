@@ -690,27 +690,41 @@ void concurrent_null_error_tests() {
     std::fprintf(stderr, "concurrent null-error workload: %d failure(s)\n", bad);
   CHECK(bad == 0);
 
-  // Measure handle release on the calling thread. Worker-thread creation and
-  // teardown perturbs process-wide handle counts on Windows independently of
-  // the handles InstalledJar opens for archives and profiles.
-  int serial_bad = 0;
-  for (int n = 0; n < 25; ++n) {
-    if (!run_once(0, n))
-      ++serial_bad;
-  }
-  CHECK(serial_bad == 0);
-  const int handles_before = open_handle_count();
-  serial_bad = 0;
-  for (int n = 0; n < 200; ++n) {
-    if (!run_once(0, n))
-      ++serial_bad;
-  }
-  const int handles_after = open_handle_count();
-  CHECK(serial_bad == 0);
-  if (handles_before >= 0) {
-    if (handles_after != handles_before)
-      std::fprintf(stderr, "open handle count changed: %d -> %d\n", handles_before, handles_after);
-    CHECK(handles_after == handles_before);
+  // Measure handle release around repeated open/read operations while one
+  // jar stays alive. This exercises both successful archive replacement and
+  // failed opens that must close their handles while preserving the previous
+  // archive. Keeping the jar alive also avoids counting MinGW libstdc++'s
+  // leaked winpthreads rwlock handles in std::shared_mutex destruction.
+  {
+    mc::content::InstalledJar jar;
+    std::vector<std::uint8_t> out;
+    CHECK(jar.open(valid_path, nullptr, valid_digest));
+    CHECK(jar.read("data/b.bin", &out) && out == plain);
+    const int handles_before = open_handle_count();
+    int serial_bad = 0;
+    for (int n = 0; n < 200; ++n) {
+      bool ok = false;
+      if (n % 4 == 0)
+        ok = jar.open(valid_path, nullptr);
+      else if (n % 4 == 1)
+        ok = !jar.open(corrupt_path, nullptr, corrupt_digest);
+      else if (n % 4 == 2)
+        ok = !jar.open(mismatch_path, nullptr);
+      else
+        ok = !jar.open(missing_path, nullptr);
+      out = {9};
+      if (!ok || jar.index_id != "test-index" || jar.names().size() != 2 ||
+          !jar.read("data/b.bin", &out) || out != plain)
+        ++serial_bad;
+    }
+    const int handles_after = open_handle_count();
+    CHECK(serial_bad == 0);
+    if (handles_before >= 0) {
+      if (handles_after != handles_before)
+        std::fprintf(stderr, "open handle count changed: %d -> %d\n", handles_before,
+                     handles_after);
+      CHECK(handles_after == handles_before);
+    }
   }
   fs::remove_all(root, ec);
 }
