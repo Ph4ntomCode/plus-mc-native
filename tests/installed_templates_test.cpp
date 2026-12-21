@@ -293,6 +293,19 @@ void adversarial_tests() {
     CHECK(jar.read("data/b.bin", &out) && out == plain);
   }
 
+  // Longest valid EOCD comment (65535 bytes) must still be found by the
+  // bounded tail scan.
+  {
+    const Built longest = build_zip(good_specs, std::string(65535, 'x'));
+    mc::content::InstalledJar jar;
+    std::string error;
+    const fs::path path = write_install(root, "longcomment", longest.bytes);
+    CHECK(jar.open(path, &error, sha1_of(longest.bytes)));
+    CHECK(jar.names().size() == 4);
+    std::vector<std::uint8_t> out;
+    CHECK(jar.read("data/b.bin", &out) && out == plain);
+  }
+
   // Profile digest mismatch / wrong expected digest.
   {
     mc::content::InstalledJar jar;
@@ -537,17 +550,20 @@ void adversarial_tests() {
     std::vector<std::uint8_t> out = {9};
     CHECK(!jar.read("data/a.txt", &out) && out.empty());
   }
-  // Concurrent readers while another thread reopens a different valid archive.
+  // Concurrent readers while the writer reopens two valid archives.
   {
     mc::content::InstalledJar jar;
-    const fs::path path = write_install(root, "concurrent", good.bytes);
+    const fs::path path_a = write_install(root, "concurrent-a", good.bytes);
+    const fs::path path_b = write_install(root, "concurrent-b", good.bytes);
+    const std::string digest = sha1_of(good.bytes);
     std::string error;
-    CHECK(jar.open(path, &error, sha1_of(good.bytes)));
+    CHECK(jar.open(path_a, &error, digest));
+    std::atomic<bool> writing{true};
     std::atomic<int> bad{0};
     std::vector<std::thread> threads;
     for (int i = 0; i < 4; ++i) {
       threads.emplace_back([&]() {
-        for (int n = 0; n < 50; ++n) {
+        while (writing.load(std::memory_order_relaxed)) {
           std::vector<std::uint8_t> out;
           if (!jar.read("data/b.bin", &out) || out != plain)
             bad.fetch_add(1);
@@ -555,9 +571,17 @@ void adversarial_tests() {
       });
     }
     // `names()` is not called concurrently with open; reads are.
+    for (int n = 0; n < 60; ++n) {
+      std::string open_error;
+      if (!jar.open((n % 2 == 0) ? path_b : path_a, &open_error, digest))
+        bad.fetch_add(1);
+    }
+    writing.store(false, std::memory_order_relaxed);
     for (std::thread& t : threads)
       t.join();
     CHECK(bad.load() == 0);
+    std::vector<std::uint8_t> out;
+    CHECK(jar.read("data/b.bin", &out) && out == plain);
   }
   fs::remove_all(root, ec);
 }

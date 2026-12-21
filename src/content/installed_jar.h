@@ -113,6 +113,65 @@ inline void close_native_file(NativeFile file) {
 }
 #endif
 
+class NativeFileGuard {
+public:
+  explicit NativeFileGuard(NativeFile file = invalid_native_file()) : file_(file) {}
+  ~NativeFileGuard() {
+    reset();
+  }
+  NativeFileGuard(const NativeFileGuard&) = delete;
+  NativeFileGuard& operator=(const NativeFileGuard&) = delete;
+  NativeFileGuard(NativeFileGuard&& other) noexcept : file_(other.release()) {}
+  NativeFileGuard& operator=(NativeFileGuard&& other) noexcept {
+    if (this != &other)
+      reset(other.release());
+    return *this;
+  }
+  NativeFile get() const {
+    return file_;
+  }
+  bool valid() const {
+    return valid_native_file(file_);
+  }
+  NativeFile release() {
+    const NativeFile file = file_;
+    file_ = invalid_native_file();
+    return file;
+  }
+  void reset(NativeFile file = invalid_native_file()) {
+    if (valid_native_file(file_))
+      close_native_file(file_);
+    file_ = file;
+  }
+
+private:
+  NativeFile file_;
+};
+
+#if defined(_WIN32)
+struct ThreadReadEvent {
+  HANDLE handle = nullptr;
+  ~ThreadReadEvent() {
+    if (handle != nullptr)
+      CloseHandle(handle);
+  }
+  bool prepare() {
+    if (handle == nullptr && (handle = CreateEventW(nullptr, FALSE, FALSE, nullptr)) == nullptr)
+      return false;
+    if (ResetEvent(handle) != 0)
+      return true;
+    CloseHandle(handle);
+    handle = nullptr;
+    return false;
+  }
+};
+
+inline ThreadReadEvent& thread_read_event() {
+  thread_local ThreadReadEvent event;
+  return event;
+}
+#endif
+
 inline std::uint32_t rotl32(std::uint32_t value, int bits) {
   return (value << bits) | (value >> (32 - bits));
 }
@@ -306,20 +365,17 @@ public:
       return false;
     }
 
-    const detail::NativeFile fd = detail::open_read_only(path);
-    if (!detail::valid_native_file(fd)) {
+    detail::NativeFileGuard fd(detail::open_read_only(path));
+    if (!fd.valid()) {
       *error = "cannot read " + path.string();
       return false;
     }
-    auto close_fd = [&]() { detail::close_native_file(fd); };
     FileIdentity identity;
-    if (!identity_of(fd, &identity)) {
-      close_fd();
+    if (!identity_of(fd.get(), &identity)) {
       *error = "cannot stat " + path.string();
       return false;
     }
     if (identity.size < 22 || identity.size > kMaxArchiveBytes) {
-      close_fd();
       *error = "not a zip archive: " + path.string();
       return false;
     }
@@ -331,8 +387,7 @@ public:
     std::array<std::uint8_t, 64 * 1024> hash_buf{};
     while (pos < identity.size) {
       const std::uint64_t want = std::min<std::uint64_t>(hash_buf.size(), identity.size - pos);
-      if (!pread_exact(fd, pos, hash_buf.data(), static_cast<std::size_t>(want))) {
-        close_fd();
+      if (!pread_exact(fd.get(), pos, hash_buf.data(), static_cast<std::size_t>(want))) {
         *error = "short read on " + path.string();
         return false;
       }
@@ -346,7 +401,6 @@ public:
     try {
       std::ifstream stream(profile);
       if (!stream) {
-        close_fd();
         *error = "missing or invalid installed Minecraft profile " + profile.string();
         return false;
       }
@@ -355,7 +409,6 @@ public:
       const auto& digest = doc.at("downloads").at("client").at("sha1");
       if (!digest.is_string() || (!expected.empty() && digest.as_string() != expected) ||
           digest.as_string() != computed) {
-        close_fd();
         *error = "installed client jar disagrees with " + profile.string();
         return false;
       }
@@ -363,28 +416,26 @@ public:
       profile_id = index.at("id").as_string();
       profile_digest = index.at("sha1").as_string();
       if (profile_id.empty() || profile_digest.size() != 40) {
-        close_fd();
         *error = "missing asset index metadata in " + profile.string();
         return false;
       }
     } catch (const std::exception&) {
-      close_fd();
       *error = "missing or invalid installed Minecraft profile " + profile.string();
       return false;
     }
 
     auto archive = std::make_shared<Archive>();
-    archive->fd = fd;
+    archive->fd = fd.release();
     archive->identity = identity;
     archive->size = identity.size;
     std::string parse_error;
     if (!parse_archive(*archive, &parse_error, skip_unsafe_names, skipped_unsafe)) {
-      // `archive` owns fd and closes it on destruction.
+      // `archive` owns the handle and closes it on destruction.
       *error = parse_error.empty() ? "invalid zip archive: " + path.string() : parse_error;
       return false;
     }
     FileIdentity after;
-    if (!identity_of(fd, &after) || !(after == identity)) {
+    if (!identity_of(archive->fd, &after) || !(after == identity)) {
       *error = "archive changed while opening: " + path.string();
       return false;
     }
@@ -478,24 +529,20 @@ private:
 
   static bool pread_exact(detail::NativeFile fd, std::uint64_t offset, void* dst,
                           std::size_t size) {
+    if (size == 0)
+      return true;
 #if defined(_WIN32)
     auto* bytes = static_cast<std::uint8_t*>(dst);
     std::size_t done = 0;
-    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (event == nullptr)
-      return false;
-    struct EventGuard {
-      HANDLE handle;
-      ~EventGuard() {
-        CloseHandle(handle);
-      }
-    } guard{event};
+    auto& event = detail::thread_read_event();
     while (done < size) {
       const std::uint64_t position = offset + done;
       if (position > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
         return false;
+      if (!event.prepare())
+        return false;
       OVERLAPPED overlapped{};
-      overlapped.hEvent = event;
+      overlapped.hEvent = event.handle;
       overlapped.Offset = static_cast<DWORD>(position & 0xFFFFFFFFull);
       overlapped.OffsetHigh = static_cast<DWORD>(position >> 32);
       const DWORD want = static_cast<DWORD>(
@@ -536,15 +583,18 @@ private:
                             std::vector<std::string>* skipped_unsafe = nullptr) {
     const std::uint64_t size = archive.size;
     const std::uint64_t search_floor = size > 22 + 65535 ? size - 22 - 65535 : 0;
+    std::vector<std::uint8_t> search(static_cast<std::size_t>(size - search_floor));
+    if (!pread_exact(archive.fd, search_floor, search.data(), search.size())) {
+      *error = "short read on zip archive";
+      return false;
+    }
     std::uint64_t eocd = 0;
     bool found = false;
-    std::array<std::uint8_t, 22> tail{};
-    for (std::uint64_t candidate = size - 22 + 1; candidate-- > search_floor;) {
-      if (!pread_exact(archive.fd, candidate, tail.data(), tail.size()))
+    for (std::size_t pos = search.size() - 22 + 1; pos-- > 0;) {
+      if (rd32(search.data() + pos) != 0x06054b50u)
         continue;
-      if (rd32(tail.data()) != 0x06054b50u)
-        continue;
-      const std::uint16_t comment_len = rd16(tail.data() + 20);
+      const std::uint16_t comment_len = rd16(search.data() + pos + 20);
+      const std::uint64_t candidate = search_floor + pos;
       if (candidate + 22 + comment_len != size)
         continue; // trailing bytes or comment length disagreement
       eocd = candidate;
@@ -565,12 +615,13 @@ private:
         return false;
       }
     }
-    const std::uint16_t disk = rd16(tail.data() + 4);
-    const std::uint16_t cd_disk = rd16(tail.data() + 6);
-    const std::uint16_t disk_entries = rd16(tail.data() + 8);
-    const std::uint16_t total_entries = rd16(tail.data() + 10);
-    const std::uint32_t cd_size = rd32(tail.data() + 12);
-    const std::uint32_t cd_offset = rd32(tail.data() + 16);
+    const std::uint8_t* tail = search.data() + static_cast<std::size_t>(eocd - search_floor);
+    const std::uint16_t disk = rd16(tail + 4);
+    const std::uint16_t cd_disk = rd16(tail + 6);
+    const std::uint16_t disk_entries = rd16(tail + 8);
+    const std::uint16_t total_entries = rd16(tail + 10);
+    const std::uint32_t cd_size = rd32(tail + 12);
+    const std::uint32_t cd_offset = rd32(tail + 16);
     if (disk != 0 || cd_disk != 0 || disk_entries != total_entries) {
       *error = "multi-disk zip archives are not supported";
       return false;
@@ -601,7 +652,6 @@ private:
     struct Physical {
       std::uint64_t begin = 0;
       std::uint64_t end = 0;
-      std::string name;
     };
     std::vector<Physical> physical;
     physical.reserve(total_entries);
@@ -679,9 +729,8 @@ private:
       ZipEntry validated;
       if (!validate_local(archive, name, entry, &validated, error))
         return false;
-      physical.push_back({validated.offset,
-                          validated.data_offset + validated.compressed + validated.descriptor_size,
-                          name});
+      physical.push_back({validated.offset, validated.data_offset + validated.compressed +
+                                                validated.descriptor_size});
       if (!safe) {
         // Asset-cache callers validate and skip unsafe names themselves; the
         // physical range is still recorded so hidden-gap checks stay exact.
@@ -758,17 +807,18 @@ private:
       *error = "zip local header fields overrun archive";
       return false;
     }
-    std::vector<std::uint8_t> variable(static_cast<std::size_t>(name_len + extra_len));
+    thread_local std::vector<std::uint8_t> variable;
+    variable.resize(static_cast<std::size_t>(name_len + extra_len));
     if (!variable.empty() &&
         !pread_exact(archive.fd, central.offset + 30, variable.data(), variable.size())) {
       *error = "short read on zip local header";
       return false;
     }
-    if (std::memcmp(variable.data(), name.data(), name.size()) != 0) {
+    if (name_len != 0 && std::memcmp(variable.data(), name.data(), name.size()) != 0) {
       *error = "zip local name disagrees with central directory";
       return false;
     }
-    if (!detail::zip_extra_valid(variable.data() + name_len, extra_len)) {
+    if (extra_len != 0 && !detail::zip_extra_valid(variable.data() + name_len, extra_len)) {
       *error = "invalid or zip64 local extra field";
       return false;
     }
@@ -889,7 +939,7 @@ private:
       }
     } guard{&stream};
 
-    std::array<std::uint8_t, 64 * 1024> input{};
+    std::array<std::uint8_t, 64 * 1024> input;
     std::uint8_t overflow = 0;
     std::uint64_t fed = 0;
     bool ok = false;
