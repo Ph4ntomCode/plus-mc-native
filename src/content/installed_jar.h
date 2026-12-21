@@ -348,10 +348,9 @@ public:
   // must carry (empty accepts the profile's digest).
   bool open(const fs::path& path, std::string* error, std::string_view expected = {},
             bool skip_unsafe_names = false, std::vector<std::string>* skipped_unsafe = nullptr) {
-    if (error == nullptr) {
-      static std::string discard;
+    std::string discard;
+    if (error == nullptr)
       error = &discard;
-    }
     error->clear();
     // Bind the exact path to an installed launcher's profile before reading.
     fs::path profile = path;

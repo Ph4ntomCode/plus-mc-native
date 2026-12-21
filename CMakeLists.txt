@@ -1795,6 +1795,8 @@ if(BUILD_TESTING)
   set_tests_properties(installed-templates PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME installed-templates-adversarial
            COMMAND plusmc-installed-templates-test --adversarial)
+  add_test(NAME installed-templates-concurrent
+           COMMAND plusmc-installed-templates-test --concurrent)
   add_test(NAME installed-templates-cache
            COMMAND plusmc-installed-templates-test --cache)
   set_tests_properties(installed-templates-cache PROPERTIES SKIP_RETURN_CODE 77)

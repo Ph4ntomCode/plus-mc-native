@@ -241,6 +241,31 @@ bool open_bytes(mc::content::InstalledJar& jar, const fs::path& root, const std:
                   pass_expected ? std::string_view(sha1_of(bytes)) : std::string_view());
 }
 
+int count_directory_entries(const char* path) {
+  std::error_code ec;
+  int count = 0;
+  std::filesystem::directory_iterator it(path, ec);
+  std::filesystem::directory_iterator end;
+  while (!ec && it != end) {
+    ++count;
+    it.increment(ec);
+  }
+  return ec ? -1 : count;
+}
+
+int open_handle_count() {
+#if defined(_WIN32)
+  DWORD count = 0;
+  return GetProcessHandleCount(GetCurrentProcess(), &count) ? static_cast<int>(count) : -1;
+#elif defined(__APPLE__)
+  return count_directory_entries("/dev/fd");
+#elif defined(__linux__)
+  return count_directory_entries("/proc/self/fd");
+#else
+  return -1;
+#endif
+}
+
 void adversarial_tests() {
   const fs::path root = fs::temp_directory_path() / "plusmc-installed-jar-test";
   std::error_code ec;
@@ -586,6 +611,92 @@ void adversarial_tests() {
   fs::remove_all(root, ec);
 }
 
+void concurrent_null_error_tests() {
+  const fs::path root = fs::temp_directory_path() / "plusmc-installed-jar-concurrent-test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  fs::create_directories(root);
+
+  const std::vector<std::uint8_t> plain = {'h', 'e', 'l', 'l', 'o', ' ', 'j', 'a', 'r'};
+  EntrySpec stored;
+  stored.name = "data/a.txt";
+  stored.data = plain;
+  EntrySpec deflated;
+  deflated.name = "data/b.bin";
+  deflated.data = plain;
+  deflated.method = 8;
+  const Built good = build_zip({stored, deflated}, "concurrent");
+  const std::string valid_digest = sha1_of(good.bytes);
+  const fs::path valid_path = write_install(root, "valid", good.bytes);
+
+  std::vector<std::uint8_t> corrupt = good.bytes;
+  corrupt.push_back(0);
+  const std::string corrupt_digest = sha1_of(corrupt);
+  const fs::path corrupt_path = write_install(root, "corrupt", corrupt);
+  const fs::path mismatch_path = write_install(root, "mismatch", good.bytes, "deadbeef");
+  const fs::path missing_path = root / "versions" / "missing" / "missing.jar";
+
+  auto run_workload = [&](int thread_count, int iterations) {
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+    std::atomic<int> bad{0};
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<std::size_t>(thread_count));
+    for (int t = 0; t < thread_count; ++t) {
+      threads.emplace_back([&, t]() {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!go.load(std::memory_order_acquire))
+          std::this_thread::yield();
+        for (int n = 0; n < iterations; ++n) {
+          mc::content::InstalledJar jar;
+          std::vector<std::uint8_t> out;
+          const int mode = (n + t) % 5;
+          bool ok = false;
+          if (mode == 0) {
+            ok = jar.open(valid_path, nullptr, valid_digest) && jar.index_id == "test-index" &&
+                 jar.index_digest == "0123456789abcdef0123456789abcdef01234567" &&
+                 jar.names().size() == 2 && jar.read("data/a.txt", &out) && out == plain &&
+                 jar.read("data/b.bin", &out) && out == plain;
+          } else if (mode == 1) {
+            ok = jar.open(valid_path, nullptr) && jar.read("data/b.bin", &out) && out == plain;
+          } else if (mode == 2) {
+            out = {9};
+            ok = !jar.open(corrupt_path, nullptr, corrupt_digest) && jar.names().empty() &&
+                 jar.index_id.empty() && !jar.read("data/a.txt", &out) && out.empty();
+          } else if (mode == 3) {
+            out = {9};
+            ok = !jar.open(mismatch_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
+                 !jar.read("data/a.txt", &out) && out.empty();
+          } else {
+            out = {9};
+            ok = !jar.open(missing_path, nullptr) && jar.names().empty() && jar.index_id.empty() &&
+                 !jar.read("data/a.txt", &out) && out.empty();
+          }
+          if (!ok)
+            bad.fetch_add(1, std::memory_order_relaxed);
+        }
+      });
+    }
+    while (ready.load(std::memory_order_acquire) != thread_count)
+      std::this_thread::yield();
+    go.store(true, std::memory_order_release);
+    for (std::thread& thread : threads)
+      thread.join();
+    return bad.load(std::memory_order_relaxed);
+  };
+
+  CHECK(run_workload(2, 5) == 0);
+  const int handles_before = open_handle_count();
+  const int bad = run_workload(8, 200);
+  const int handles_after = open_handle_count();
+  if (bad != 0)
+    std::fprintf(stderr, "concurrent null-error workload: %d failure(s)\n", bad);
+  CHECK(bad == 0);
+  if (handles_before >= 0)
+    CHECK(handles_after == handles_before);
+  fs::remove_all(root, ec);
+}
+
 void cache_tests() {
   installed_template_cache_clear_for_test();
   installed_template_cache_set_budget_for_test(4 * 1024 * 1024);
@@ -695,6 +806,14 @@ int main(int argc, char** argv) {
     adversarial_tests();
     if (failures != 0) {
       std::fprintf(stderr, "installed_templates_test: %d adversarial failure(s)\n", failures);
+      return 1;
+    }
+    return 0;
+  }
+  if (mode == "--concurrent") {
+    concurrent_null_error_tests();
+    if (failures != 0) {
+      std::fprintf(stderr, "installed_templates_test: %d concurrent failure(s)\n", failures);
       return 1;
     }
     return 0;
