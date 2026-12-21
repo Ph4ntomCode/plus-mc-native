@@ -829,7 +829,8 @@ const char* reoriented_chest_facing(const Chunk& chunk, int32_t local_x, int32_t
 uint32_t place_template(Chunk& chunk, const WgPieceTemplate& templ, uint32_t rotation, int32_t x,
                         int32_t y, int32_t z, int64_t world_seed, bool ignore_air,
                         bool apply_waterlogging, uint8_t mirror = 0, bool markers_at_cell = false) {
-  const auto& layout = installed_piece(templ);
+  const auto layout_ptr = installed_piece(templ);
+  const auto& layout = *layout_ptr;
   if (layout.palettes.empty())
     return 0;
   WgLegacyRandom palette_random(wg_mth_get_seed(x, y, z));
@@ -2626,7 +2627,8 @@ std::vector<JigsawInfo> shuffled_jigsaws(const WgPieceTemplate& templ, int32_t p
                                          WgLegacyRandom& random) {
   std::vector<JigsawInfo> out;
   out.reserve(templ.jigsaw_count);
-  for (const WgPieceJigsaw& jigsaw : installed_piece(templ).connectors) {
+  const auto layout_ptr = installed_piece(templ);
+  for (const WgPieceJigsaw& jigsaw : layout_ptr->connectors) {
     const XZ offset = rotate_pivot(jigsaw.x, jigsaw.z, rotation, templ.pivot_x, templ.pivot_z);
     out.push_back(JigsawInfo{position_x + offset.x, position_y + jigsaw.y, position_z + offset.z,
                              rotate_dir(jigsaw.front, rotation), rotate_dir(jigsaw.top, rotation),
@@ -3556,7 +3558,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
 
   const auto final_state_for = [&](const WgPieceTemplate& templ, int32_t local_x, int32_t local_y,
                                    int32_t local_z) -> const char* {
-    for (const WgPieceJigsaw& jigsaw : installed_piece(templ).connectors) {
+    const auto layout_ptr = installed_piece(templ);
+    for (const WgPieceJigsaw& jigsaw : layout_ptr->connectors) {
       if (jigsaw.x == local_x && jigsaw.y == local_y && jigsaw.z == local_z)
         return kWgJigsawFinalStates[jigsaw.final_state];
     }
@@ -3566,7 +3569,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
   const auto place_part = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
                               uint16_t processor_list, uint8_t terrain_matching,
                               bool overwrite_air) {
-    const auto& layout = installed_piece(templ);
+    const auto layout_ptr = installed_piece(templ);
+    const auto& layout = *layout_ptr;
     if (layout.palettes.empty())
       return;
     WgLegacyRandom palette_random(wg_mth_get_seed(piece.x, piece.y, piece.z));
@@ -3714,7 +3718,8 @@ uint32_t wg_place_jigsaw(Chunk& chunk, const WgJigsawStart& start, WgStructureHe
   const auto place_part_capped = [&](const WgJigsawPiece& piece, const WgPieceTemplate& templ,
                                      uint16_t processor_list, uint8_t terrain_matching,
                                      bool overwrite_air) -> uint32_t {
-    const auto& layout = installed_piece(templ);
+    const auto layout_ptr = installed_piece(templ);
+    const auto& layout = *layout_ptr;
     if (layout.palettes.empty())
       return 0;
     const WgPieceProcessorList* processors =
@@ -5235,7 +5240,8 @@ uint32_t wg_place_ruined_portal(Chunk& chunk, const WgRuinedPortalStart& start,
   if (!start.valid || start.templ == nullptr)
     return 0;
   const WgPieceTemplate& templ = *start.templ;
-  const auto& layout = installed_piece(templ);
+  const auto layout_ptr = installed_piece(templ);
+  const auto& layout = *layout_ptr;
   if (layout.palettes.empty())
     return 0;
   const int32_t base_x = chunk.x * 16;
@@ -5499,7 +5505,8 @@ uint32_t wg_place_ocean_ruin(Chunk& chunk, const WgOceanRuinStart& start,
     const WgOceanRuinPiece& piece = start.pieces[piece_index];
     if (piece.templ == nullptr)
       continue;
-    const auto& layout = installed_piece(*piece.templ);
+    const auto layout_ptr = installed_piece(*piece.templ);
+    const auto& layout = *layout_ptr;
     if (layout.palettes.empty())
       continue;
     const int32_t y = heights.height(piece.x, piece.z, WgStructureHeightmap::kOceanFloor);

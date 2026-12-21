@@ -374,6 +374,12 @@ bool load_servers(const std::filesystem::path& path, ServerStore* store, std::st
       current.description = value;
     else if (key == "author_key")
       current.author_key = value;
+    else if (key == "catalog")
+      current.catalog = value;
+    else if (key == "catalog_key")
+      current.catalog_key = value;
+    else if (key == "pack_signer")
+      current.pack_signer = value;
     else if (key == "last_status")
       current.last_status = value;
     else if (key == "last_error")
@@ -432,6 +438,9 @@ bool save_servers(const std::filesystem::path& path, const ServerStore& store, s
     out << "port = " << server.port << "\n";
     out << "description = " << quote_value(server.description) << "\n";
     out << "author_key = " << quote_value(server.author_key) << "\n";
+    out << "catalog = " << quote_value(server.catalog) << "\n";
+    out << "catalog_key = " << quote_value(server.catalog_key) << "\n";
+    out << "pack_signer = " << quote_value(server.pack_signer) << "\n";
     out << "last_status = " << quote_value(server.last_status) << "\n";
     out << "last_error = " << quote_value(server.last_error) << "\n";
     out << "pack_id = " << quote_value(server.pack_id) << "\n";

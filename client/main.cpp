@@ -846,6 +846,16 @@ int main(int argc, char** argv) {
                 << window_summary.local_container_input_checks_passed
                 << ",\"local_container_hud_hidden\":"
                 << (window_summary.local_container_hud_hidden ? "true" : "false")
+                << ",\"local_container_hud_frames_checked\":"
+                << window_summary.local_container_hud_frames_checked
+                << ",\"local_container_hud_open_crosshair_pixels\":"
+                << window_summary.local_container_hud_open_crosshair_pixels
+                << ",\"local_container_hud_open_hotbar_pixels\":"
+                << window_summary.local_container_hud_open_hotbar_pixels
+                << ",\"local_container_hud_closed_crosshair_pixels\":"
+                << window_summary.local_container_hud_closed_crosshair_pixels
+                << ",\"local_container_hud_closed_hotbar_pixels\":"
+                << window_summary.local_container_hud_closed_hotbar_pixels
                 << ",\"server_container_hud_hidden\":"
                 << (window_summary.server_container_hud_hidden ? "true" : "false")
                 << ",\"settings_gui_scale\":" << window_summary.settings_gui_scale

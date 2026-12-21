@@ -396,6 +396,10 @@ enum class Action {
   LaunchClient,
   Check,
   AuthorKey,
+  Catalog,
+  CatalogKey,
+  ApproveTrustChange,
+  CancelTrustChange,
   Install,
   Rollback,
   RemovePack,
@@ -413,6 +417,8 @@ enum class DialogTarget {
   None,
   Client,
   AuthorKey,
+  Catalog,
+  CatalogKey,
   Cache,
 };
 
@@ -459,6 +465,10 @@ struct UiState {
   SDL_Window* window = nullptr;
   bool raise_window = false;
   bool temporary_server = false;
+  bool approval_pending = false;
+  OperationKind approval_kind = OperationKind::Install;
+  std::string approval_server;
+  std::string approval_reason;
 };
 
 struct Layout {
@@ -501,8 +511,12 @@ struct WorkLayout {
   Rect card;
   Rect revisions;
   Rect content_key;
+  Rect content_catalog;
+  Rect content_catalog_key;
   Rect content_check;
   Rect content_install;
+  Rect content_approve;
+  Rect content_cancel;
   Rect content_rollback;
   Rect content_remove;
 };
@@ -527,11 +541,15 @@ WorkLayout make_work_layout(View view, int width, int height) {
     const int card_width = content_width * 60 / 100;
     const int card_top = std::min(top + 152, height - 386);
     l.scene = {x, top + 60, content_width, card_top - top - 74};
-    l.card = Rect{x, card_top, card_width, 340};
-    l.revisions = Rect{l.card.x + l.card.w + 18, card_top, right - (l.card.x + l.card.w + 18), 340};
-    l.content_key = Rect{l.card.x + 20, l.card.y + 240, 108, 28};
-    l.content_check = Rect{l.card.x + 20, l.card.y + l.card.h - 48, 100, 32};
+    l.card = Rect{x, card_top, card_width, 390};
+    l.revisions = Rect{l.card.x + l.card.w + 18, card_top, right - (l.card.x + l.card.w + 18), 390};
+    l.content_key = Rect{l.card.x + 20, l.card.y + 248, 108, 26};
+    l.content_catalog = Rect{l.card.x + 20, l.card.y + 278, 108, 26};
+    l.content_catalog_key = Rect{l.card.x + 20, l.card.y + 308, 108, 26};
+    l.content_check = Rect{l.card.x + 20, l.card.y + l.card.h - 44, 100, 32};
     l.content_install = Rect{l.content_check.x + 108, l.content_check.y, 132, 32};
+    l.content_approve = Rect{l.content_check.x, l.content_check.y, 132, 32};
+    l.content_cancel = Rect{l.content_approve.x + 140, l.content_approve.y, 100, 32};
     const int button_width = std::min(106, (l.revisions.w - 44) / 2);
     l.content_rollback =
         Rect{l.revisions.x + 18, l.revisions.y + l.revisions.h - 48, button_width, 30};
@@ -600,7 +618,7 @@ Action nav_at(const Layout& layout, float x, float y) {
   return Action::None;
 }
 
-Action work_hit(const WorkLayout& l, View view, float x, float y) {
+Action work_hit(const WorkLayout& l, View view, float x, float y, bool approval = false) {
   if (view == View::Home) {
     if (l.play.contains(x, y))
       return Action::LaunchClient;
@@ -611,8 +629,19 @@ Action work_hit(const WorkLayout& l, View view, float x, float y) {
     if (l.landscapes[1].contains(x, y))
       return Action::ThemeShallow;
   } else if (view == View::Content) {
+    if (approval) {
+      if (l.content_approve.contains(x, y))
+        return Action::ApproveTrustChange;
+      if (l.content_cancel.contains(x, y))
+        return Action::CancelTrustChange;
+      return Action::None;
+    }
     if (l.content_key.contains(x, y))
       return Action::AuthorKey;
+    if (l.content_catalog.contains(x, y))
+      return Action::Catalog;
+    if (l.content_catalog_key.contains(x, y))
+      return Action::CatalogKey;
     if (l.content_check.contains(x, y))
       return Action::Check;
     if (l.content_install.contains(x, y))
@@ -956,6 +985,11 @@ std::vector<RevisionInfo> server_revisions(const UiState& state, const ServerPro
   return installed_revisions(server_profile_path(state.settings.cache_path, server));
 }
 
+bool approval_pending_for(const UiState& state, const ServerProfile* server) {
+  return state.approval_pending && server != nullptr &&
+         state.approval_server == server_key(*server);
+}
+
 void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& state, Action hovered,
                   const Palette& p) {
   const int x = kContentPadding;
@@ -983,8 +1017,13 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
                                     ? "Vanilla profile"
                                     : server->pack_id + " " + server->pack_version;
   text(renderer, fit_text(pack_name, l.card.w - 40, 3), l.card.x + 20, l.card.y + 50, 3, p.text);
+  const bool approval = approval_pending_for(state, server);
   std::string state_text;
-  if (active.empty())
+  if (state.operation)
+    state_text = state.operation_label;
+  else if (approval)
+    state_text = "Trust change requires approval: " + state.approval_reason;
+  else if (active.empty())
     state_text = unknown                   ? "Check this server to see which mods are available."
                  : server->pack_id.empty() ? "No content pack advertised"
                                            : "Not installed";
@@ -993,9 +1032,24 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
   else
     state_text = "Active revision " + short_hash(active);
   text(renderer, fit_text(state_text, l.card.w - 40, 1), l.card.x + 20, l.card.y + 92, 1,
-       server->last_error.empty() ? p.accent : p.warning);
+       approval || !server->last_error.empty() ? p.warning : p.accent);
   line(renderer, l.card.x + 20, l.card.y + 120, l.card.x + l.card.w - 20, l.card.y + 120, p.line);
-  const char* labels[] = {"Active revision", "Advertised revision", "Policy", "Profile"};
+  const char* labels[] = {"Active revision", "Advertised revision", "Policy", "Verified signer",
+                          "Profile"};
+  std::string signer_display = "Not verified";
+  if (!server->pack_signer.empty()) {
+    const std::size_t comma = server->pack_signer.find(',');
+    if (comma == std::string::npos) {
+      signer_display = short_hash(server->pack_signer);
+    } else {
+      std::size_t count = 1;
+      for (const char c : server->pack_signer)
+        if (c == ',')
+          ++count;
+      signer_display = short_hash(server->pack_signer.substr(0, comma)) + " (+" +
+                       std::to_string(count - 1) + " more)";
+    }
+  }
   const std::string values[] = {active.empty() ? "Vanilla (no active pack)" : short_hash(active),
                                 unknown                       ? "Unknown"
                                 : server->pack_sha256.empty() ? "Nothing advertised"
@@ -1004,9 +1058,9 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
                                 : server->pack_id.empty()
                                     ? "No pack"
                                     : (server->pack_required ? "Required" : "Optional"),
-                                server_address(*server)};
-  for (int i = 0; i < 4; ++i) {
-    const int y = l.card.y + 136 + i * 26;
+                                signer_display, server_address(*server)};
+  for (int i = 0; i < 5; ++i) {
+    const int y = l.card.y + 132 + i * 22;
     text(renderer, labels[i], l.card.x + 20, y, 1, p.quiet);
     text(renderer, fit_text(values[i], l.card.w - 180, 1), l.card.x + 160, y, 1,
          i == 0 && active.empty() ? p.muted : p.text);
@@ -1016,12 +1070,34 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
   const auto key_name = server->author_key.empty()
                             ? std::string("Author public key")
                             : std::filesystem::path(server->author_key).filename().string();
-  text(renderer, fit_text(key_name, l.card.w - 278, 1), l.card.x + 136, l.card.y + 248, 1, p.muted);
-  draw_button(renderer, l.content_check, "Check", ButtonStyle::Secondary, true,
-              hovered == Action::Check, p);
-  draw_button(renderer, l.content_install, active.empty() ? "Install" : "Update",
-              ButtonStyle::Secondary, !server->pack_sha256.empty() && active != server->pack_sha256,
-              hovered == Action::Install, p);
+  text(renderer, fit_text(key_name, l.card.w - 148, 1), l.card.x + 136, l.card.y + 255, 1, p.muted);
+  draw_button(renderer, l.content_catalog, "Catalog", ButtonStyle::Secondary, true,
+              hovered == Action::Catalog, p);
+  const auto catalog_name = server->catalog.empty()
+                                ? std::string("Catalog not configured")
+                                : std::filesystem::path(server->catalog).filename().string();
+  text(renderer, fit_text(catalog_name, l.card.w - 148, 1), l.card.x + 136, l.card.y + 285, 1,
+       server->catalog.empty() ? p.quiet : p.muted);
+  draw_button(renderer, l.content_catalog_key, "Root key", ButtonStyle::Secondary, true,
+              hovered == Action::CatalogKey, p);
+  const auto catalog_key_name =
+      server->catalog_key.empty() ? std::string("Catalog root key not configured")
+                                  : std::filesystem::path(server->catalog_key).filename().string();
+  text(renderer, fit_text(catalog_key_name, l.card.w - 148, 1), l.card.x + 136, l.card.y + 315, 1,
+       server->catalog_key.empty() ? p.quiet : p.muted);
+  if (approval) {
+    draw_button(renderer, l.content_approve, "Approve change", ButtonStyle::Primary, true,
+                hovered == Action::ApproveTrustChange, p);
+    draw_button(renderer, l.content_cancel, "Cancel", ButtonStyle::Secondary, true,
+                hovered == Action::CancelTrustChange, p);
+  } else {
+    draw_button(renderer, l.content_check, "Check", ButtonStyle::Secondary, true,
+                hovered == Action::Check, p);
+    draw_button(renderer, l.content_install, active.empty() ? "Install" : "Update",
+                ButtonStyle::Secondary,
+                !server->pack_sha256.empty() && active != server->pack_sha256,
+                hovered == Action::Install, p);
+  }
 
   round_frame(renderer, l.revisions, p.line, p.panel, 14);
   text(renderer, "Installed revisions", l.revisions.x + 18, l.revisions.y + 18, 2, p.text);
@@ -1049,9 +1125,6 @@ void draw_content(SDL_Renderer* renderer, const WorkLayout& l, const UiState& st
               !active.empty() && revisions.size() > 1, hovered == Action::Rollback, p);
   draw_button(renderer, l.content_remove, "Remove", ButtonStyle::Quiet, !revisions.empty(),
               hovered == Action::RemovePack, p);
-  if (state.operation)
-    text(renderer, fit_text(state.operation_label, l.card.w - 40, 1), l.card.x + 20,
-         l.card.y + l.card.h - 66, 1, p.accent);
 }
 
 void draw_settings(SDL_Renderer* renderer, const Layout& l, const UiState& state, Action hovered,
@@ -1390,16 +1463,21 @@ std::string core_player_name(const UiState& state) {
 std::vector<std::string> core_join_command(const UiState& state, const ServerProfile& server) {
   const std::string cache =
       state.settings.cache_path.empty() ? default_cache_path().string() : state.settings.cache_path;
-  return {resolve_tool(state, "plusmc-launch"),
-          "--host",
-          server.host,
-          "--port",
-          std::to_string(server.port),
-          "--name",
-          core_player_name(state),
-          "--cache",
-          cache,
-          "--json"};
+  std::vector<std::string> command = {resolve_tool(state, "plusmc-launch"),
+                                      "--host",
+                                      server.host,
+                                      "--port",
+                                      std::to_string(server.port),
+                                      "--name",
+                                      core_player_name(state),
+                                      "--cache",
+                                      cache,
+                                      "--json"};
+  if (!server.catalog.empty())
+    command.insert(command.end(), {"--catalog", server.catalog});
+  if (!server.catalog_key.empty())
+    command.insert(command.end(), {"--catalog-key", server.catalog_key});
+  return command;
 }
 
 struct CommandResult {
@@ -1488,6 +1566,27 @@ std::string report_string(const pj::J& report, const char* key) {
   return value != nullptr && value->is_string() ? value->as_string() : std::string{};
 }
 
+std::string report_verified_signers(const pj::J& report) {
+  std::vector<std::string> signers;
+  const auto add = [&](const std::string& signer) {
+    if (!signer.empty() && std::find(signers.begin(), signers.end(), signer) == signers.end())
+      signers.push_back(signer);
+  };
+  if (const pj::J* list = report.find("signers"); list != nullptr && list->is_array()) {
+    for (const pj::J& item : list->array_items())
+      add(report_string(item, "signer"));
+  }
+  if (signers.empty())
+    add(report_string(report, "signer"));
+  std::string joined;
+  for (const auto& signer : signers) {
+    if (!joined.empty())
+      joined += ", ";
+    joined += signer;
+  }
+  return joined;
+}
+
 bool report_bool(const pj::J& report, const char* key) {
   const pj::J* value = report.find(key);
   return value != nullptr && value->is_bool() && value->as_bool();
@@ -1516,7 +1615,7 @@ std::string report_error(const CommandResult& result, const std::optional<pj::J>
 }
 
 void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
-                     bool vanilla = false) {
+                     bool vanilla = false, bool approve_trust_change = false) {
   if (state->operation) {
     state->status = "Wait for the current operation to finish.";
     state->status_error = false;
@@ -1573,6 +1672,11 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
     state->status_error = true;
     return;
   }
+  if (approval_pending_for(*state, server)) {
+    state->approval_pending = false;
+    state->approval_server.clear();
+    state->approval_reason.clear();
+  }
   // Only an explicit Join may continue after checking a vanilla server.
   const bool joining = kind == OperationKind::Play;
   const auto active = active_revision(server_profile_path(state->settings.cache_path, *server));
@@ -1606,14 +1710,19 @@ void start_operation(UiState* state, OperationKind kind, ServerProfile* server,
     break;
   case OperationKind::Install:
     command.insert(command.end(), {"--accept", "--expect-revision", server->pack_sha256});
+    if (approve_trust_change)
+      command.push_back("--approve-trust-change");
     label = "Installing content for " + server->name + "...";
     break;
   case OperationKind::Play: {
     const std::string client = resolve_tool(*state, state->settings.client_executable);
     if (vanilla)
       command.push_back("--vanilla");
-    else
+    else {
       command.insert(command.end(), {"--accept", "--expect-revision", server->pack_sha256});
+      if (approve_trust_change)
+        command.push_back("--approve-trust-change");
+    }
     command.insert(command.end(),
                    {"--launch", client, "--launch-arg", "--window", "--launch-arg", "--world",
                     "--launch-arg", "--name", "--launch-arg", core_player_name(*state)});
@@ -1711,6 +1820,10 @@ void poll_operation(UiState* state) {
           server->pack_version += " + " + std::to_string(packs->array_items().size() - 1) + " more";
       }
       server->pack_required = report_bool(*report, "required");
+      server->pack_signer.clear();
+      state->approval_pending = false;
+      state->approval_server.clear();
+      state->approval_reason.clear();
       state->status =
           server->pack_id.empty() ? "Content check completed." : "Content pack is available.";
       state->status_error = false;
@@ -1746,6 +1859,10 @@ void poll_operation(UiState* state) {
         server->pack_version += " + " + std::to_string(count->as_int() - 1) + " more";
       if (!report_string(*report, "active").empty())
         server->pack_sha256 = report_string(*report, "active");
+      server->pack_signer = report_verified_signers(*report);
+      state->approval_pending = false;
+      state->approval_server.clear();
+      state->approval_reason.clear();
       state->status = "Content installed and activated.";
       state->status_error = false;
     } else if (report && report_bool(*report, "ok")) {
@@ -1761,7 +1878,17 @@ void poll_operation(UiState* state) {
     } else {
       server->last_error = report_error(result, report);
       server->last_event = "Content install failed.";
-      state->status = server->last_error;
+      const std::string error_code = report ? report_string(*report, "error_code") : std::string();
+      if (error_code == "identity_change_required") {
+        state->approval_pending = true;
+        state->approval_kind = OperationKind::Install;
+        state->approval_server = key;
+        state->approval_reason = server->last_error;
+        state->view = View::Content;
+        state->status = "Trust change requires approval: " + server->last_error;
+      } else {
+        state->status = server->last_error;
+      }
       state->status_error = true;
     }
   } else if (kind == OperationKind::Play) {
@@ -1776,6 +1903,12 @@ void poll_operation(UiState* state) {
         server->last_error.clear();
         server->last_played_at = static_cast<std::int64_t>(std::time(nullptr));
         server->last_event = "Client session ended cleanly.";
+        const std::string signer = report ? report_verified_signers(*report) : std::string();
+        if (!signer.empty())
+          server->pack_signer = signer;
+        state->approval_pending = false;
+        state->approval_server.clear();
+        state->approval_reason.clear();
         state->status = "Client closed cleanly.";
       } else {
         server->last_error = "Client exited with code " + std::to_string(client_exit) + ".";
@@ -1792,13 +1925,29 @@ void poll_operation(UiState* state) {
     } else {
       server->last_error = report_error(result, report);
       server->last_event = "Launch failed.";
-      state->status = server->last_error;
+      const std::string error_code = report ? report_string(*report, "error_code") : std::string();
+      if (error_code == "identity_change_required") {
+        state->approval_pending = true;
+        state->approval_kind = OperationKind::Play;
+        state->approval_server = key;
+        state->approval_reason = server->last_error;
+        state->view = View::Content;
+        state->status = "Trust change requires approval: " + server->last_error;
+      } else {
+        state->status = server->last_error;
+      }
       state->status_error = true;
     }
   } else if (kind == OperationKind::Rollback) {
     if (report && report_bool(*report, "ok")) {
       server->last_event = "Rolled back to the previous active revision.";
       server->last_error.clear();
+      const std::string signer = report_verified_signers(*report);
+      if (!signer.empty())
+        server->pack_signer = signer;
+      state->approval_pending = false;
+      state->approval_server.clear();
+      state->approval_reason.clear();
       state->status = "Rolled back the active revision.";
       state->status_error = false;
     } else {
@@ -1810,6 +1959,14 @@ void poll_operation(UiState* state) {
     if (report && report_bool(*report, "ok")) {
       server->last_event = "Removed the active content revision.";
       server->last_error.clear();
+      const std::string signer = report_verified_signers(*report);
+      if (report_string(*report, "active").empty())
+        server->pack_signer.clear();
+      else if (!signer.empty())
+        server->pack_signer = signer;
+      state->approval_pending = false;
+      state->approval_server.clear();
+      state->approval_reason.clear();
       state->status = "The active revision was removed.";
       state->status_error = false;
     } else {
@@ -1849,17 +2006,23 @@ void open_dialog(UiState* state, SDL_Window* window, DialogTarget target) {
     g_dialog_path.clear();
   }
   const ServerProfile* server = selected_server(state->servers);
-  if (target == DialogTarget::AuthorKey && !server)
+  if ((target == DialogTarget::AuthorKey || target == DialogTarget::Catalog ||
+       target == DialogTarget::CatalogKey) &&
+      !server)
     return;
   state->dialog = target;
   state->dialog_server = server ? server_key(*server) : std::string{};
-  state->status = target == DialogTarget::AuthorKey ? "Choose a trusted author public key..."
-                  : target == DialogTarget::Client  ? "Choose a client executable..."
-                                                    : "Choose a cache folder...";
+  state->status = target == DialogTarget::AuthorKey    ? "Choose a trusted author public key..."
+                  : target == DialogTarget::Catalog    ? "Choose a signed catalog file..."
+                  : target == DialogTarget::CatalogKey ? "Choose a catalog root public key..."
+                  : target == DialogTarget::Client     ? "Choose a client executable..."
+                                                       : "Choose a cache folder...";
   state->status_error = false;
-  const std::string initial = target == DialogTarget::AuthorKey ? server->author_key
-                              : target == DialogTarget::Client  ? state->settings.client_executable
-                                                                : state->settings.cache_path;
+  const std::string initial = target == DialogTarget::AuthorKey    ? server->author_key
+                              : target == DialogTarget::Catalog    ? server->catalog
+                              : target == DialogTarget::CatalogKey ? server->catalog_key
+                              : target == DialogTarget::Client ? state->settings.client_executable
+                                                               : state->settings.cache_path;
   if (target != DialogTarget::Cache) {
     SDL_ShowOpenFileDialog(dialog_callback, nullptr, window, nullptr, 0,
                            initial.empty() ? nullptr : initial.c_str(), false);
@@ -1895,11 +2058,21 @@ void receive_dialog(UiState* state) {
     state->status_error = false;
     return;
   }
-  if (target == DialogTarget::AuthorKey) {
+  if (target == DialogTarget::AuthorKey || target == DialogTarget::Catalog ||
+      target == DialogTarget::CatalogKey) {
     if (auto* server = find_server(state->servers, state->dialog_server)) {
-      server->author_key = path;
+      if (target == DialogTarget::AuthorKey)
+        server->author_key = path;
+      else if (target == DialogTarget::Catalog)
+        server->catalog = path;
+      else
+        server->catalog_key = path;
       if (persist_servers(state)) {
-        state->status = "Saved the public key for " + server->name + ".";
+        state->status = target == DialogTarget::AuthorKey
+                            ? "Saved the public key for " + server->name + "."
+                        : target == DialogTarget::Catalog
+                            ? "Saved the signed catalog for " + server->name + "."
+                            : "Saved the catalog root key for " + server->name + ".";
         state->status_error = false;
       }
     }
@@ -2027,6 +2200,33 @@ void handle_action(UiState* state, Action action, SDL_Window* window) {
   }
   if (action == Action::AuthorKey) {
     open_dialog(state, window, DialogTarget::AuthorKey);
+    return;
+  }
+  if (action == Action::Catalog) {
+    open_dialog(state, window, DialogTarget::Catalog);
+    return;
+  }
+  if (action == Action::CatalogKey) {
+    open_dialog(state, window, DialogTarget::CatalogKey);
+    return;
+  }
+  if (action == Action::ApproveTrustChange) {
+    auto* server = selected_server(state->servers);
+    if (!server || !approval_pending_for(*state, server) || state->operation)
+      return;
+    const OperationKind kind = state->approval_kind;
+    state->approval_pending = false;
+    state->approval_server.clear();
+    state->approval_reason.clear();
+    start_operation(state, kind, server, false, true);
+    return;
+  }
+  if (action == Action::CancelTrustChange) {
+    state->approval_pending = false;
+    state->approval_server.clear();
+    state->approval_reason.clear();
+    state->status = "Trust change cancelled.";
+    state->status_error = false;
     return;
   }
   if (action == Action::LaunchClient) {
@@ -2246,7 +2446,9 @@ void handle_mouse_motion(UiState* state, int width, int height, float x, float y
     return;
   }
   WorkLayout work = make_work_layout(state->view, width, height);
-  state->hovered = work_hit(work, state->view, x, y);
+  state->hovered = work_hit(work, state->view, x, y,
+                            state->view == View::Content &&
+                                approval_pending_for(*state, selected_server(state->servers)));
 }
 
 void handle_mouse_down(UiState* state, int width, int height, float x, float y) {
@@ -2279,7 +2481,9 @@ void handle_mouse_down(UiState* state, int width, int height, float x, float y) 
   WorkLayout work = make_work_layout(state->view, width, height);
   if (state->view == View::Content && !selected_server(state->servers))
     return;
-  const Action action = work_hit(work, state->view, x, y);
+  const Action action = work_hit(work, state->view, x, y,
+                                 state->view == View::Content &&
+                                     approval_pending_for(*state, selected_server(state->servers)));
   if (action == Action::Install) {
     const auto* server = selected_server(state->servers);
     if (!server || server->pack_sha256.empty() ||

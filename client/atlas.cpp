@@ -170,7 +170,7 @@ void load_biome_colors(const AssetCacheManifest& manifest, BlockAtlas* atlas) {
     return;
   mc::content::InstalledJar jar;
   std::string jar_error;
-  if (!jar.open(manifest.source_jar, &jar_error))
+  if (!jar.open(manifest.source_jar, &jar_error, {}, true))
     return;
 
   Image grass_map, foliage_map;

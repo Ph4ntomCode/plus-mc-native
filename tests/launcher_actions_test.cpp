@@ -48,10 +48,11 @@ int main(int argc, char** argv) {
     SDL_Quit();
     return code;
   }
-  if (argc != 7)
+  if (argc != 13)
     return 2;
   try {
     const std::filesystem::path root = argv[1];
+    const std::uint16_t changed_port = static_cast<std::uint16_t>(std::stoul(argv[10]));
     UiState state;
     state.program_path = argv[2];
     state.servers_path = root / "servers.toml";
@@ -240,6 +241,12 @@ int main(int argc, char** argv) {
               !std::filesystem::exists(profile),
           "review before installing");
     const auto buttons = make_work_layout(View::Content, 1120, 760);
+    check(work_hit(buttons, View::Content, buttons.content_catalog.x + 2,
+                   buttons.content_catalog.y + 2) == Action::Catalog,
+          "catalog picker hit");
+    check(work_hit(buttons, View::Content, buttons.content_catalog_key.x + 2,
+                   buttons.content_catalog_key.y + 2) == Action::CatalogKey,
+          "catalog root-key picker hit");
     click(buttons.content_install);
     check(state.status_error && state.status.find("public key") != std::string::npos &&
               !std::filesystem::exists(profile),
@@ -254,6 +261,20 @@ int main(int argc, char** argv) {
     check(load_servers(state.servers_path, &saved, &error) && selected_server(saved) &&
               selected_server(saved)->author_key == argv[4],
           "per-server key persistence");
+    state.dialog = DialogTarget::Catalog;
+    state.dialog_server = server_key(server);
+    const char* catalogs[] = {argv[7], nullptr};
+    dialog_callback(nullptr, catalogs, 0);
+    receive_dialog(&state);
+    state.dialog = DialogTarget::CatalogKey;
+    state.dialog_server = server_key(server);
+    const char* roots[] = {argv[8], nullptr};
+    dialog_callback(nullptr, roots, 0);
+    receive_dialog(&state);
+    check(load_servers(state.servers_path, &saved, &error) && selected_server(saved) &&
+              selected_server(saved)->catalog == argv[7] &&
+              selected_server(saved)->catalog_key == argv[8],
+          "per-server catalog persistence");
     game.open();
     key(SDLK_DOWN);
     press(3);
@@ -275,6 +296,7 @@ int main(int argc, char** argv) {
     click(buttons.content_install);
     check(!state.status_error && server.pack_required && active_revision(profile) == argv[5],
           "install");
+    check(server.pack_signer == argv[12], "verified signer stored after install");
     click(buttons.content_rollback);
     check(!state.status_error && active_revision(profile) == argv[5],
           "single revision rollback disabled");
@@ -326,6 +348,55 @@ int main(int argc, char** argv) {
     check(!state.status_error && active_revision(profile).empty() &&
               installed_revisions(profile).empty(),
           "remove");
+    // A second profile exercises the UI approval flow through the real engine.
+    ServerProfile changed;
+    changed.name = "Changed";
+    changed.host = "127.0.0.1";
+    changed.port = changed_port;
+    changed.author_key = argv[4];
+    changed.catalog = argv[9];
+    changed.catalog_key = argv[8];
+    state.servers.servers.push_back(changed);
+    state.servers.selected = server_key(changed);
+    navigate(&state, View::Content);
+    check(persist_servers(&state), "add changed server");
+    const auto changed_layout = make_work_layout(View::Content, 1120, 760);
+    click(changed_layout.content_check);
+    check(state.status_error && state.status.find("revoked this author") != std::string::npos &&
+              !state.approval_pending && state.servers.servers.back().pack_sha256.empty(),
+          "UI catalog revocation refusal at probe");
+    state.servers.servers.back().catalog = argv[7];
+    check(persist_servers(&state), "save valid catalog");
+    click(changed_layout.content_check);
+    check(!state.status_error && state.servers.servers.back().pack_sha256 == argv[11] &&
+              state.servers.servers.back().pack_id == "com.example.modtest.changed",
+          "changed server probe with valid catalog");
+    const auto changed_profile =
+        server_profile_path(state.settings.cache_path, state.servers.servers.back());
+    state.servers.servers.back().catalog = argv[9];
+    check(persist_servers(&state), "save revoked catalog");
+    click(changed_layout.content_install);
+    check(state.status_error && state.status.find("revoked this author") != std::string::npos &&
+              !state.approval_pending && active_revision(changed_profile).empty(),
+          "UI catalog revocation refusal at install");
+    state.servers.servers.back().catalog = argv[7];
+    check(persist_servers(&state), "restore valid catalog");
+    click(changed_layout.content_install);
+    check(state.status_error && state.approval_pending &&
+              state.status.find("approval") != std::string::npos,
+          "identity change requires explicit approval in UI");
+    check(active_revision(changed_profile).empty(), "unapproved identity change not activated");
+    click(changed_layout.content_cancel);
+    check(!state.approval_pending && state.status == "Trust change cancelled." &&
+              active_revision(changed_profile).empty(),
+          "cancel trust approval");
+    click(changed_layout.content_install);
+    check(state.approval_pending, "approval required again");
+    click(changed_layout.content_approve);
+    check(!state.status_error && active_revision(changed_profile) == argv[11],
+          "approved install activates");
+    check(state.servers.servers.back().pack_signer == argv[12],
+          "approved install stores verified signer");
   } catch (const std::exception& error) {
     std::cerr << error.what() << std::endl;
     SDL_Quit();

@@ -135,6 +135,11 @@ LightChange compute_light_against(Chunk& chunk, WorldInterface& world);
 // this is a pure improvement where the store can support it and no change where
 // it cannot.
 LightChange relight_world_chunk(int cx, int cz, WorldInterface& world);
+// The checked form: returns true when the relight actually computed and
+// committed the centre column's light (possibly an empty diff), false when the
+// column was absent/unavailable. Callers that keep a transactional edit log use
+// this to know whether the centre's edits are now superseded.
+bool relight_world_chunk_checked(int cx, int cz, WorldInterface& world, LightChange& out);
 
 // Copies the light arrays of `from` into `to` (one entry per section), for a
 // caller that computed on a copy and wants the world to hold the result.
@@ -151,6 +156,13 @@ public:
   // The edits since the last drain in the 5x5 around (cx, cz), removed from the
   // log: a block in the ring can light a target's border.
   std::vector<LightEdit> take_edits_in_region(int cx, int cz);
+  // The same view without consuming: the delta computes first and only takes
+  // the edits after the relight has committed, so a refused/unavailable region
+  // cannot lose a tick's writes.
+  std::vector<LightEdit> peek_edits_in_region(int cx, int cz);
+  // Removes the edits whose cell is in the single chunk (cx, cz), after a
+  // whole-chunk relight of that centre supersedes them.
+  std::vector<LightEdit> take_edits_in_chunk(int cx, int cz);
   // Whether there is anything to take. The tick asks this before warming the
   // 5x5: a chunk drained because a *neighbour* was edited has no edits of its
   // own, and paying twenty-five warm borrows to discover that is waste.

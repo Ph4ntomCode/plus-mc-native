@@ -5,11 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace mc::world {
 namespace {
@@ -63,6 +70,35 @@ const Value& palette_field(const Value& entry, const char* old_key, const char* 
   return field(entry, new_key);
 }
 
+// Four 2 MiB gzip decode buffers retained for reuse across template decodes;
+// released buffers beyond the cap are freed instead of accumulating.
+constexpr std::size_t kDecodeBufferBytes = 2 * 1024 * 1024;
+constexpr std::size_t kDecodePoolMax = 4;
+struct DecodeBufferPool {
+  std::mutex mu;
+  std::vector<std::unique_ptr<std::uint8_t[]>> free;
+};
+DecodeBufferPool& decode_pool() {
+  static DecodeBufferPool pool;
+  return pool;
+}
+std::unique_ptr<std::uint8_t[]> acquire_decode_buffer() {
+  DecodeBufferPool& pool = decode_pool();
+  std::lock_guard<std::mutex> lock(pool.mu);
+  if (!pool.free.empty()) {
+    auto buffer = std::move(pool.free.back());
+    pool.free.pop_back();
+    return buffer;
+  }
+  return std::make_unique<std::uint8_t[]>(kDecodeBufferBytes);
+}
+void release_decode_buffer(std::unique_ptr<std::uint8_t[]> buffer) {
+  DecodeBufferPool& pool = decode_pool();
+  std::lock_guard<std::mutex> lock(pool.mu);
+  if (pool.free.size() < kDecodePoolMax)
+    pool.free.push_back(std::move(buffer));
+}
+
 Value read_template(const char* name) {
   std::string path = "data/minecraft/structure/";
   path += std::string_view(name).substr(10);
@@ -70,20 +106,27 @@ Value read_template(const char* name) {
   std::vector<uint8_t> gzip;
   if (!source()->read(path, &gzip))
     throw std::runtime_error("missing installed template");
-  std::vector<uint8_t> bytes(2 * 1024 * 1024);
+  auto buffer = acquire_decode_buffer();
+  struct PoolGuard {
+    std::unique_ptr<std::uint8_t[]> buffer;
+    ~PoolGuard() {
+      if (buffer)
+        release_decode_buffer(std::move(buffer));
+    }
+  } guard{std::move(buffer)};
   z_stream stream{};
   stream.next_in = gzip.data();
   stream.avail_in = static_cast<uInt>(gzip.size());
-  stream.next_out = bytes.data();
-  stream.avail_out = static_cast<uInt>(bytes.size());
+  stream.next_out = guard.buffer.get();
+  stream.avail_out = static_cast<uInt>(kDecodeBufferBytes);
   if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK)
     throw std::runtime_error("gzip initialization failed");
   const int result = inflate(&stream, Z_FINISH);
   const auto length = stream.total_out;
   inflateEnd(&stream);
-  if (result != Z_STREAM_END)
+  if (result != Z_STREAM_END || length > kDecodeBufferBytes)
     throw std::runtime_error("invalid template gzip");
-  auto root = nbt::parse(bytes.data(), length);
+  auto root = nbt::parse(guard.buffer.get(), length);
   if (!root)
     throw std::runtime_error("invalid template NBT");
   return std::move(*root);
@@ -201,6 +244,7 @@ std::vector<WgFossilBlock> decode(const WgFossilTemplate& t) {
   const auto root = read_template(t.name);
   const auto states = palette(field(root, "palette"), kWgFossilStates);
   std::vector<WgFossilBlock> result;
+  result.reserve(t.block_count);
   for (const auto& entry : field(root, "blocks").items) {
     auto b = block_at<WgFossilBlock>(entry);
     b.state = states.at(b.state);
@@ -211,41 +255,244 @@ std::vector<WgFossilBlock> decode(const WgFossilTemplate& t) {
   return result;
 }
 
-// Each template is decoded at most once, even on concurrent generation threads.
-template <typename T, size_t N> const auto& lookup(const T& t, const T (&registry)[N]) {
-  using Layout = decltype(decode(t));
-  struct Slot {
-    std::once_flag once;
-    Layout layout;
+std::size_t layout_bytes(const PieceLayout& layout) {
+  std::size_t bytes = sizeof(PieceLayout);
+  bytes += layout.blocks.capacity() * sizeof(WgPieceBlock);
+  bytes += layout.connectors.capacity() * sizeof(WgPieceJigsaw);
+  bytes += layout.palettes.capacity() * sizeof(std::vector<uint16_t>);
+  for (const auto& row : layout.palettes)
+    bytes += row.capacity() * sizeof(uint16_t);
+  return bytes;
+}
+
+std::size_t layout_bytes(const std::vector<WgFossilBlock>& layout) {
+  return sizeof(std::vector<WgFossilBlock>) + layout.capacity() * sizeof(WgFossilBlock);
+}
+
+// One bounded LRU shared by piece layouts and fossils. Entries hold typed
+// shared pointers so an evicted template stays alive for any caller already
+// holding it; an entry that does not fit the budget is returned but not cached.
+struct CacheKey {
+  bool fossil = false;
+  std::size_t index = 0;
+  bool operator<(const CacheKey& other) const {
+    if (fossil != other.fossil)
+      return fossil < other.fossil;
+    return index < other.index;
+  }
+};
+
+struct CacheEntry {
+  CacheKey key;
+  std::size_t bytes = 0;
+  PieceLayoutPtr piece;
+  FossilLayoutPtr fossil;
+};
+
+struct TemplateCache {
+  std::mutex mu;
+  std::condition_variable cv;
+  std::size_t budget = 4 * 1024 * 1024;
+  std::size_t used = 0;
+  std::uint64_t hits = 0;
+  std::uint64_t misses = 0;
+  std::uint64_t evictions = 0;
+  std::list<CacheEntry> lru; // newest at front
+  std::map<CacheKey, std::list<CacheEntry>::iterator> index;
+
+  struct Flight {
+    bool done = false;
+    PieceLayoutPtr piece;
+    FossilLayoutPtr fossil;
   };
-  static std::array<Slot, N> slots;
-  static const Layout empty;
-  if (!source())
-    return empty;
+  std::map<CacheKey, std::shared_ptr<Flight>> pending;
+};
+
+TemplateCache& cache() {
+  static TemplateCache instance;
+  return instance;
+}
+
+PieceLayoutPtr empty_piece() {
+  static const PieceLayoutPtr empty = std::make_shared<const PieceLayout>();
+  return empty;
+}
+FossilLayoutPtr empty_fossil() {
+  static const FossilLayoutPtr empty = std::make_shared<const std::vector<WgFossilBlock>>();
+  return empty;
+}
+
+void erase_entry_locked(TemplateCache& c, std::list<CacheEntry>::iterator it) {
+  c.used -= it->bytes;
+  c.index.erase(it->key);
+  c.lru.erase(it);
+  ++c.evictions;
+}
+
+void fill_stats(TemplateCache& c, InstalledTemplateCacheStats* out) {
+  std::lock_guard<std::mutex> lock(c.mu);
+  out->budget_bytes = c.budget;
+  out->used_bytes = c.used;
+  out->entries = c.lru.size();
+  out->hits = c.hits;
+  out->misses = c.misses;
+  out->evictions = c.evictions;
+  out->budget = c.budget;
+  out->used = c.used;
+}
+
+template <typename T, size_t N> std::size_t registry_index(const T& t, const T (&registry)[N]) {
   const auto* match =
       std::lower_bound(std::begin(registry), std::end(registry), t.block_offset,
                        [](const T& row, uint32_t offset) { return row.block_offset < offset; });
   if (match == std::end(registry) || match->block_offset != t.block_offset)
-    return empty;
-  auto& slot = slots[match - registry];
-  std::call_once(slot.once, [&] {
-    try {
-      slot.layout = decode(*match);
-    } catch (const std::exception& e) {
-      std::fprintf(stderr, "PlusMC: cannot load %s (%s)\n", match->name, e.what());
-    }
-  });
-  return slot.layout;
+    return N;
+  return static_cast<std::size_t>(match - registry);
 }
+
+// Look up or decode one template with cross-thread in-flight deduplication.
+template <typename T, typename DecodeFn>
+std::shared_ptr<const T> lookup_cached(const CacheKey& key, DecodeFn&& decode_fn) {
+  TemplateCache& c = cache();
+  const auto from_entry = [](const CacheEntry& entry) -> std::shared_ptr<const T> {
+    if constexpr (std::is_same_v<T, PieceLayout>)
+      return entry.piece;
+    else
+      return entry.fossil;
+  };
+  const auto from_flight = [](const TemplateCache::Flight& flight) -> std::shared_ptr<const T> {
+    if constexpr (std::is_same_v<T, PieceLayout>)
+      return flight.piece;
+    else
+      return flight.fossil;
+  };
+  const auto empty_value = []() -> std::shared_ptr<const T> {
+    if constexpr (std::is_same_v<T, PieceLayout>)
+      return empty_piece();
+    else
+      return empty_fossil();
+  };
+  std::unique_lock<std::mutex> lock(c.mu);
+  const auto cached = c.index.find(key);
+  if (cached != c.index.end()) {
+    c.lru.splice(c.lru.begin(), c.lru, cached->second);
+    ++c.hits;
+    return from_entry(*cached->second);
+  }
+  std::shared_ptr<TemplateCache::Flight> flight;
+  const auto pending = c.pending.find(key);
+  if (pending != c.pending.end()) {
+    flight = pending->second;
+    c.cv.wait(lock, [&]() { return flight->done; });
+    ++c.hits;
+    return from_flight(*flight);
+  }
+  flight = std::make_shared<TemplateCache::Flight>();
+  c.pending.emplace(key, flight);
+  lock.unlock();
+
+  std::shared_ptr<const T> result;
+  try {
+    auto decoded = decode_fn();
+    result = std::make_shared<const T>(std::move(decoded));
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "PlusMC: cannot load installed template (%s)\n", e.what());
+    result = empty_value();
+  } catch (...) {
+    std::fprintf(stderr, "PlusMC: cannot load installed template (unknown error)\n");
+    result = empty_value();
+  }
+
+  lock.lock();
+  const auto still_pending = c.pending.find(key);
+  if (still_pending != c.pending.end()) {
+    if constexpr (std::is_same_v<T, PieceLayout>)
+      flight->piece = result;
+    else
+      flight->fossil = result;
+    flight->done = true;
+    c.pending.erase(still_pending);
+    c.cv.notify_all();
+  }
+  ++c.misses;
+  std::size_t bytes = 0;
+  if constexpr (std::is_same_v<T, PieceLayout>)
+    bytes = layout_bytes(*result);
+  else
+    bytes = layout_bytes(*result);
+  const auto existing = c.index.find(key);
+  if (existing != c.index.end()) {
+    c.used -= existing->second->bytes;
+    c.lru.erase(existing->second);
+    c.index.erase(existing);
+  }
+  if (bytes <= c.budget) {
+    while (!c.lru.empty() && c.used + bytes > c.budget)
+      erase_entry_locked(c, std::prev(c.lru.end()));
+    CacheEntry entry;
+    entry.key = key;
+    entry.bytes = bytes;
+    if constexpr (std::is_same_v<T, PieceLayout>)
+      entry.piece = result;
+    else
+      entry.fossil = result;
+    c.lru.push_front(std::move(entry));
+    c.index[key] = c.lru.begin();
+    c.used += bytes;
+  }
+  return result;
+}
+
 } // namespace
 
 bool installed_templates_available() {
   return source() != nullptr;
 }
-const PieceLayout& installed_piece(const WgPieceTemplate& t) {
-  return lookup(t, kWgPieceTemplates);
+
+PieceLayoutPtr installed_piece(const WgPieceTemplate& t) {
+  if (!source())
+    return empty_piece();
+  const std::size_t index = registry_index(t, kWgPieceTemplates);
+  if (index >= std::size(kWgPieceTemplates))
+    return empty_piece();
+  const CacheKey key{false, index};
+  return lookup_cached<PieceLayout>(key, [&]() { return decode(kWgPieceTemplates[index]); });
 }
-const std::vector<WgFossilBlock>& installed_fossil(const WgFossilTemplate& t) {
-  return lookup(t, kWgFossilTemplates);
+
+FossilLayoutPtr installed_fossil(const WgFossilTemplate& t) {
+  if (!source())
+    return empty_fossil();
+  const std::size_t index = registry_index(t, kWgFossilTemplates);
+  if (index >= std::size(kWgFossilTemplates))
+    return empty_fossil();
+  const CacheKey key{true, index};
+  return lookup_cached<std::vector<WgFossilBlock>>(
+      key, [&]() { return decode(kWgFossilTemplates[index]); });
 }
+
+InstalledTemplateCacheStats installed_template_cache_stats() {
+  InstalledTemplateCacheStats out;
+  fill_stats(cache(), &out);
+  return out;
+}
+
+void installed_template_cache_clear_for_test() {
+  TemplateCache& c = cache();
+  std::lock_guard<std::mutex> lock(c.mu);
+  c.lru.clear();
+  c.index.clear();
+  c.used = 0;
+  c.hits = 0;
+  c.misses = 0;
+  c.evictions = 0;
+}
+
+void installed_template_cache_set_budget_for_test(std::size_t bytes) {
+  TemplateCache& c = cache();
+  std::lock_guard<std::mutex> lock(c.mu);
+  c.budget = bytes;
+  while (!c.lru.empty() && c.used > c.budget)
+    erase_entry_locked(c, std::prev(c.lru.end()));
+}
+
 } // namespace mc::world

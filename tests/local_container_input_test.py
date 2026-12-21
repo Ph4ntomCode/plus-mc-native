@@ -10,16 +10,48 @@ half-pickup/single-place, Shift-click quick move, number-key swap and Escape.
 Each step is checked against the actual ContainerWindow and player inventory
 state, not just callback counts.
 
+The install also supplies solid-colour HUD crosshair and hotbar probe sprites.
+The client counts those exact colours in the rendered frame: none may appear
+while the local container is open, and both must appear with it closed so the
+probe is proven to detect the HUD.
+
 Usage: local_container_input_test.py <plusmc-client>
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
+
+# Must match kLocalContainerCrosshairProbe and kLocalContainerHotbarProbe in
+# client/window.cpp.
+HUD_CROSSHAIR = (0xFA, 0x01, 0x7E, 0xFF)
+HUD_HOTBAR = (0x01, 0xFA, 0xE7, 0xFF)
+HUD_HOTBAR_SELECTION = (0xFA, 0xE7, 0x01, 0xFF)
+
+
+def add_hud_probe_textures(install: Path) -> None:
+    """Add solid HUD sprites so the rendered-frame probe can count them."""
+    from asset_atlas_test import png, solid
+    from world_mesh_test import VERSION
+
+    jar = install / "versions" / VERSION / f"{VERSION}.jar"
+    with zipfile.ZipFile(jar, "a") as archive:
+        archive.writestr("assets/minecraft/textures/gui/sprites/hud/crosshair.png",
+                         png(15, 15, solid(15, 15, HUD_CROSSHAIR)))
+        archive.writestr("assets/minecraft/textures/gui/sprites/hud/hotbar.png",
+                         png(182, 22, solid(182, 22, HUD_HOTBAR)))
+        archive.writestr("assets/minecraft/textures/gui/sprites/hud/hotbar_selection.png",
+                         png(24, 23, solid(24, 23, HUD_HOTBAR_SELECTION)))
+    profile = jar.with_suffix(".json")
+    data = json.loads(profile.read_text())
+    data["downloads"]["client"]["sha1"] = hashlib.sha1(jar.read_bytes()).hexdigest()
+    profile.write_text(json.dumps(data))
 
 
 def main() -> int:
@@ -35,6 +67,7 @@ def main() -> int:
         root = Path(temporary)
         install = root / "install"
         make_install(install)
+        add_hud_probe_textures(install)
         settings = root / "settings"
         settings.mkdir()
         (settings / "launcher.toml").write_text("")
@@ -61,6 +94,11 @@ def main() -> int:
               report.get("local_container_input_ok") is True and
               report.get("local_container_input_error") == "" and
               report.get("local_container_hud_hidden") is True and
+              report.get("local_container_hud_frames_checked", 0) > 0 and
+              report.get("local_container_hud_open_crosshair_pixels") == 0 and
+              report.get("local_container_hud_open_hotbar_pixels") == 0 and
+              report.get("local_container_hud_closed_crosshair_pixels", 0) > 0 and
+              report.get("local_container_hud_closed_hotbar_pixels", 0) > 0 and
               report.get("local_container_input_checks", 0) >= 20 and
               report.get("local_container_input_checks_passed") ==
               report.get("local_container_input_checks"))

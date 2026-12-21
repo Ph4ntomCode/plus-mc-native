@@ -71,8 +71,7 @@ def start_server(binary: Path, config: Path, mods: Path | None, public_key: Path
     command = [str(binary), "--host", HOST, "--port", str(port), "--protocol", "777",
                "--version-name", "26.3-test", "--offline-mode", "--worldgen", "42",
                "--view-distance", "1", "--data", str(data if data is not None else DATA),
-               "--config-dir", str(config),
-               "--accept-eula"]
+               "--config-dir", str(config), "--accept-eula"]
     if mods is not None:
         command += ["--mods", str(mods)]
     if public_key is not None:
@@ -235,7 +234,7 @@ def main() -> int:
                 assert (profile / ".plusmc-installed").read_text().strip() == archive_sha
                 assert (cache / f"{HOST}_{port}" / "active").read_text().strip() == archive_sha
                 leftovers = [p.name for p in (cache / f"{HOST}_{port}").iterdir()
-                             if p.name not in (archive_sha, "active")]
+                             if p.name not in (archive_sha, "active", ".plusmc-policy.json")]
                 assert not leftovers, leftovers
                 assert CountingHandler.requests == ["/addon.pmcmod"], CountingHandler.requests
                 print("  OK --accept downloads, verifies and installs into the per-server profile")
@@ -337,7 +336,8 @@ def main() -> int:
                 assert (active / ".plusmc-installed").is_file(), active
                 assert sorted(p.name for p in (active / "packages").iterdir()) == sorted([archive_sha, second_sha])
                 assert (active / "manifest.json").is_file()
-                assert sorted(p.name for p in profile.iterdir()) == sorted([report["active"], "active"])
+                assert sorted(p.name for p in profile.iterdir()) == sorted(
+                    [report["active"], "active", ".plusmc-policy.json"])
                 CountingHandler.requests.clear()
                 cached = launch(launcher, port, multi_cache, "--accept", "--key", str(public), "--json")
                 assert cached.returncode == 0, cached.stderr
@@ -362,7 +362,8 @@ def main() -> int:
                         assert result.returncode == 0 and "Already installed" in result.stdout, result
                         assert not CountingHandler.requests, CountingHandler.requests
                     assert (profile / "active").read_text().strip() == report["active"]
-                    assert sorted(p.name for p in profile.iterdir()) == sorted([report["active"], "active"])
+                    assert sorted(p.name for p in profile.iterdir()) == sorted(
+                        [report["active"], "active", ".plusmc-policy.json"])
                 print("  OK revocation of one cached member refuses the entire set without partial activation")
             finally:
                 assert stop_server(proc) == 0

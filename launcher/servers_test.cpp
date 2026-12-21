@@ -56,6 +56,9 @@ int main() {
   local.port = 25580;
   local.description = "Shared world";
   local.author_key = "/keys/Server One.pub.pem";
+  local.catalog = "/keys/production-catalog.json";
+  local.catalog_key = "/keys/catalog root.pub.pem";
+  local.pack_signer = hex('e');
   local.last_status = "online";
   local.pack_id = "Sundown Core";
   local.pack_version = "1.4.0";
@@ -81,6 +84,11 @@ int main() {
   expect(loaded.servers[0].host == "mc.example.net", "host round trips");
   expect(loaded.servers[0].author_key == local.author_key && loaded.servers[1].author_key.empty(),
          "the local trust key stays scoped to one server");
+  expect(loaded.servers[0].catalog == local.catalog &&
+             loaded.servers[0].catalog_key == local.catalog_key &&
+             loaded.servers[1].catalog.empty() && loaded.servers[1].catalog_key.empty(),
+         "catalog settings stay scoped to one server");
+  expect(loaded.servers[0].pack_signer == local.pack_signer, "verified signer round trips");
   expect(profile_directory_name("::1", 25565) != profile_directory_name("__1", 25565) &&
              profile_directory_name("::1", 25565) != profile_directory_name("%3A%3A1", 25565) &&
              profile_directory_name("::1", 25565) != profile_directory_name("::1", 25566),

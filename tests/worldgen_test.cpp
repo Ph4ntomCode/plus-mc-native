@@ -663,6 +663,7 @@ void test_biome_search() {
     // minimum fitness by linear scan is tie-order-independent, so this pins the
     // search itself rather than the fixture.
     const size_t picked = wg_select_biome_index(target);
+    CHECK_EQ(wg_select_biome_index_uncached(target), picked);
     int64_t best = std::numeric_limits<int64_t>::max();
     for (size_t i = 0; i < count; ++i) {
       best = std::min(best, wg_biome_fitness(target, i));
@@ -672,6 +673,66 @@ void test_biome_search() {
     ++checked;
   }
   report("biome search targets", checked);
+}
+
+// The per-thread memo is direct-mapped: a hash collision replaces the slot and
+// recomputes the next time.  A collision must never leak the evicted target's
+// answer, and the memoized selection must agree with the uncached reference.
+void test_biome_memo_collision() {
+  const auto hash_target = [](const WgClimateTarget& t) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const int64_t value :
+         {t.temperature, t.humidity, t.continentalness, t.erosion, t.depth, t.weirdness}) {
+      h ^= static_cast<uint64_t>(value);
+      h *= 1099511628211ULL;
+    }
+    return h;
+  };
+  WgClimateTarget first{}, second{};
+  int64_t slot_owner[2048] = {};
+  bool has_owner[2048] = {};
+  bool found = false;
+  for (int i = 1; i < 5000 && !found; ++i) {
+    WgClimateTarget t{};
+    t.temperature = i * 131;
+    t.humidity = i * 17;
+    t.continentalness = -i * 23;
+    t.erosion = i * 7;
+    t.depth = i;
+    t.weirdness = -i * 3;
+    const size_t slot = static_cast<size_t>(hash_target(t)) & 2047;
+    if (has_owner[slot] && slot_owner[slot] != t.temperature) {
+      first = t;
+      // Reconstruct the earlier target by scanning the same sequence.
+      for (int j = 1; j < i; ++j) {
+        WgClimateTarget candidate{};
+        candidate.temperature = j * 131;
+        candidate.humidity = j * 17;
+        candidate.continentalness = -j * 23;
+        candidate.erosion = j * 7;
+        candidate.depth = j;
+        candidate.weirdness = -j * 3;
+        if (candidate.temperature == slot_owner[slot]) {
+          second = candidate;
+          break;
+        }
+      }
+      found = second.temperature != 0;
+      continue;
+    }
+    has_owner[slot] = true;
+    slot_owner[slot] = t.temperature;
+  }
+  CHECK(found);
+  if (!found)
+    return;
+  (void)wg_select_biome_index(first);
+  const size_t second_memo = wg_select_biome_index(second);
+  const size_t second_uncached = wg_select_biome_index_uncached(second);
+  CHECK_EQ(second_memo, second_uncached);
+  const size_t first_again = wg_select_biome_index(first);
+  CHECK_EQ(first_again, wg_select_biome_index_uncached(first));
+  report("biome memo collision targets", 1);
 }
 
 // The surface stage's biome conditions compare `const char*` identity, not the
@@ -1502,6 +1563,7 @@ int main(int argc, char** argv) {
   test_noise_chunks();
   test_biome_parameters();
   test_biome_search();
+  test_biome_memo_collision();
   test_biome_identity();
   test_biome_chunks();
   test_surface_noise();

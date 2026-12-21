@@ -24,6 +24,7 @@
 #include <openssl/pem.h>
 
 #include "json.hpp"
+#include "modapi/mod_policy.h"
 #include "modapi/package_install.h"
 #include "modapi/package_resources.h"
 #include "modapi/zip_archive.h"
@@ -504,13 +505,31 @@ bool digest_string(const std::string& value) {
   return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
+struct ParsedCatalog {
+  struct Package {
+    std::string id;
+    std::string version;
+    std::string sha256;
+    std::string author;
+  };
+  std::vector<std::string> revoked_authors;
+  std::vector<std::string> revoked_archives;
+  std::vector<Package> packages;
+};
+
 // The local catalog is a second trust decision, independent of the author's signature.
 // Authenticate the exact bytes before parsing any fields, including the revocation lists.
-std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& report) {
+bool load_catalog(const VerifyOptions& options, ParsedCatalog* out, bool* configured,
+                  std::string* refusal) {
+  *configured = false;
+  *out = ParsedCatalog{};
   if (options.catalog.empty() && options.catalog_key.empty())
-    return {};
-  if (options.catalog.empty() || options.catalog_key.empty() || report.signer_sha256.empty())
-    return "catalog requires a pinned root, a catalog and a signed package";
+    return true;
+  *configured = true;
+  if (options.catalog.empty() || options.catalog_key.empty()) {
+    *refusal = "catalog requires a pinned root, a catalog and a signed package";
+    return false;
+  }
   const fs::path signature_path = options.catalog.string() + ".sig";
   std::error_code ec;
   std::string error;
@@ -521,48 +540,112 @@ std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& re
       !read_file(options.catalog, &bytes, &error) ||
       !read_file(signature_path, &signature, &error) ||
       !load_public_key(options.catalog_key, &key, &error) ||
-      !verify_one(key.get(), signature, bytes))
-    return "catalog signature or root key is missing or invalid";
-  const auto catalog = pj::J::parse(std::string(bytes.begin(), bytes.end()));
-  uint64_t schema = 0, expires = 0;
-  if (!catalog.is_object() || catalog.object_items().size() != 5 ||
-      !get_size(catalog, "schema", &schema, &error, "schema") || schema != 1 ||
-      !get_size(catalog, "expires", &expires, &error, "expires"))
-    return "invalid catalog schema";
-  const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-  if (now <= 0 || expires <= static_cast<uint64_t>(now))
-    return "catalog expired or clock unavailable";
-  for (const auto* field : {"revoked_authors", "revoked_archives"}) {
-    const auto* list = catalog.find(field);
-    if (!list || !list->is_array())
-      return "invalid catalog revocations";
-    for (const auto& entry : list->array_items()) {
-      if (!entry.is_string() || !digest_string(entry.as_string()))
-        return "invalid catalog revocation digest";
-      const bool author = std::string_view(field) == "revoked_authors";
-      if (entry.as_string() == (author ? report.signer_sha256 : report.archive_sha256))
-        return author ? "catalog revoked this author" : "catalog revoked this archive";
+      !verify_one(key.get(), signature, bytes)) {
+    *refusal = "catalog signature or root key is missing or invalid";
+    return false;
+  }
+  try {
+    const pj::J catalog = pj::J::parse(std::string(bytes.begin(), bytes.end()));
+    uint64_t schema = 0, expires = 0;
+    if (!catalog.is_object() || catalog.object_items().size() != 5 ||
+        !get_size(catalog, "schema", &schema, &error, "schema") || schema != 1 ||
+        !get_size(catalog, "expires", &expires, &error, "expires")) {
+      *refusal = "invalid catalog schema";
+      return false;
+    }
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    if (now <= 0 || expires <= static_cast<uint64_t>(now)) {
+      *refusal = "catalog expired or clock unavailable";
+      return false;
+    }
+    for (const auto* field : {"revoked_authors", "revoked_archives"}) {
+      const auto* list = catalog.find(field);
+      if (!list || !list->is_array()) {
+        *refusal = "invalid catalog revocations";
+        return false;
+      }
+      for (const auto& entry : list->array_items()) {
+        if (!entry.is_string() || !digest_string(entry.as_string())) {
+          *refusal = "invalid catalog revocation digest";
+          return false;
+        }
+        const bool author = std::string_view(field) == "revoked_authors";
+        (author ? out->revoked_authors : out->revoked_archives).push_back(entry.as_string());
+      }
+    }
+    const auto* packages = catalog.find("packages");
+    if (!packages || !packages->is_array()) {
+      *refusal = "invalid catalog packages";
+      return false;
+    }
+    std::unordered_set<std::string> archives;
+    for (const auto& entry : packages->array_items()) {
+      ParsedCatalog::Package package;
+      if (!entry.is_object() || entry.object_items().size() != 4 ||
+          !get_string(entry, "id", &package.id, &error, "id") ||
+          !get_string(entry, "version", &package.version, &error, "version") ||
+          !get_string(entry, "sha256", &package.sha256, &error, "sha256") ||
+          !digest_string(package.sha256) ||
+          !get_string(entry, "author", &package.author, &error, "author") ||
+          !digest_string(package.author) || !archives.insert(package.sha256).second) {
+        *refusal = "invalid or duplicate catalog package";
+        return false;
+      }
+      out->packages.push_back(std::move(package));
+    }
+    return true;
+  } catch (const std::exception&) {
+    *refusal = "invalid catalog schema";
+    return false;
+  }
+}
+
+std::string catalog_package_refusal(const ParsedCatalog& catalog, const std::string& id,
+                                    const std::string& version, const std::string& archive,
+                                    const std::string& signer, bool require_signer) {
+  for (const std::string& revoked : catalog.revoked_archives) {
+    if (revoked == archive)
+      return "catalog revoked this archive";
+  }
+  const ParsedCatalog::Package* listed = nullptr;
+  for (const ParsedCatalog::Package& package : catalog.packages) {
+    if (package.id == id && package.version == version && package.sha256 == archive) {
+      listed = &package;
+      break;
     }
   }
-  const auto* packages = catalog.find("packages");
-  if (!packages || !packages->is_array())
-    return "invalid catalog packages";
-  std::unordered_set<std::string> archives;
-  bool allowed = false;
-  for (const auto& entry : packages->array_items()) {
-    std::string id, version, digest, author;
-    if (!entry.is_object() || entry.object_items().size() != 4 ||
-        !get_string(entry, "id", &id, &error, "id") ||
-        !get_string(entry, "version", &version, &error, "version") ||
-        !get_string(entry, "sha256", &digest, &error, "sha256") || !digest_string(digest) ||
-        !get_string(entry, "author", &author, &error, "author") || !digest_string(author) ||
-        !archives.insert(digest).second)
-      return "invalid or duplicate catalog package";
-    if (digest == report.archive_sha256 && author == report.signer_sha256 && id == report.id &&
-        version == report.version)
-      allowed = true;
+  if (require_signer) {
+    for (const std::string& author : catalog.revoked_authors) {
+      if (author == signer)
+        return "catalog revoked this author";
+    }
+    if (listed == nullptr || listed->author != signer)
+      return "package is not authorized by catalog";
+    return {};
   }
-  return allowed ? "" : "package is not authorized by catalog";
+  if (listed == nullptr)
+    return "package is not authorized by catalog";
+  // Before download the signer is not verified; the catalog still binds this
+  // archive digest to its listed author, so a revoked author cannot be probed.
+  for (const std::string& author : catalog.revoked_authors) {
+    if (author == listed->author)
+      return "catalog revoked this author";
+  }
+  return {};
+}
+
+std::string catalog_refusal(const VerifyOptions& options, const VerifyReport& report) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  if (!configured)
+    return {};
+  if (report.signer_sha256.empty())
+    return "catalog requires a pinned root, a catalog and a signed package";
+  return catalog_package_refusal(catalog, report.id, report.version, report.archive_sha256,
+                                 report.signer_sha256, true);
 }
 
 bool preserve_plugin_data(const fs::path& destination, const fs::path& temporary,
@@ -812,8 +895,8 @@ static VerifyReport verify_package_snapshot(const fs::path& path, const VerifyOp
     if (!get_string(manifest, "id", &report.id, &validation_error, "id") ||
         !get_string(manifest, "version", &report.version, &validation_error, "version"))
       return refuse(validation_error);
-    Version package_version;
-    if (!parse_version(report.version, &package_version, &validation_error))
+    SemanticVersion package_version;
+    if (!parse_semantic_version(report.version, &package_version, &validation_error))
       return refuse("invalid package version: " + validation_error);
     if (!get_string(manifest, "name", &report.name, &validation_error, "name"))
       return refuse(validation_error);
@@ -1041,6 +1124,33 @@ static VerifyReport verify_package_snapshot(const fs::path& path, const VerifyOp
 VerifyReport verify_package(const fs::path& path, const VerifyOptions& options,
                             std::vector<uint8_t>* client_archive) {
   return verify_package_snapshot(path, options, nullptr, client_archive);
+}
+
+std::string check_catalog_configuration(const VerifyOptions& options) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  return {};
+}
+
+std::string catalog_offer_refusal(const VerifyOptions& options,
+                                  const std::vector<CatalogOffer>& offers) {
+  ParsedCatalog catalog;
+  bool configured = false;
+  std::string refusal;
+  if (!load_catalog(options, &catalog, &configured, &refusal))
+    return refusal;
+  if (!configured)
+    return {};
+  for (const CatalogOffer& offer : offers) {
+    const std::string refusal =
+        catalog_package_refusal(catalog, offer.id, offer.version, offer.sha256, {}, false);
+    if (!refusal.empty())
+      return refusal;
+  }
+  return {};
 }
 
 bool verify_profile(const fs::path& directory, const std::string& revision,

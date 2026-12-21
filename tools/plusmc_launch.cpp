@@ -32,12 +32,14 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "content/hash.h"
 #include "json.hpp"
 #include "login_stream.h"
 #include "modapi/mod_package.h"
+#include "modapi/mod_policy.h"
 #include "modapi/package_install.h"
 #include "net/byte_buffer.h"
 #include "net/socket_compat.h"
@@ -46,12 +48,16 @@
 #include "protocol/packet_ids.h"
 #include "server/mods_advert.h"
 #include "servers.h"
+#include "world/directory_lock.h"
 
 #if defined(HAVE_LIBCURL)
 #include <curl/curl.h>
 #endif
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <process.h>
 #include <windows.h>
 #else
@@ -71,6 +77,9 @@ using mc::protocol::State;
 
 constexpr int kProtocol = 777;
 constexpr std::uint64_t kMaxDownloadBytes = 64ull * 1024 * 1024;
+constexpr const char* kPolicyFilename = ".plusmc-policy.json";
+constexpr const char* kPendingActivationFilename = ".plusmc-activation.pending";
+constexpr const char* kPreviousPolicyFilename = ".plusmc-policy.previous";
 
 constexpr int client_packet(State state, std::string_view name) {
   return mc::protocol::checked_packet_id(mc::protocol::clientbound_id(state, name));
@@ -484,6 +493,14 @@ struct InstallResult {
   bool already = false;
   fs::path destination;
   std::string sha256;
+  std::vector<mc::modapi::VerifyReport> reports;
+  mc::modapi::TrustPolicyState next_policy;
+};
+
+struct PolicyRequest {
+  const mc::modapi::TrustPolicyState* current = nullptr;
+  bool approve_identity = false;
+  std::string active_revision;
 };
 
 struct ScratchDirectory {
@@ -544,20 +561,9 @@ bool write_active(const fs::path& profile, const std::string& sha256, std::strin
     *error = "cannot create " + profile.string() + ": " + ec.message();
     return false;
   }
-  ScratchDirectory scratch;
-  if (!scratch.reserve(profile / ".active", error))
-    return false;
-  const auto temporary = scratch.path / "active";
-  std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-  out << sha256 << '\n';
-  out.close();
-  if (!out) {
-    *error = "cannot write " + temporary.string();
-    return false;
-  }
-  fs::rename(temporary, profile / "active", ec);
-  if (ec) {
-    *error = "cannot activate " + sha256 + ": " + ec.message();
+  std::string write_error;
+  if (!mc::modapi::write_atomic_file(profile / "active", sha256 + "\n", &write_error)) {
+    *error = "cannot activate " + sha256 + ": " + write_error;
     return false;
   }
   fs::remove(profile / (".inactive-" + sha256), ec);
@@ -566,8 +572,28 @@ bool write_active(const fs::path& profile, const std::string& sha256, std::strin
 
 struct Revision {
   std::string sha256;
-  fs::file_time_type modified{};
+  std::int64_t modified = 0;
 };
+
+// std::filesystem's directory timestamp can have only second-level resolution
+// on some Windows toolchains; installation order must not collapse into the
+// SHA-256 tie-break when two revisions land inside the same second.
+std::int64_t revision_modified_ticks(const fs::path& path, std::error_code& ec) {
+#if defined(_WIN32)
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(path.wstring().c_str(), GetFileExInfoStandard, &data)) {
+    ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    return 0;
+  }
+  ULARGE_INTEGER ticks{};
+  ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+  ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+  return static_cast<std::int64_t>(ticks.QuadPart);
+#else
+  const fs::file_time_type modified = fs::last_write_time(path, ec);
+  return ec ? 0 : static_cast<std::int64_t>(modified.time_since_epoch().count());
+#endif
+}
 
 std::vector<Revision> installed_revisions(const fs::path& profile) {
   std::vector<Revision> revisions;
@@ -581,8 +607,8 @@ std::vector<Revision> installed_revisions(const fs::path& profile) {
     if (!entry.is_directory(ec) || !mc::content::is_sha256_hex(name) ||
         !installed_marker_matches(entry.path(), name))
       continue;
-    const fs::file_time_type modified = fs::last_write_time(entry.path(), ec);
-    revisions.push_back(Revision{name, ec ? fs::file_time_type{} : modified});
+    const std::int64_t modified = revision_modified_ticks(entry.path(), ec);
+    revisions.push_back(Revision{name, ec ? 0 : modified});
     ec.clear();
   }
   std::sort(revisions.begin(), revisions.end(), [](const Revision& left, const Revision& right) {
@@ -615,9 +641,11 @@ bool mark_pending(const fs::path& profile, const std::string& hash, std::string*
 
 std::optional<std::string> previous_revision(const fs::path& profile, const std::string& current) {
   const auto revisions = installed_revisions(profile);
+  std::size_t current_index = revisions.size();
   for (std::size_t index = 0; index < revisions.size(); ++index) {
     if (revisions[index].sha256 != current)
       continue;
+    current_index = index;
     while (index > 0) {
       const auto& candidate = revisions[--index].sha256;
       if (eligible_revision(profile, candidate))
@@ -625,6 +653,15 @@ std::optional<std::string> previous_revision(const fs::path& profile, const std:
     }
     break;
   }
+  if (current_index == revisions.size())
+    return std::nullopt;
+  // If the active revision shares its timestamp with another eligible
+  // revision, installation order is ambiguous; any other eligible revision is
+  // still a valid rollback target instead of refusing with no candidate.
+  for (auto it = revisions.rbegin(); it != revisions.rend(); ++it)
+    if (it->sha256 != current && it->modified == revisions[current_index].modified &&
+        eligible_revision(profile, it->sha256))
+      return it->sha256;
   return std::nullopt;
 }
 
@@ -649,9 +686,249 @@ std::string short_hash(const std::string& sha256) {
   return sha256.substr(0, 12);
 }
 
+fs::path policy_path(const fs::path& profile) {
+  return profile / kPolicyFilename;
+}
+
+fs::path profile_lock_directory(const fs::path& cache, const std::string& host, uint16_t port) {
+  std::error_code ec;
+  fs::path absolute = fs::absolute(cache, ec);
+  if (ec)
+    absolute = cache;
+  absolute = absolute.lexically_normal();
+  const fs::path parent = absolute.parent_path().empty() ? fs::path(".") : absolute.parent_path();
+  const std::string seed =
+      absolute.string() + "\n" + mc::launcher::profile_directory_name(host, port);
+  const std::string key = mc::content::sha256_hex(std::vector<uint8_t>(seed.begin(), seed.end()));
+  return parent / ".plusmc-locks" / key;
+}
+
+bool remove_regular_file_if_present(const fs::path& path, const char* what, std::string* error) {
+  std::error_code ec;
+  const fs::file_status status = fs::symlink_status(path, ec);
+  if (ec == std::errc::no_such_file_or_directory)
+    return true;
+  if (ec) {
+    *error = std::string("cannot inspect ") + what + " path " + path.string() + ": " + ec.message();
+    return false;
+  }
+  if (fs::is_symlink(status) || !fs::is_regular_file(status)) {
+    *error = std::string("refusing non-regular ") + what + " path " + path.string();
+    return false;
+  }
+  if (!fs::remove(path, ec)) {
+    *error = std::string("cannot remove ") + what + " path " + path.string() + ": " +
+             (ec ? ec.message() : "file still exists");
+    return false;
+  }
+  return true;
+}
+
+bool recover_policy_commit(const fs::path& profile, std::string* error) {
+  const fs::path journal = profile / kPendingActivationFilename;
+  const fs::path backup = profile / kPreviousPolicyFilename;
+  const fs::path policy = policy_path(profile);
+  std::error_code ec;
+  const fs::file_status status = fs::symlink_status(journal, ec);
+  if (ec == std::errc::no_such_file_or_directory)
+    return true;
+  if (ec) {
+    *error = "cannot inspect activation journal: " + ec.message();
+    return false;
+  }
+  if (fs::is_symlink(status) || !fs::is_regular_file(status)) {
+    *error = "refusing non-regular activation journal path " + journal.string();
+    return false;
+  }
+  if (fs::file_size(journal, ec) > 4096 || ec) {
+    *error = "activation journal is too large or unreadable";
+    return false;
+  }
+  std::string bytes;
+  {
+    std::ifstream in(journal, std::ios::binary);
+    in.seekg(0, std::ios::end);
+    const auto size = in.tellg();
+    if (!in || size < 0 || size > 4096) {
+      *error = "cannot read activation journal";
+      return false;
+    }
+    in.seekg(0, std::ios::beg);
+    bytes.resize(static_cast<std::size_t>(size));
+    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!in) {
+      *error = "cannot finish reading activation journal";
+      return false;
+    }
+  }
+  std::string new_active;
+  bool had_previous = false;
+  try {
+    const pj::J doc = pj::J::parse(bytes);
+    const pj::J* schema = member(doc, "schema");
+    const pj::J* active = member(doc, "new_active");
+    const pj::J* previous = member(doc, "had_previous");
+    if (!doc.is_object() || doc.object_items().size() != 3 || schema == nullptr ||
+        schema->type() != pj::J::Type::Number || schema->as_number() != 1.0 || active == nullptr ||
+        active->type() != pj::J::Type::String || !mc::content::is_sha256_hex(active->as_string()) ||
+        previous == nullptr || previous->type() != pj::J::Type::Bool) {
+      *error = "corrupt activation journal";
+      return false;
+    }
+    new_active = active->as_string();
+    had_previous = previous->as_bool();
+  } catch (const std::exception&) {
+    *error = "corrupt activation journal";
+    return false;
+  }
+  const auto active_now = read_active(profile);
+  if (active_now && *active_now == new_active) {
+    mc::modapi::TrustPolicyState committed;
+    bool exists = false;
+    std::string policy_error;
+    if (!mc::modapi::read_trust_policy(policy, &committed, &exists, &policy_error) || !exists) {
+      *error = "activation journal is incomplete: " +
+               (policy_error.empty() ? "trust policy is missing" : policy_error);
+      return false;
+    }
+    if (!remove_regular_file_if_present(journal, "activation journal", error))
+      return false;
+    std::string ignored;
+    (void)remove_regular_file_if_present(backup, "previous policy backup", &ignored);
+    return true;
+  }
+  if (had_previous) {
+    mc::modapi::TrustPolicyState previous;
+    bool exists = false;
+    std::string read_error;
+    if (!mc::modapi::read_trust_policy(backup, &previous, &exists, &read_error) || !exists) {
+      *error = "cannot recover previous trust policy: " +
+               (read_error.empty() ? std::string("backup is missing") : read_error);
+      return false;
+    }
+    if (!mc::modapi::write_trust_policy(policy, previous, error))
+      return false;
+  } else if (!remove_regular_file_if_present(policy, "trust policy", error)) {
+    return false;
+  }
+  if (!remove_regular_file_if_present(journal, "activation journal", error))
+    return false;
+  std::string ignored;
+  (void)remove_regular_file_if_present(backup, "previous policy backup", &ignored);
+  return true;
+}
+
+bool apply_policy(const PolicyRequest* request,
+                  const std::vector<mc::modapi::VerifyReport>& reports,
+                  const std::string& offered_revision, InstallResult* result, std::string* error,
+                  std::string* error_code) {
+  result->reports = reports;
+  if (request == nullptr) {
+    result->next_policy = mc::modapi::policy_state_from_reports(reports);
+    return true;
+  }
+  const mc::modapi::TrustPolicyState empty;
+  const mc::modapi::TrustPolicyState& current =
+      request->current != nullptr ? *request->current : empty;
+  const mc::modapi::PolicyTransition transition = mc::modapi::evaluate_policy_transition(
+      current, reports, request->approve_identity, offered_revision, request->active_revision);
+  if (!transition.allowed) {
+    *error = transition.reason;
+    if (error_code != nullptr)
+      *error_code = transition.code;
+    return false;
+  }
+  result->next_policy = transition.next;
+  return true;
+}
+
+bool load_effective_policy(const fs::path& profile, const mc::modapi::VerifyOptions& verify,
+                           mc::modapi::TrustPolicyState* state, std::string* active_revision,
+                           std::string* error) {
+  if (!recover_policy_commit(profile, error))
+    return false;
+  active_revision->clear();
+  if (const auto active = read_active(profile))
+    *active_revision = *active;
+  bool exists = false;
+  if (!mc::modapi::read_trust_policy(policy_path(profile), state, &exists, error))
+    return false;
+  if (exists)
+    return true;
+  *state = mc::modapi::TrustPolicyState{};
+  if (active_revision->empty())
+    return true;
+  std::vector<mc::modapi::VerifyReport> baseline;
+  if (!mc::modapi::verify_profile(profile / *active_revision, *active_revision, verify, &baseline,
+                                  error))
+    return false;
+  *state = mc::modapi::policy_state_from_reports(baseline);
+  return true;
+}
+
+bool commit_activation(const fs::path& profile, const std::string& sha256,
+                       const mc::modapi::TrustPolicyState& next_policy, std::string* error) {
+  if (!mc::content::is_sha256_hex(sha256)) {
+    *error = "refusing to activate an invalid pack hash";
+    return false;
+  }
+  if (!recover_policy_commit(profile, error))
+    return false;
+  const fs::path path = policy_path(profile);
+  const fs::path backup = profile / kPreviousPolicyFilename;
+  const fs::path journal = profile / kPendingActivationFilename;
+  mc::modapi::TrustPolicyState previous_policy;
+  bool had_previous = false;
+  std::string previous_error;
+  if (!mc::modapi::read_trust_policy(path, &previous_policy, &had_previous, &previous_error)) {
+    *error = "cannot read existing trust policy: " + previous_error;
+    return false;
+  }
+  std::error_code ec;
+  fs::create_directories(profile, ec);
+  if (ec) {
+    *error = "cannot create " + profile.string() + ": " + ec.message();
+    return false;
+  }
+  if (had_previous) {
+    if (!mc::modapi::write_trust_policy(backup, previous_policy, error)) {
+      *error = "cannot prepare policy rollback backup: " + *error;
+      return false;
+    }
+  } else if (!remove_regular_file_if_present(backup, "previous policy backup", error)) {
+    return false;
+  }
+  const std::string journal_text = "{\"schema\":1,\"new_active\":\"" + sha256 +
+                                   "\",\"had_previous\":" + (had_previous ? "true" : "false") +
+                                   "}\n";
+  if (!mc::modapi::write_atomic_file(journal, journal_text, error)) {
+    *error = "cannot write activation journal: " + *error;
+    return false;
+  }
+  const auto restore = [&](const std::string& original) {
+    std::string recovery_error;
+    if (!recover_policy_commit(profile, &recovery_error))
+      *error = original + ". Could not restore the previous trust policy: " + recovery_error;
+    else
+      *error = original;
+    return false;
+  };
+  if (!mc::modapi::write_trust_policy(path, next_policy, error))
+    return restore(*error);
+  if (!write_active(profile, sha256, error))
+    return restore(*error);
+  // Both files are durable. A leftover journal is recoverable: the next
+  // load sees active == new_active and removes it; never report failure now
+  // because the floor and active revision have both committed.
+  std::string ignored;
+  (void)remove_regular_file_if_present(journal, "activation journal", &ignored);
+  (void)remove_regular_file_if_present(backup, "previous policy backup", &ignored);
+  return true;
+}
+
 bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs::path& profile,
-                  const mc::modapi::VerifyOptions& options, InstallResult* result,
-                  std::string* error) {
+                  const mc::modapi::VerifyOptions& options, const PolicyRequest* policy,
+                  InstallResult* result, std::string* error, std::string* error_code) {
   const fs::path destination = profile / pack.sha256;
   std::error_code ec;
   result->sha256 = pack.sha256;
@@ -660,6 +937,8 @@ bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs
   if (mc::modapi::verify_profile(destination, pack.sha256, options, &checked, &cache_error) &&
       checked.size() == 1 && checked[0].id == pack.id && checked[0].version == pack.version &&
       checked[0].archive_size == pack.size) {
+    if (!apply_policy(policy, checked, pack.sha256, result, error, error_code))
+      return false;
     result->already = true;
     result->destination = destination;
     return true;
@@ -704,6 +983,8 @@ bool install_pack(const Manifest& manifest, const AdvertisedPack& pack, const fs
              pack.id + " " + pack.version;
     return false;
   }
+  if (!apply_policy(policy, {report}, pack.sha256, result, error, error_code))
+    return false;
 
   const fs::path staging = scratch.path / "extracted";
   mc::modapi::ExtractOptions extract_options;
@@ -750,13 +1031,15 @@ std::string revision_hash(const Manifest& manifest) {
 
 // Assemble the full set in a private directory before publishing any member.
 bool install_pack_set(const Manifest& manifest, const fs::path& profile,
-                      const mc::modapi::VerifyOptions& options, InstallResult* result,
-                      std::string* error) {
+                      const mc::modapi::VerifyOptions& options, const PolicyRequest& policy,
+                      InstallResult* result, std::string* error, std::string* error_code) {
   result->sha256 = revision_hash(manifest);
   result->destination = profile / result->sha256;
   std::vector<mc::modapi::VerifyReport> checked;
   if (installed_marker_matches(result->destination, result->sha256) &&
       mc::modapi::verify_profile(result->destination, result->sha256, options, &checked, error)) {
+    if (!apply_policy(&policy, checked, result->sha256, result, error, error_code))
+      return false;
     result->already = true;
     return true;
   }
@@ -766,7 +1049,8 @@ bool install_pack_set(const Manifest& manifest, const fs::path& profile,
   const fs::path set_staging = scratch.path;
   for (const auto& pack : manifest.packs) {
     InstallResult member;
-    if (!install_pack(manifest, pack, set_staging / "packages", options, &member, error))
+    if (!install_pack(manifest, pack, set_staging / "packages", options, nullptr, &member, error,
+                      error_code))
       return false;
   }
   std::ofstream manifest_file(set_staging / "manifest.json", std::ios::binary | std::ios::trunc);
@@ -798,6 +1082,7 @@ bool install_pack_set(const Manifest& manifest, const fs::path& profile,
     return false;
   }
   if (!mc::modapi::verify_profile(set_staging, result->sha256, options, &checked, error) ||
+      !apply_policy(&policy, checked, result->sha256, result, error, error_code) ||
       !mark_pending(profile, result->sha256, error) ||
       !mc::modapi::detail::install_package_path(set_staging, result->destination, true, error)) {
     return false;
@@ -825,6 +1110,7 @@ void usage(const char* program) {
       << "  --catalog FILE --catalog-key ROOT.pem   Enforce signed package policy\n"
       << "  --key <pem>           Trusted author key for the package (repeatable)\n"
       << "  --accept              Install without a prompt (for scripts)\n"
+      << "  --approve-trust-change  Approve a changed package id, signer or same-version content\n"
       << "  --inspect             Show even required offers without accepting or downloading\n"
       << "  --expect-revision SHA Install only the reviewed revision with --accept\n"
       << "  --vanilla             Launch without optional packs or downloads\n"
@@ -857,6 +1143,7 @@ struct Options {
   bool rollback = false;
   bool remove = false;
   bool clear_cache = false;
+  bool approve_trust_change = false;
   bool host_set = false;
   bool json = false;
   int timeout_ms = 15000;
@@ -914,6 +1201,47 @@ std::string trimmed(std::string text) {
   return text;
 }
 
+std::string signer_json_suffix(const std::vector<mc::modapi::VerifyReport>& reports) {
+  if (reports.empty())
+    return {};
+  std::string out = ",\"signer\":" + json_string(reports.front().signer_sha256) + ",\"signers\":[";
+  for (std::size_t i = 0; i < reports.size(); ++i) {
+    if (i != 0)
+      out += ',';
+    const auto& report = reports[i];
+    out += "{\"id\":" + json_string(report.id) + ",\"version\":" + json_string(report.version) +
+           ",\"sha256\":" + json_string(report.archive_sha256) +
+           ",\"signer\":" + json_string(report.signer_sha256) + "}";
+  }
+  out += "]";
+  return out;
+}
+
+void print_verified_signer(const std::vector<mc::modapi::VerifyReport>& reports) {
+  if (reports.size() == 1 && !reports.front().signer_sha256.empty()) {
+    std::cout << "  Verified signer: " << reports.front().signer_sha256 << "\n";
+    return;
+  }
+  for (const auto& report : reports) {
+    if (report.signer_sha256.empty())
+      continue;
+    std::cout << "  Verified signer: " << report.signer_sha256 << " (" << report.id << " "
+              << report.version << ", " << short_hash(report.archive_sha256) << ")\n";
+  }
+}
+
+void print_failure(const Options& options, const std::string& error, const std::string& code) {
+  if (options.json) {
+    std::cout << "{\"ok\":false,\"error\":" << json_string(error);
+    if (!code.empty())
+      std::cout << ",\"error_code\":" << json_string(code) << ",\"identity_change_required\":"
+                << (code == "identity_change_required" ? "true" : "false");
+    std::cout << "}\n";
+  } else {
+    std::cerr << "plusmc-launch: " << error << "\n";
+  }
+}
+
 void print_offer(const Manifest& manifest) {
   std::cout << "This server offers " << manifest.packs.size() << " pack(s)"
             << (manifest.required ? " (required)" : " (optional)") << ":\n";
@@ -922,6 +1250,7 @@ void print_offer(const Manifest& manifest) {
               << pack.sha256 << ", host " << (pack.host.empty() ? "(unspecified)" : pack.host)
               << ", engine " << (pack.engine.empty() ? "(unspecified)" : pack.engine)
               << ", signature " << (pack.signature.empty() ? "unsigned" : pack.signature) << "\n";
+  std::cout << "  Package signers are verified only when the package is installed.\n";
   std::cout << "  download: " << manifest.url << "\n";
 }
 
@@ -1107,6 +1436,8 @@ LaunchOutcome start_client(const Options& options, const fs::path& profile,
 
 int rollback_profile(const Options& options, std::string* error) {
   const fs::path profile = profile_path(options.cache, options.host, options.port);
+  if (!recover_policy_commit(profile, error))
+    return 1;
   const auto current = read_active(profile);
   if (!current) {
     *error =
@@ -1125,16 +1456,19 @@ int rollback_profile(const Options& options, std::string* error) {
     return 1;
   if (options.json) {
     std::cout << "{\"ok\":true,\"action\":\"rollback\",\"from\":" << json_string(*current)
-              << ",\"to\":" << json_string(*previous) << "}\n";
+              << ",\"to\":" << json_string(*previous) << signer_json_suffix(checked) << "}\n";
   } else {
     std::cout << "Rolled back " << options.host << ":" << options.port << " from "
               << short_hash(*current) << " to " << short_hash(*previous) << "\n";
+    print_verified_signer(checked);
   }
   return 0;
 }
 
 int remove_profile(const Options& options, std::string* error) {
   const fs::path profile = profile_path(options.cache, options.host, options.port);
+  if (!recover_policy_commit(profile, error))
+    return 1;
   auto current = read_active(profile);
   const bool was_active = current.has_value();
   if (!current) {
@@ -1195,7 +1529,7 @@ int remove_profile(const Options& options, std::string* error) {
     std::cout << "{\"ok\":true,\"action\":\"remove\",\"removed\":true,\"sha256\":"
               << json_string(*current)
               << ",\"active\":" << (previous ? json_string(*previous) : std::string("null"))
-              << "}\n";
+              << (previous ? signer_json_suffix(checked) : std::string()) << "}\n";
   } else {
     std::cout << "Removed " << short_hash(*current) << " for " << options.host << ":"
               << options.port;
@@ -1204,6 +1538,8 @@ int remove_profile(const Options& options, std::string* error) {
     else
       std::cout << "; no pack is active";
     std::cout << "\n";
+    if (previous)
+      print_verified_signer(checked);
   }
   return 0;
 }
@@ -1280,12 +1616,14 @@ int clear_cache(const Options& options, std::string* error) {
 }
 
 void report_launch(const Options& options, const LaunchOutcome& launched, const fs::path& profile,
-                   const std::optional<std::string>& active, const std::string& note) {
+                   const std::optional<std::string>& active,
+                   const std::vector<mc::modapi::VerifyReport>& reports, const std::string& note) {
   if (options.json) {
     std::cout << "{\"ok\":" << (launched.exit_code == 0 ? "true" : "false")
               << ",\"launched\":true,\"exit_code\":" << launched.exit_code
               << ",\"profile\":" << json_string(profile.string())
-              << ",\"active\":" << (active ? json_string(*active) : std::string("null"));
+              << ",\"active\":" << (active ? json_string(*active) : std::string("null"))
+              << signer_json_suffix(reports);
     if (!note.empty())
       std::cout << ",\"note\":" << json_string(note);
     std::cout << "}\n";
@@ -1296,6 +1634,7 @@ void report_launch(const Options& options, const LaunchOutcome& launched, const 
   else
     std::cout << "The client exited " << launched.exit_code << " with profile " << profile.string()
               << "\n";
+  print_verified_signer(reports);
   if (!note.empty())
     std::cout << note << "\n";
 }
@@ -1354,6 +1693,8 @@ int main(int argc, char** argv) {
       }
     } else if (arg == "--accept") {
       options.accept = true;
+    } else if (arg == "--approve-trust-change") {
+      options.approve_trust_change = true;
     } else if (arg == "--prompt") {
       options.prompt = true;
     } else if (arg == "--launch") {
@@ -1413,6 +1754,11 @@ int main(int argc, char** argv) {
     std::cerr << "--prompt and --accept are mutually exclusive\n";
     return 2;
   }
+  if (options.approve_trust_change &&
+      (!(options.accept || options.prompt) || options.inspect || actions != 0)) {
+    std::cerr << "--approve-trust-change needs --accept or --prompt on an install/play operation\n";
+    return 2;
+  }
   if (options.prompt && options.json) {
     std::cerr << "--prompt cannot be combined with --json\n";
     return 2;
@@ -1441,6 +1787,11 @@ int main(int argc, char** argv) {
       std::cerr << "plusmc-launch: " << error << "\n";
     return status;
   }
+  if (const std::string catalog_error = mc::modapi::check_catalog_configuration(options.verify);
+      !catalog_error.empty()) {
+    print_failure(options, catalog_error, "catalog_invalid");
+    return 1;
+  }
   const auto selected_profile = profile_path(options.cache, options.host, options.port);
   std::error_code profile_error;
   if (fs::is_symlink(selected_profile, profile_error) ||
@@ -1448,13 +1799,37 @@ int main(int argc, char** argv) {
     std::cerr << "refusing a redirected or inaccessible server profile\n";
     return 1;
   }
+  std::optional<mc::world::DirectoryLock> profile_lock;
+  const auto lock_profile = [&]() -> bool {
+    if (profile_lock)
+      return true;
+    std::string why;
+    auto acquired = mc::world::DirectoryLock::acquire(
+        profile_lock_directory(options.cache, options.host, options.port), &why);
+    if (!acquired) {
+      error = "another launcher operation is using this profile";
+      if (!why.empty())
+        error += " (" + why + ")";
+      return false;
+    }
+    profile_lock = std::move(*acquired);
+    return true;
+  };
   if (options.rollback) {
+    if (!lock_profile()) {
+      print_failure(options, error, "profile_busy");
+      return 1;
+    }
     const int status = rollback_profile(options, &error);
     if (status != 0)
       std::cerr << "plusmc-launch: " << error << "\n";
     return status;
   }
   if (options.remove) {
+    if (!lock_profile()) {
+      print_failure(options, error, "profile_busy");
+      return 1;
+    }
     const int status = remove_profile(options, &error);
     if (status != 0)
       std::cerr << "plusmc-launch: " << error << "\n";
@@ -1517,7 +1892,7 @@ int main(int argc, char** argv) {
         return 1;
       }
       report_launch(
-          options, launched, vanilla, std::nullopt,
+          options, launched, vanilla, std::nullopt, {},
           probe_result.offered
               ? "The client used the vanilla profile."
               : "This server publishes no content pack. The client used the vanilla profile.");
@@ -1531,6 +1906,15 @@ int main(int argc, char** argv) {
   }
 
   const Manifest& manifest = probe_result.manifest;
+  std::vector<mc::modapi::CatalogOffer> catalog_offers;
+  for (const AdvertisedPack& offered : manifest.packs)
+    catalog_offers.push_back({offered.id, offered.version, offered.sha256});
+  if (const std::string offer_refusal =
+          mc::modapi::catalog_offer_refusal(options.verify, catalog_offers);
+      !offer_refusal.empty()) {
+    print_failure(options, offer_refusal, "catalog_refused");
+    return 1;
+  }
   const bool multi_pack = manifest.packs.size() > 1;
   const AdvertisedPack& pack = manifest.packs.front();
   bool install = options.accept;
@@ -1555,7 +1939,7 @@ int main(int argc, char** argv) {
             std::cerr << "plusmc-launch: " << error << "\n";
           return 1;
         }
-        report_launch(options, launched, vanilla, std::nullopt,
+        report_launch(options, launched, vanilla, std::nullopt, {},
                       "Playing without mods; the client used the vanilla profile.");
         return launched.exit_code;
       }
@@ -1587,19 +1971,31 @@ int main(int argc, char** argv) {
                   << " bytes  " << advertised.sha256.substr(0, 12) << "…  " << advertised.signature
                   << "\n";
       std::cout << "Download: " << manifest.url << "\n"
+                << "Package signers are verified only when the package is installed.\n"
                 << "Nothing installed. Pass --accept to install.\n";
     }
     return 0;
   }
 
+  if (!lock_profile()) {
+    print_failure(options, error, "profile_busy");
+    return 1;
+  }
   const fs::path profile = profile_path(options.cache, options.host, options.port);
+  mc::modapi::TrustPolicyState policy_state;
+  std::string active_revision;
+  if (!load_effective_policy(profile, options.verify, &policy_state, &active_revision, &error)) {
+    print_failure(options, error, "policy_invalid");
+    return 1;
+  }
+  const PolicyRequest policy_request{&policy_state, options.approve_trust_change, active_revision};
   InstallResult installed;
-  if (!(multi_pack ? install_pack_set(manifest, profile, options.verify, &installed, &error)
-                   : install_pack(manifest, pack, profile, options.verify, &installed, &error))) {
-    if (options.json)
-      std::cout << "{\"ok\":false,\"error\":" << json_string(error) << "}\n";
-    else
-      std::cerr << "plusmc-launch: " << error << "\n";
+  std::string error_code;
+  if (!(multi_pack ? install_pack_set(manifest, profile, options.verify, policy_request, &installed,
+                                      &error, &error_code)
+                   : install_pack(manifest, pack, profile, options.verify, &policy_request,
+                                  &installed, &error, &error_code))) {
+    print_failure(options, error, error_code);
     return 1;
   }
   const auto& installed_destination = installed.destination;
@@ -1613,13 +2009,16 @@ int main(int argc, char** argv) {
     return 1;
   }
   for (size_t i = 0; i < checked.size(); ++i) {
-    const auto& pack = manifest.packs[i];
-    if (checked[i].id != pack.id || checked[i].version != pack.version ||
-        checked[i].archive_sha256 != pack.sha256 || checked[i].archive_size != pack.size) {
+    const auto& advertised = manifest.packs[i];
+    if (checked[i].id != advertised.id || checked[i].version != advertised.version ||
+        checked[i].archive_sha256 != advertised.sha256 ||
+        checked[i].archive_size != advertised.size) {
       std::cerr << "plusmc-launch: installed profile differs from advertisement\n";
       return 1;
     }
   }
+  if (!mc::modapi::policy_has_baseline(installed.next_policy))
+    installed.next_policy = mc::modapi::policy_state_from_reports(checked);
   std::optional<std::string> active;
   if (!options.launch.empty()) {
     if (!options.json)
@@ -1628,24 +2027,18 @@ int main(int argc, char** argv) {
     const LaunchOutcome launched = start_client(options, installed_destination, installed_hash);
     if (!launched.started) {
       error = launched.error;
-      if (options.json)
-        std::cout << "{\"ok\":false,\"error\":" << json_string(error) << "}\n";
-      else
-        std::cerr << "plusmc-launch: " << error << "\n";
+      print_failure(options, error, "launch_failed");
       return 1;
     }
     if (launched.exit_code == 0) {
       if (!mc::modapi::verify_profile(installed_destination, installed_hash, options.verify,
                                       &checked, &error) ||
-          !write_active(profile, installed_hash, &error)) {
-        if (options.json)
-          std::cout << "{\"ok\":false,\"error\":" << json_string(error) << "}\n";
-        else
-          std::cerr << "plusmc-launch: " << error << "\n";
+          !commit_activation(profile, installed_hash, installed.next_policy, &error)) {
+        print_failure(options, error, "activation_failed");
         return 1;
       }
       active = installed_hash;
-      report_launch(options, launched, installed_destination, active, "");
+      report_launch(options, launched, installed_destination, active, checked, "");
     } else {
       active = read_active(profile);
       std::string note;
@@ -1655,15 +2048,12 @@ int main(int argc, char** argv) {
         note = "The new revision stayed inactive; active remains " + short_hash(*active) + ".";
       else
         note = "The new revision stayed inactive; no pack is active.";
-      report_launch(options, launched, installed_destination, active, note);
+      report_launch(options, launched, installed_destination, active, checked, note);
     }
     return launched.exit_code;
   }
-  if (!write_active(profile, installed_hash, &error)) {
-    if (options.json)
-      std::cout << "{\"ok\":false,\"error\":" << json_string(error) << "}\n";
-    else
-      std::cerr << "plusmc-launch: " << error << "\n";
+  if (!commit_activation(profile, installed_hash, installed.next_policy, &error)) {
+    print_failure(options, error, "activation_failed");
     return 1;
   }
   active = installed_hash;
@@ -1673,11 +2063,13 @@ int main(int argc, char** argv) {
               << ",\"id\":" << json_string(pack.id) << ",\"version\":" << json_string(pack.version)
               << ",\"required\":" << (manifest.required ? "true" : "false")
               << ",\"dir\":" << json_string(installed_destination.string())
-              << ",\"active\":" << json_string(installed_hash) << "}\n";
+              << ",\"active\":" << json_string(installed_hash) << signer_json_suffix(checked)
+              << "}\n";
   } else {
     std::cout << (already ? "Already installed: " : "Installed ") << manifest.packs.size()
               << " pack(s) for " << options.host << ":" << options.port << "\n  "
               << installed_destination.string() << "\n";
+    print_verified_signer(checked);
     if (options.prompt)
       std::cout << "No --launch client is configured; the pack is ready.\n";
   }

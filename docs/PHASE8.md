@@ -91,6 +91,13 @@ resolves to a trapping host import, not Pumpkin semantics, because resource meth
 outside the strict item-stack
 shapes, remaining complex record shapes, JSON/serialization text members, and the
 unlisted interfaces are not lowered yet (§11).
+
+**Live command requirement gap:** command nodes can register
+`require-with-handler-id`, but the server dispatcher does not invoke this callback.
+If a command path selects such a node, execution fails closed with
+`Command requirement handlers are not supported`. Command callbacks, suggestions,
+and command-error results are covered; this requirement-handler behavior is not.
+
 Phase 8 is
 the bonus ecosystem adapter in
 `docs/PLAN.md` §9.5: run PumpkinMC's `.wasm` plugins on +MC by implementing their WIT

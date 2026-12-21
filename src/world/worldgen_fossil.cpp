@@ -172,7 +172,8 @@ uint32_t place_template(Chunk& chunk, const WgFossilTemplate& tpl, const WgFossi
   // vanilla's does.
   (void)rng.next_int(1);
   uint32_t placed = 0;
-  for (const WgFossilBlock& block : installed_fossil(tpl)) {
+  const auto fossil = installed_fossil(tpl);
+  for (const WgFossilBlock& block : *fossil) {
     const WgState& template_state = kWgFossilStates[block.state];
     if (rng.next_float() > integrity)
       continue;

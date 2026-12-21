@@ -19,6 +19,9 @@ struct ServerProfile {
   std::uint16_t port = 25565;
   std::string description;
   std::string author_key;              // Locally selected public verification key.
+  std::string catalog;                 // Locally selected signed catalog file.
+  std::string catalog_key;             // Locally selected catalog root public key.
+  std::string pack_signer;             // Last verified package signer returned by plusmc-launch.
   std::string last_status = "unknown"; // unknown, online, no-content, offline
   std::string last_error;
   std::string pack_id;

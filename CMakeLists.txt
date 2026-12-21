@@ -126,6 +126,7 @@ add_library(plusmc-modapi STATIC
   src/modapi/mod_build.cpp
   src/modapi/mod_pack.cpp
   src/modapi/mod_package.cpp
+  src/modapi/mod_policy.cpp
   src/modapi/zip_archive.cpp
   src/modapi/zip_writer.cpp)
 target_include_directories(plusmc-modapi
@@ -746,6 +747,11 @@ if(BUILD_TESTING)
   target_link_libraries(plusmc-mod-package-install-test PRIVATE plusmc-modapi)
   add_test(NAME mod-package-install COMMAND plusmc-mod-package-install-test)
   set_tests_properties(mod-package-install PROPERTIES LABELS "native;static" TIMEOUT 30)
+  add_executable(plusmc-mod-policy-test tests/mod_policy_test.cpp)
+  target_include_directories(plusmc-mod-policy-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(plusmc-mod-policy-test PRIVATE plusmc-modapi)
+  add_test(NAME mod-policy COMMAND plusmc-mod-policy-test)
+  set_tests_properties(mod-policy PROPERTIES LABELS "native;static" TIMEOUT 30)
   add_executable(plusmc-core-arena-test tests/core_arena_test.cpp)
   target_include_directories(plusmc-core-arena-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -1783,8 +1789,17 @@ if(BUILD_TESTING)
   endforeach()
   add_executable(plusmc-installed-templates-test tests/installed_templates_test.cpp)
   target_link_libraries(plusmc-installed-templates-test PRIVATE plusmc-core)
+  target_include_directories(plusmc-installed-templates-test PRIVATE
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tools/vanilla-data/src)
   add_test(NAME installed-templates COMMAND plusmc-installed-templates-test)
   set_tests_properties(installed-templates PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME installed-templates-adversarial
+           COMMAND plusmc-installed-templates-test --adversarial)
+  add_test(NAME installed-templates-concurrent
+           COMMAND plusmc-installed-templates-test --concurrent)
+  add_test(NAME installed-templates-cache
+           COMMAND plusmc-installed-templates-test --cache)
+  set_tests_properties(installed-templates-cache PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME installed-templates-missing COMMAND plusmc-installed-templates-test --missing)
   set_tests_properties(installed-templates-missing PROPERTIES
     ENVIRONMENT "PLUSMC_MINECRAFT_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-such-game-install")
@@ -1819,6 +1834,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME light_relight_race
     COMMAND plusmc-light-relight-race-test)
+
+  add_executable(plusmc-view-chunk-cache-test
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/view_chunk_cache_test.cpp)
+  target_link_libraries(plusmc-view-chunk-cache-test PRIVATE plusmc-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(plusmc-view-chunk-cache-test PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME view_chunk_cache
+    COMMAND plusmc-view-chunk-cache-test)
 
   # Phase 5 ordered item 4, the eviction half: the world store's chunk budget.
   # A population's view set is bounded by it (that is why the 40-bot spread-256
@@ -2178,6 +2202,12 @@ if(BUILD_TESTING)
   add_test(NAME bridge-world-sync COMMAND bridge-world-sync-test)
 
   find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_EXECUTABLE)
+    add_test(NAME soak-generation-summary
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/soak_generation_summary_test.py)
+    set_tests_properties(soak-generation-summary PROPERTIES LABELS "static")
+  endif()
   if(Python3_Interpreter_FOUND)
     add_executable(bridge-jvm-host-test tests/bridge_jvm_host_test.cpp)
     target_link_libraries(bridge-jvm-host-test PRIVATE plusmc-jvm-host)
@@ -3133,6 +3163,15 @@ if(BUILD_TESTING)
                   $<TARGET_FILE:plusmc-launch>
                   $<TARGET_FILE:plusmc-client>)
         set_tests_properties(launcher-flows PROPERTIES LABELS "static" TIMEOUT 300)
+        add_test(NAME launcher-security
+          COMMAND ${Python3_EXECUTABLE}
+                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/launcher_security_test.py
+                  $<TARGET_FILE:plusmc-mod>
+                  $<TARGET_FILE:plusmc-plugin-greeter>
+                  $<TARGET_FILE:plusmc>
+                  $<TARGET_FILE:plusmc-launch>
+                  $<TARGET_FILE:plusmc-client>)
+        set_tests_properties(launcher-security PROPERTIES LABELS "static" TIMEOUT 600 RUN_SERIAL TRUE)
       endif()
       # Phase 14B: the native client's first frame, headless (SDL dummy driver).
       if(TARGET plusmc-client AND PLUSMC_SDL3_AVAILABLE)

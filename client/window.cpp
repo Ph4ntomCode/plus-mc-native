@@ -219,6 +219,11 @@ std::uint32_t billboard_colour(int type) {
   return kColours[index];
 }
 
+// Solid HUD probe sprites in tests/local_container_input_test.py. The local
+// container smoke counts these exact colours in the final rendered frame.
+constexpr std::uint32_t kLocalContainerCrosshairProbe = 0x00FA017Eu;
+constexpr std::uint32_t kLocalContainerHotbarProbe = 0x0001FAE7u;
+
 void draw_crosshair(std::uint32_t* pixels, int width, int height) {
   if (pixels == nullptr || width < 9 || height < 9)
     return;
@@ -2693,91 +2698,110 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
               .count();
       const int hud_scale = menu_scale(render_width, render_height);
       // Vanilla hides the crosshair, bars and hotbar while an inventory or
-      // container screen is open. Offscreen container smoke frames keep the
-      // old HUD drawing because they test the container panel over it.
-      const bool screen_open = window != nullptr && (inventory_open || container_open_now());
+      // container screen is open. The screen draws before the HUD so a guard
+      // regression would put the HUD over the panel, where the rendered-frame
+      // probe can see it. Offscreen container smoke frames keep the old HUD
+      // drawing because they test the container panel over it.
+      const bool any_screen = container_open_now() || inventory_open;
+      const bool screen_open = window != nullptr && any_screen;
       if (screen_open) {
         if (local && local->container_open())
           out.local_container_hud_hidden = true;
         else if (!local && session.container().open())
           out.server_container_hud_hidden = true;
       }
-      if (window != nullptr && !screen_open &&
-          !draw_crosshair_image(frame, render_width, render_height, &gui_textures, hud_scale))
-        draw_crosshair(frame, render_width, render_height);
-      // The hotbar is the server's inventory: a window always draws it, and the
-      // inventory smoke run draws it offscreen so a test can read it. The other
-      // smoke frames stay pure terrain, which is what they compare.
-      if ((window != nullptr || options.world_inventory) && !screen_open) {
-        const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
-        const PlayerVitals& vitals = local ? local_vitals : session.vitals();
-        HudStatus hud;
-        hud.health = vitals.health;
-        hud.max_health = vitals.max_health;
-        hud.absorption = vitals.absorption;
-        hud.food = vitals.food;
-        hud.armor = armor_points_for(shown_inventory);
-        hud.air = hud_air;
-        hud.max_air = std::max(1, vitals.max_air);
-        hud.xp_progress = vitals.experience_progress;
-        hud.xp_level = vitals.experience_level;
-        hud.xp_total = vitals.experience_total;
-        hud.underwater = world_camera.underwater;
-        draw_hud_bars(frame, render_width, render_height, hud, &gui_textures, hud_scale);
-        HotbarStats hotbar;
-        draw_hotbar(frame, render_width, render_height, shown_inventory, atlas, &hotbar,
-                    &gui_textures, hud_scale, &item_icons);
-        out.hotbar_slots_drawn = hotbar.slots;
-        out.hotbar_icons = hotbar.icons;
-        out.hotbar_pixels = hotbar.pixels;
-      }
-      int pack_y = 8;
-      for (const auto& line : session.pack_lines()) {
-        if (pack_y + 14 >= render_height)
-          break;
-        int x = 8;
-        for (char c : line) {
-          if (x + 10 >= render_width)
-            break;
-          const auto* rows = glyph_rows(c);
-          for (int dy = 0; dy < 14; ++dy)
-            for (int dx = 0; dx < 10; ++dx)
-              frame[(pack_y + dy) * render_width + x + dx] =
-                  rows && (rows[dy / 2] & (16 >> (dx / 2))) ? 0xFFFFFFFFu : 0xFF242424u;
-          x += 12;
+      const auto draw_hud = [&]() {
+        if (window != nullptr &&
+            !draw_crosshair_image(frame, render_width, render_height, &gui_textures, hud_scale))
+          draw_crosshair(frame, render_width, render_height);
+        // The hotbar is the server's inventory: a window always draws it, and
+        // the inventory smoke run draws it offscreen so a test can read it.
+        // The other smoke frames stay pure terrain, which is what they compare.
+        if (window != nullptr || options.world_inventory) {
+          const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
+          const PlayerVitals& vitals = local ? local_vitals : session.vitals();
+          HudStatus hud;
+          hud.health = vitals.health;
+          hud.max_health = vitals.max_health;
+          hud.absorption = vitals.absorption;
+          hud.food = vitals.food;
+          hud.armor = armor_points_for(shown_inventory);
+          hud.air = hud_air;
+          hud.max_air = std::max(1, vitals.max_air);
+          hud.xp_progress = vitals.experience_progress;
+          hud.xp_level = vitals.experience_level;
+          hud.xp_total = vitals.experience_total;
+          hud.underwater = world_camera.underwater;
+          draw_hud_bars(frame, render_width, render_height, hud, &gui_textures, hud_scale);
+          HotbarStats hotbar;
+          draw_hotbar(frame, render_width, render_height, shown_inventory, atlas, &hotbar,
+                      &gui_textures, hud_scale, &item_icons);
+          out.hotbar_slots_drawn = hotbar.slots;
+          out.hotbar_icons = hotbar.icons;
+          out.hotbar_pixels = hotbar.pixels;
         }
-        pack_y += 18;
-      }
-      // A block menu (local or server) draws over the world and the hotbar: its
-      // title, the container's own slots and the player's inventory below them.
-      if (container_open_now()) {
-        const ContainerWindow& open_container = container_window_now();
-        ContainerScreenStats screen;
-        const bool interactive = window != nullptr;
-        draw_container_screen(
-            frame, render_width, render_height, open_container, atlas, &screen, &gui_textures,
-            hud_scale, menu_text(assets, "container.inventory", "Inventory"),
-            interactive ? container_hover : -1, interactive ? container_cursor_x : -1,
-            interactive ? container_cursor_y : -1, &item_icons);
-        out.container_window = open_container.window;
-        out.container_menu = open_container.menu_type;
-        out.container_title = open_container.title;
-        out.container_slots = open_container.slots_reported;
-        out.container_updates = open_container.updates;
-        out.container_items = open_container.non_empty();
-        out.container_screen_slots = screen.slots;
-        out.container_screen_icons = screen.icons;
-        out.container_screen_pixels = screen.pixels;
-        out.furnace_screen_flame = screen.flame_pixels;
-        out.furnace_screen_progress = screen.progress_pixels;
-      } else if (inventory_open) {
-        const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
-        ContainerScreenStats inv_screen;
-        draw_player_inventory_screen(
-            frame, render_width, render_height, shown_inventory, atlas, &inv_screen, &gui_textures,
-            hud_scale, menu_text(assets, "container.crafting", "Crafting"),
-            menu_text(assets, "container.inventory", "Inventory"), inventory_hover,
-            inventory_cursor_x, inventory_cursor_y, &item_icons);
+      };
+      const auto draw_pack_lines = [&]() {
+        int pack_y = 8;
+        for (const auto& line : session.pack_lines()) {
+          if (pack_y + 14 >= render_height)
+            break;
+          int x = 8;
+          for (char c : line) {
+            if (x + 10 >= render_width)
+              break;
+            const auto* rows = glyph_rows(c);
+            for (int dy = 0; dy < 14; ++dy)
+              for (int dx = 0; dx < 10; ++dx)
+                frame[(pack_y + dy) * render_width + x + dx] =
+                    rows && (rows[dy / 2] & (16 >> (dx / 2))) ? 0xFFFFFFFFu : 0xFF242424u;
+            x += 12;
+          }
+          pack_y += 18;
+        }
+      };
+      const auto draw_screen = [&]() {
+        // A block menu (local or server) draws over the world: its title, the
+        // container's own slots and the player's inventory below them.
+        if (container_open_now()) {
+          const ContainerWindow& open_container = container_window_now();
+          ContainerScreenStats screen;
+          const bool interactive = window != nullptr;
+          draw_container_screen(
+              frame, render_width, render_height, open_container, atlas, &screen, &gui_textures,
+              hud_scale, menu_text(assets, "container.inventory", "Inventory"),
+              interactive ? container_hover : -1, interactive ? container_cursor_x : -1,
+              interactive ? container_cursor_y : -1, &item_icons);
+          out.container_window = open_container.window;
+          out.container_menu = open_container.menu_type;
+          out.container_title = open_container.title;
+          out.container_slots = open_container.slots_reported;
+          out.container_updates = open_container.updates;
+          out.container_items = open_container.non_empty();
+          out.container_screen_slots = screen.slots;
+          out.container_screen_icons = screen.icons;
+          out.container_screen_pixels = screen.pixels;
+          out.furnace_screen_flame = screen.flame_pixels;
+          out.furnace_screen_progress = screen.progress_pixels;
+        } else if (inventory_open) {
+          const PlayerInventory& shown_inventory = local ? worlds->inventory : session.inventory();
+          ContainerScreenStats inv_screen;
+          draw_player_inventory_screen(
+              frame, render_width, render_height, shown_inventory, atlas, &inv_screen,
+              &gui_textures, hud_scale, menu_text(assets, "container.crafting", "Crafting"),
+              menu_text(assets, "container.inventory", "Inventory"), inventory_hover,
+              inventory_cursor_x, inventory_cursor_y, &item_icons);
+        }
+      };
+      if (!any_screen) {
+        if (window != nullptr || options.world_inventory)
+          draw_hud();
+        draw_pack_lines();
+      } else {
+        draw_pack_lines();
+        draw_screen();
+        if (!screen_open && (window != nullptr || options.world_inventory))
+          draw_hud();
       }
       if (mods_enabled)
         client_mods.begin_frame(frame, render_width, render_height, true, options.name);
@@ -2791,6 +2815,49 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
       if (local) {
         worlds->overlay(renderer, &resources, *local, player, int(world_store.size()));
         SDL_RenderPresent(renderer);
+        // Actual rendered-frame HUD probe for the local-container smoke: the
+        // test install gives the HUD solid sentinel sprites, so their exact
+        // colours in the presented frame count whether the crosshair and
+        // hotbar were drawn after the overlay is composed.
+        if (options.local_container_input_smoke && window != nullptr) {
+          if (!SDL_LockSurface(surface)) {
+            if (out.local_container_input_error.empty())
+              out.local_container_input_error = "cannot lock the rendered frame for the HUD probe";
+          } else {
+            int crosshair_pixels = 0;
+            int hotbar_pixels = 0;
+            const auto* scan = static_cast<const std::uint8_t*>(surface->pixels);
+            for (int y = 0; y < render_height; ++y) {
+              const auto* row = reinterpret_cast<const std::uint32_t*>(
+                  scan + static_cast<std::size_t>(y) * surface->pitch);
+              for (int x = 0; x < render_width; ++x) {
+                const std::uint32_t rgb = row[x] & 0x00FFFFFFu;
+                if (rgb == kLocalContainerCrosshairProbe)
+                  ++crosshair_pixels;
+                else if (rgb == kLocalContainerHotbarProbe)
+                  ++hotbar_pixels;
+              }
+            }
+            SDL_UnlockSurface(surface);
+            if (local->container_open()) {
+              const bool clean = crosshair_pixels == 0 && hotbar_pixels == 0;
+              if (out.local_container_hud_frames_checked == 0)
+                out.local_container_hud_hidden = clean;
+              else
+                out.local_container_hud_hidden = out.local_container_hud_hidden && clean;
+              ++out.local_container_hud_frames_checked;
+              out.local_container_hud_open_crosshair_pixels =
+                  std::max(out.local_container_hud_open_crosshair_pixels, crosshair_pixels);
+              out.local_container_hud_open_hotbar_pixels =
+                  std::max(out.local_container_hud_open_hotbar_pixels, hotbar_pixels);
+            } else if (!screen_open) {
+              out.local_container_hud_closed_crosshair_pixels =
+                  std::max(out.local_container_hud_closed_crosshair_pixels, crosshair_pixels);
+              out.local_container_hud_closed_hotbar_pixels =
+                  std::max(out.local_container_hud_closed_hotbar_pixels, hotbar_pixels);
+            }
+          }
+        }
       }
       // A removal run keeps this frame, waits for the server to take the entity
       // away, and lets the next one draw the world without it: the store is the
@@ -3360,6 +3427,16 @@ int run_window(const WindowOptions& options, WindowSummary* summary) {
           lc_check(container_closes >= 1, "Escape did not call the close path");
           lc_check(out.local_container_hud_hidden,
                    "an open local container did not suppress the HUD");
+          lc_check(out.local_container_hud_frames_checked > 0,
+                   "no rendered frame with the local container open was checked");
+          lc_check(out.local_container_hud_open_crosshair_pixels == 0,
+                   "the rendered frame drew the crosshair over the open container");
+          lc_check(out.local_container_hud_open_hotbar_pixels == 0,
+                   "the rendered frame drew the hotbar over the open container");
+          lc_check(out.local_container_hud_closed_crosshair_pixels > 0,
+                   "the HUD probe crosshair was not drawn with the container closed");
+          lc_check(out.local_container_hud_closed_hotbar_pixels > 0,
+                   "the HUD probe hotbar was not drawn with the container closed");
           lc_check(worlds && worlds->inventory.hotbar(1).item == lc_dirt &&
                        worlds->inventory.hotbar(1).count == 4,
                    "number-key swapped stack did not persist to the player hotbar");

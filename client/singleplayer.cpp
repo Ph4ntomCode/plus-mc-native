@@ -272,7 +272,7 @@ void Singleplayer::ensure_pause_icons(SDL_Renderer* renderer, const MenuAssets& 
         // is built, so reopen the installed jar for these three tiny sprites.
         if (!jar_open_tried) {
           jar_open_tried = true;
-          jar_open = jar.open(assets.manifest.source_jar, &error);
+          jar_open = jar.open(assets.manifest.source_jar, &error, {}, true);
         }
         if (jar_open) {
           std::vector<std::uint8_t> data;

@@ -80,6 +80,15 @@ python3 tools/check_plugin_abi.py
 python3 tests/plugin_abi_test.py
 ```
 
+After configuring with `BUILD_TESTING=ON`, the same baseline and negative tests
+are available through CTest, with no compiled targets or vanilla data required:
+
+```sh
+ctest --test-dir build -R '^plugin-abi$' --output-on-failure --no-tests=error
+```
+
+The `plugin-abi` test also belongs to the `static` label.
+
 CI runs both in the `plugin-abi` job. The end-to-end loader tests remain the
 other half: `plugin-loader` and `plugin-load` actually load modules built from
 the original table and the pre-velocity snapshots, so a header change that the

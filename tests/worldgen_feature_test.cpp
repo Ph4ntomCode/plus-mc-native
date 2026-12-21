@@ -1649,7 +1649,8 @@ void test_shipwreck_pieces() {
   // the same width as the block list's state range.
   size_t bad_rows = 0;
   for (const WgPieceTemplate& t : kWgPieceTemplates) {
-    const auto& layout = installed_piece(t);
+    const auto layout_ptr = installed_piece(t);
+    const auto& layout = *layout_ptr;
     CHECK_EQ(layout.blocks.size(), t.block_count);
     CHECK_EQ(layout.connectors.size(), t.jigsaw_count);
     CHECK_EQ(layout.palettes.size(), t.palette_count);
@@ -1699,7 +1700,8 @@ void test_shipwreck_pieces() {
     if (std::strncmp(stem, kTemplatePrefix, std::strlen(kTemplatePrefix)) != 0)
       continue;
     stem += std::strlen(kTemplatePrefix);
-    const auto& layout = installed_piece(t);
+    const auto layout_ptr = installed_piece(t);
+    const auto& layout = *layout_ptr;
     CHECK_EQ(layout.blocks.size(), t.block_count);
     CHECK_EQ(layout.connectors.size(), t.jigsaw_count);
     CHECK_EQ(layout.palettes.size(), t.palette_count);
@@ -1898,7 +1900,8 @@ void test_shipwreck_pieces() {
   CHECK(templ != nullptr);
   if (templ != nullptr) {
     int ignored = 0;
-    const auto& layout = installed_piece(*templ);
+    const auto layout_ptr = installed_piece(*templ);
+    const auto& layout = *layout_ptr;
     CHECK(!layout.palettes.empty());
     if (layout.palettes.empty())
       return;

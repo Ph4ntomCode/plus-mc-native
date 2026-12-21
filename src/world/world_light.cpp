@@ -267,10 +267,14 @@ public:
         // here instead, on purpose: its miss is real terrain, and the ring is
         // the caller that has to build it (see `WorldInterface::has_chunk`).
         if (!world.has_chunk(cx + dx, cz + dz))
-          continue;
+          continue; // the world proves there is no column here (void air)
         auto borrowed = world.modify_chunk(cx + dx, cz + dz);
-        if (!borrowed)
+        if (!borrowed) {
+          // The world says the column exists/fabricates, but the borrow failed:
+          // treating it as air would compute light against a hole.
+          incomplete_ = true;
           continue;
+        }
         region_.set(dx, dz, borrowed->ptr());
         // The pin moves into the ring and lives as long as it does. The
         // pointer above stays valid because it is into the store's own map node,
@@ -290,6 +294,9 @@ public:
   // Whether every neighbour this ring borrowed is still pinned — true by
   // construction, and asserted by tests/light_relight_race_test.cpp through the
   // store's own accounting rather than taken on faith.
+  bool complete() const {
+    return !incomplete_;
+  }
   std::size_t pinned_neighbours() const {
     std::size_t pinned = 0;
     for (const auto& lease : leases_)
@@ -305,6 +312,7 @@ private:
   // class already avoids (it borrows instead of copying).
   std::array<std::optional<ChunkLease>, 8> leases_{};
   std::size_t leases_used_ = 0;
+  bool incomplete_ = false;
 };
 
 // The store's exclusion, held for the whole of a borrow-and-write: the ring's
@@ -389,6 +397,8 @@ LightChange compute_light_against(Chunk& chunk, WorldInterface& world) {
   warm_light_region(chunk.x, chunk.z, world, /*include_centre=*/false);
   RelightExclusion exclusion(world);
   LightRegionRing ring(chunk.x, chunk.z, world);
+  if (!ring.complete())
+    return change;
   ring.bind_centre(chunk);
 
   LightEnvironment env;
@@ -517,7 +527,17 @@ LightInputs& light_inputs_scratch() {
 // version — a world that cannot say (`WorldInterface::chunk_content_version`'s
 // default), or a column the store does not hold, which the warm pass should have
 // built.
-bool capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& out) {
+enum class CaptureResult { kOk, kRetry, kUnavailable };
+
+// Under the exclusion. A neighbour with version 0 is not assumed to be air:
+// after `ensure_chunk_stored` has run outside the exclusion, `allow_proven_absent`
+// asks the world whether it really has no column there (`has_chunk` false is the
+// void/absent proof). A column that exists or would be fabricated but still has
+// no version makes the snapshot unavailable so the in-lock fallback can build
+// and borrow it. The centre must have a non-zero version; otherwise the world
+// cannot promise anything about the input copy.
+CaptureResult capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& out,
+                                   bool allow_proven_absent) {
   // Buffers are reused, so only the *state* is reset (see
   // `light_inputs_scratch`): `copy_light_inputs` overwrites every field of every
   // slot it fills and resizes the section list, and a slot it does not fill is
@@ -530,6 +550,7 @@ bool capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& ou
     for (LightInputs::CopyTag& tag : out.copied)
       tag.valid = false;
   }
+  bool needs_materialize = false;
   for (int dz = -1; dz <= 1; ++dz) {
     for (int dx = -1; dx <= 1; ++dx) {
       const size_t slot = static_cast<size_t>((dz + 1) * 3 + (dx + 1));
@@ -537,14 +558,19 @@ bool capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& ou
       const int sz = cz + dz;
       out.versions[slot] = world.chunk_content_version(sx, sz);
       const bool centre = dx == 0 && dz == 0;
-      // Zero is "absent" for a neighbour (the ring reads it as air) and "this
-      // world cannot say" for the centre, which is the one that decides whether
-      // the two-phase path is available at all.
       if (out.versions[slot] == 0) {
         if (centre)
-          return false;
+          return CaptureResult::kUnavailable;
         out.present[slot] = false;
         out.copied[slot].valid = false;
+        if (!allow_proven_absent) {
+          needs_materialize = true;
+          continue;
+        }
+        // After materialization, this world says it has a column here (or would
+        // fabricate one) but still cannot version it: not provably absent air.
+        if (world.has_chunk(sx, sz))
+          return CaptureResult::kUnavailable;
         continue;
       }
       // The copy from the previous relight is still this column at this
@@ -558,11 +584,12 @@ bool capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& ou
       }
       auto borrowed = world.modify_chunk(sx, sz);
       if (!borrowed) {
-        // The column went between the version read and the borrow. Treat it as
-        // absent; the commit check sees the same zero and retries.
+        // The column went between the version read and the borrow. Do not treat
+        // it as air: retry after materializing outside the exclusion.
         out.versions[slot] = 0;
         out.present[slot] = false;
         out.copied[slot].valid = false;
+        needs_materialize = true;
         continue;
       }
       copy_light_inputs(borrowed->get(), out.chunks[slot]);
@@ -570,7 +597,7 @@ bool capture_light_inputs(int cx, int cz, WorldInterface& world, LightInputs& ou
       out.copied[slot] = LightInputs::CopyTag{key, out.versions[slot], true};
     }
   }
-  return true;
+  return needs_materialize ? CaptureResult::kRetry : CaptureResult::kOk;
 }
 
 // The commit phase's question: is the region still the one the copy was taken
@@ -594,20 +621,17 @@ bool light_inputs_current(int cx, int cz, const LightInputs& in, WorldInterface&
 // race `kRelightCommitAttempts` times. The exclusion makes it safe and holds
 // every writer off while it runs, so it needs no version check — at the price of
 // the ~7 ms compute being one more thing the store's mutex is held for.
-LightChange relight_locked(int cx, int cz, WorldInterface& world) {
+bool relight_locked(int cx, int cz, WorldInterface& world, LightChange& out) {
   RelightExclusion exclusion(world);
-  // The ring is loaded first and the centre borrowed second. That order is no
-  // longer load-bearing (the ring *holds* its neighbours' leases, and this one is
-  // a lease too, so neither can be evicted while it is in use), but it still
-  // saves the store work: a ring that borrowed first and then found the centre
-  // absent would have pinned eight columns for a relight that returns nothing.
   LightRegionRing ring(cx, cz, world);
+  if (!ring.complete())
+    return false;
   auto ref = world.modify_chunk(cx, cz);
   if (!ref)
-    return {};
+    return false;
   Chunk& chunk = ref->get();
   if (chunk.sections.empty())
-    return {};
+    return false;
   chunk.x = cx;
   chunk.z = cz;
   ring.bind_centre(chunk);
@@ -622,33 +646,44 @@ LightChange relight_locked(int cx, int cz, WorldInterface& world) {
       snapshot_light(chunk, LightLayer::kBlock);
 
   compute_chunk_light(chunk, env);
-  return diff_light(chunk, before_sky, before_block);
+  out = diff_light(chunk, before_sky, before_block);
+  return true;
 }
 
-LightChange relight_world_chunk(int cx, int cz, WorldInterface& world) {
+bool relight_world_chunk_checked(int cx, int cz, WorldInterface& world, LightChange& out) {
+  out = LightChange{};
   // Build what is not built yet *before* the exclusion: a fresh region's nine
   // columns are nine fills, and a fill is tens of milliseconds (see the note on
   // `warm_light_region`).
   warm_light_region(cx, cz, world, /*include_centre=*/true);
 
-  // The two-phase path (world/world_interface.h's `chunk_content_version`):
-  // copy the light inputs under the exclusion, compute with it released, and
-  // write the result back only if every column of the region still carries the
-  // version it had when the copy was taken. What this buys is the 7 ms compute:
-  // it used to be one more thing the store's mutex was held for, so a join's
-  // first relight serialised every other connection behind it. What it costs is
-  // the copy, which is the light *inputs* of nine columns — not their light.
   for (int attempt = 0; attempt < kRelightCommitAttempts; ++attempt) {
+    if (attempt > 0)
+      warm_light_region(cx, cz, world, /*include_centre=*/true);
     LightInputs& inputs = light_inputs_scratch();
+    CaptureResult captured;
     {
       RelightExclusion exclusion(world);
-      if (!capture_light_inputs(cx, cz, world, inputs))
-        break; // a world that cannot version: the in-lock arm below
+      captured = capture_light_inputs(cx, cz, world, inputs, /*allow_proven_absent=*/false);
     }
+    if (captured == CaptureResult::kRetry) {
+      // Materialize unlit/evicted columns with the store's build path outside
+      // the relight exclusion, then snapshot again. If a column still exists or
+      // would be fabricated but has no version, the snapshot is unavailable and
+      // the in-lock arm below builds/borrows it under the exclusion instead of
+      // treating it as air.
+      for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx)
+          world.ensure_chunk_stored(cx + dx, cz + dz);
+      RelightExclusion exclusion(world);
+      captured = capture_light_inputs(cx, cz, world, inputs, /*allow_proven_absent=*/true);
+    }
+    if (captured == CaptureResult::kUnavailable || captured == CaptureResult::kRetry)
+      break;
 
     Chunk& computed = inputs.chunks[4];
     if (computed.sections.empty())
-      return {};
+      break;
     LightRegion region;
     region.centre_x = cx;
     region.centre_z = cz;
@@ -672,29 +707,31 @@ LightChange relight_world_chunk(int cx, int cz, WorldInterface& world) {
       if (!light_inputs_current(cx, cz, inputs, world))
         continue; // a write landed while we computed: take the region again
       auto ref = world.modify_chunk(cx, cz);
-      if (!ref)
-        return {};
+      if (!ref) {
+        out = LightChange{};
+        return false;
+      }
       Chunk& stored = ref->get();
       if (stored.sections.size() != computed.sections.size())
-        continue; // not reachable today (a write never changes the column's
-                  // section count), and a retry is the safe answer if it ever is
-      // The diff's "before" side is taken *here*, not at copy time: with the
-      // versions matching, this is the light the client has, and taking it at
-      // the last moment is what keeps it honest if a sibling relight of the same
-      // column committed while this one was computing (its light is in the
-      // arrays now, so this diff — and the packet the caller builds from it —
-      // describes what actually moved). It also keeps a lost attempt from paying
-      // for the snapshot at all.
+        continue;
       const std::vector<std::optional<LightArray>> before_sky =
           snapshot_light(stored, LightLayer::kSky);
       const std::vector<std::optional<LightArray>> before_block =
           snapshot_light(stored, LightLayer::kBlock);
       copy_chunk_light(computed, stored);
-      return diff_light(computed, before_sky, before_block);
+      out = diff_light(computed, before_sky, before_block);
+      return true;
     }
   }
 
-  return relight_locked(cx, cz, world);
+  out = LightChange{};
+  return relight_locked(cx, cz, world, out);
+}
+
+LightChange relight_world_chunk(int cx, int cz, WorldInterface& world) {
+  LightChange out;
+  (void)relight_world_chunk_checked(cx, cz, world, out);
+  return out;
 }
 
 void LightWorld::note_edit(int cx, int cz, int lx, int y, int lz, int before_kinds) {
@@ -726,6 +763,34 @@ std::vector<LightEdit> LightWorld::take_edits_in_region(int cx, int cz) {
   return out;
 }
 
+std::vector<LightEdit> LightWorld::peek_edits_in_region(int cx, int cz) {
+  const int x0 = (cx - 2) * 16;
+  const int z0 = (cz - 2) * 16;
+  const int x1 = x0 + 80;
+  const int z1 = z0 + 80;
+  std::vector<LightEdit> out;
+  std::lock_guard<std::mutex> lock(edits_mu_);
+  for (const LightEdit& edit : edits_)
+    if (edit.x >= x0 && edit.x < x1 && edit.z >= z0 && edit.z < z1)
+      out.push_back(edit);
+  return out;
+}
+
+std::vector<LightEdit> LightWorld::take_edits_in_chunk(int cx, int cz) {
+  const auto chunk_of = [](int v) { return v >= 0 ? v / 16 : (v - 15) / 16; };
+  std::vector<LightEdit> out;
+  std::lock_guard<std::mutex> lock(edits_mu_);
+  auto keep = edits_.begin();
+  for (auto it = edits_.begin(); it != edits_.end(); ++it) {
+    if (chunk_of(it->x) == cx && chunk_of(it->z) == cz)
+      out.push_back(*it);
+    else
+      *keep++ = *it;
+  }
+  edits_.erase(keep, edits_.end());
+  return out;
+}
+
 bool LightWorld::has_edits_in_region(int cx, int cz) {
   const int x0 = (cx - 2) * 16;
   const int z0 = (cz - 2) * 16;
@@ -748,30 +813,67 @@ bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& w
     for (int dx = -2; dx <= 2; ++dx)
       world.ensure_chunk_stored(cx + dx, cz + dz);
 
+  const auto restore_light = [](Chunk& chunk, const std::vector<std::optional<LightArray>>& sky,
+                                const std::vector<std::optional<LightArray>>& block) {
+    const size_t count = std::min(chunk.sections.size(), sky.size());
+    for (size_t i = 0; i < count; ++i) {
+      chunk.sections[i].sky_light = sky[i];
+      chunk.sections[i].block_light = block[i];
+    }
+  };
+
   for (int attempt = 0; attempt < kRelightCommitAttempts; ++attempt) {
     RelightExclusion exclusion(world);
     if (recorder.edits_in_flight() != 0)
       continue;
-    std::vector<LightEdit> edits = recorder.take_edits_in_region(cx, cz);
-    if (edits.empty())
+    // Peek only: the edits are consumed after the delta has computed and
+    // committed, so a missing/unlit region or a compute refusal cannot lose a
+    // tick's writes.
+    const std::vector<LightEdit> edits = recorder.peek_edits_in_region(cx, cz);
+    if (edits.empty()) {
+      out.clear();
       return false;
+    }
 
     std::array<std::optional<ChunkLease>, 25> leases{};
     std::array<Chunk*, 25> chunks{};
-    for (int dz = -2; dz <= 2; ++dz) {
+    std::array<uint64_t, 25> versions{};
+    bool snapshot_ok = true;
+    for (int dz = -2; dz <= 2 && snapshot_ok; ++dz) {
       for (int dx = -2; dx <= 2; ++dx) {
-        if (!world.has_chunk(cx + dx, cz + dz))
-          continue;
-        auto ref = world.modify_chunk(cx + dx, cz + dz);
-        if (!ref)
-          continue;
+        const int sx = cx + dx;
+        const int sz = cz + dz;
         const size_t slot = static_cast<size_t>((dz + 2) * 5 + (dx + 2));
-        chunks[slot] = ref->ptr();
+        // `has_chunk` false is the world's proof that this position has no
+        // column at all (a void world reads it as air). If it says true, the
+        // column exists or will be fabricated, so a failed borrow or missing
+        // light/version refuses the delta instead of treating it as air.
+        if (!world.has_chunk(sx, sz))
+          continue;
+        auto ref = world.modify_chunk(sx, sz);
+        if (!ref) {
+          snapshot_ok = false;
+          break;
+        }
+        Chunk* chunk = ref->ptr();
+        if (chunk == nullptr || chunk->sections.empty() || !chunk_has_light(*chunk)) {
+          snapshot_ok = false;
+          break;
+        }
+        const uint64_t version = world.chunk_content_version(sx, sz);
+        if (version == 0) {
+          snapshot_ok = false;
+          break;
+        }
+        chunks[slot] = chunk;
+        versions[slot] = version;
         leases[slot] = std::move(ref);
       }
     }
-    if (chunks[12] == nullptr || chunks[12]->sections.empty())
-      return false;
+    if (!snapshot_ok || chunks[12] == nullptr) {
+      out.clear();
+      return false; // edits left in the log for the whole-chunk fallback
+    }
 
     std::array<std::vector<std::optional<LightArray>>, 25> before_sky;
     std::array<std::vector<std::optional<LightArray>>, 25> before_block;
@@ -786,8 +888,41 @@ bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& w
     replay.reserve(edits.size());
     for (const LightEdit& edit : edits)
       replay.push_back({edit.x, edit.y, edit.z, edit.before_kinds});
-    if (!compute_region_light_delta(chunks, cx, cz, replay))
+    if (!compute_region_light_delta(chunks, cx, cz, replay)) {
+      // A refused compute must leave the stored light exactly as it found it.
+      for (size_t slot = 0; slot < chunks.size(); ++slot)
+        if (chunks[slot] != nullptr)
+          restore_light(*chunks[slot], before_sky[slot], before_block[slot]);
+      out.clear();
       return false;
+    }
+
+    // A direct lease mutation could land without the store lock; the version
+    // check catches it and rolls the in-place computation back rather than
+    // publishing light for a column that moved.
+    bool current = true;
+    for (int dz = -2; dz <= 2 && current; ++dz) {
+      for (int dx = -2; dx <= 2; ++dx) {
+        const size_t slot = static_cast<size_t>((dz + 2) * 5 + (dx + 2));
+        if (chunks[slot] != nullptr &&
+            world.chunk_content_version(cx + dx, cz + dz) != versions[slot]) {
+          current = false;
+          break;
+        }
+      }
+    }
+    if (!current) {
+      for (size_t slot = 0; slot < chunks.size(); ++slot)
+        if (chunks[slot] != nullptr)
+          restore_light(*chunks[slot], before_sky[slot], before_block[slot]);
+      out.clear();
+      return false;
+    }
+
+    // The light has committed for every chunk in the arena; only now consume
+    // the region's edits. No writer can append under the exclusion (writers log
+    // after their store write), so this consumes exactly the replayed set.
+    (void)recorder.take_edits_in_region(cx, cz);
 
     for (size_t slot = 0; slot < chunks.size(); ++slot) {
       Chunk* chunk = chunks[slot];
@@ -799,6 +934,7 @@ bool relight_world_delta(int cx, int cz, LightWorld& recorder, WorldInterface& w
     }
     return true;
   }
+  out.clear();
   return false;
 }
 

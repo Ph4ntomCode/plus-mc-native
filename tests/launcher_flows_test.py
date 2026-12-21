@@ -73,7 +73,8 @@ def free_port() -> int:
 
 
 def package_for(cli: Path, root: Path, host: str, greeter: Path, private: Path,
-                version: str, component: bytes | None = None) -> Path:
+                version: str, component: bytes | None = None,
+                mod_id: str = "com.example.modtest") -> Path:
     directory = root / f"package-{version.replace('.', '_')}"
     directory.mkdir()
     module_bytes = greeter.read_bytes()
@@ -86,7 +87,8 @@ def package_for(cli: Path, root: Path, host: str, greeter: Path, private: Path,
     return make_package(
         cli,
         directory,
-        manifest=manifest_for(host, module_path, module_bytes, version=version, client=descriptor),
+        manifest=manifest_for(host, module_path, module_bytes, id=mod_id, version=version,
+                              client=descriptor),
         extra_entries={"client/hud.wasm": component},
         module_path=module_path,
         module_bytes=module_bytes,
@@ -298,10 +300,12 @@ def main() -> int:
                                     *fake_args(fake), env=fake_env(root / "retry.json", exit_code=7))
                     assert failed.returncode == 7 and active(retry_cache, port) is None, failed
                 retry_profile = profile_path(retry_cache, port)
+                assert not (retry_profile / ".plusmc-policy.json").exists()
                 (retry_profile / "active").mkdir()
                 blocked = launch(launcher, port, retry_cache, "--accept", "--key", str(public))
                 assert blocked.returncode == 1 and "cannot activate" in blocked.stderr, blocked
                 assert (retry_profile / "active").is_dir() and not list(retry_profile.glob(".active-*"))
+                assert not (retry_profile / ".plusmc-policy.json").exists()
                 (retry_profile / "active").rmdir()
                 assert launch(launcher, port, retry_cache, "--remove").returncode == 0
                 assert not (retry_profile / sha_v1).exists()
@@ -409,12 +413,18 @@ def main() -> int:
                 assert "stayed inactive" in result.stdout, result.stdout
                 assert active(cache, port) == sha_v1
                 assert (profile / sha_v2).is_dir()
-                print("  OK a failed launch leaves the previous revision active")
+                state = json.loads((profile / ".plusmc-policy.json").read_text())
+                assert [floor["version"] for floor in state["floors"]
+                        if floor["id"] == "com.example.modtest"] == ["1.0.0"], state
+                print("  OK a failed launch leaves the previous revision active and the version floor intact")
 
                 # Installing without a launch activates the new revision.
                 result = launch(launcher, port, cache, "--accept", "--key", str(public))
                 assert result.returncode == 0, result.stderr
                 assert active(cache, port) == sha_v2
+                state = json.loads((profile / ".plusmc-policy.json").read_text())
+                assert [floor["version"] for floor in state["floors"]
+                        if floor["id"] == "com.example.modtest"] == ["1.1.0"], state
                 print("  OK a non-launch install activates the new revision")
 
                 sign_policy(revoked_archives=[sha_v1])
@@ -433,7 +443,8 @@ def main() -> int:
                 result = launch(launcher, port, cache, "--remove")
                 assert result.returncode == 0, result.stderr
                 assert active(cache, port) is None
-                assert not profile.exists() or not any(profile.iterdir())
+                assert [p.name for p in profile.iterdir() if p.name != ".plusmc-policy.json"] == []
+                assert (profile / ".plusmc-policy.json").is_file()
                 print("  OK rollback and removal fall back to the previous revision")
 
                 # --- clear-cache and a no-pack removal -------------------------

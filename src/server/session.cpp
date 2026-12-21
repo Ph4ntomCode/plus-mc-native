@@ -49,6 +49,7 @@
 #include "server/proxy.h"
 #include "server/scoreboard_packets.h"
 #include "server/status.h"
+#include "server/view_chunk_cache.h"
 #include "server/void_chunk.h"
 #include "server/wasm_plugins.h"
 #include "sim/region_entities.h"
@@ -9737,60 +9738,18 @@ mc::world::BlockRandomPos& level_rand() {
 // key list (one entry per player, ~200 bytes at 200 players), sorts it, and
 // reuses the view set when it has not moved. Walking within one chunk is free,
 // which is the common case; crossing a boundary rebuilds exactly once.
-std::vector<std::pair<int, int>> player_view_chunks() {
-  // A player's contribution to the set, in the form that decides it. Not the
-  // player's name or entity id: two players standing on the same chunk with the
-  // same view distance contribute the same square.
-  struct ViewKey {
-    int cx = 0;
-    int cz = 0;
-    int distance = 0;
-    bool operator==(const ViewKey&) const = default;
-    bool operator<(const ViewKey& other) const {
-      if (cx != other.cx)
-        return cx < other.cx;
-      if (cz != other.cz)
-        return cz < other.cz;
-      return distance < other.distance;
-    }
-  };
-  std::vector<ViewKey> keys;
+std::shared_ptr<const mc::server::ViewChunks> player_view_chunks_shared() {
+  std::vector<mc::server::ViewChunkKey> keys;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);
     keys.reserve(g_players.size());
     for (const Player& p : g_players)
-      keys.push_back(ViewKey{static_cast<int>(std::floor(p.x / 16.0)),
-                             static_cast<int>(std::floor(p.z / 16.0)), p.view_distance});
+      keys.push_back(mc::server::ViewChunkKey{static_cast<int>(std::floor(p.x / 16.0)),
+                                              static_cast<int>(std::floor(p.z / 16.0)),
+                                              p.view_distance});
   }
-  std::sort(keys.begin(), keys.end());
-
-  // The memo. Guarded because it is module state, not because two tick threads
-  // are expected: the server has one tick thread, and a test that calls the
-  // tick from another thread must still not see a torn vector.
-  static std::mutex cache_mutex;
-  static std::vector<ViewKey> cached_keys;
-  static std::vector<std::pair<int, int>> cached_chunks;
-  std::lock_guard<std::mutex> lock(cache_mutex);
-  if (keys == cached_keys)
-    return cached_chunks;
-
-  std::vector<std::pair<int, int>> chunks;
-  size_t count = 0;
-  for (const ViewKey& key : keys) {
-    const size_t side = static_cast<size_t>(2 * key.distance + 1);
-    count += side * side;
-  }
-  chunks.reserve(count);
-  for (const ViewKey& key : keys) {
-    for (int dx = -key.distance; dx <= key.distance; ++dx)
-      for (int dz = -key.distance; dz <= key.distance; ++dz)
-        chunks.emplace_back(key.cx + dx, key.cz + dz);
-  }
-  std::sort(chunks.begin(), chunks.end());
-  chunks.erase(std::unique(chunks.begin(), chunks.end()), chunks.end());
-  cached_keys = std::move(keys);
-  cached_chunks = chunks;
-  return chunks;
+  static mc::server::ViewChunkCache cache;
+  return cache.chunks_for(std::move(keys));
 }
 
 // The world a random tick mutates (world/random_tick.h's `RandomTickLevel`),
@@ -10004,7 +9963,15 @@ void tick_light(int64_t delta_ticks, const std::shared_ptr<mc::world::LightWorld
       return;
     }
     delta_changes[i].clear();
-    changes[i] = mc::world::relight_world_chunk(cx, cz, *world);
+    changes[i] = mc::world::LightChange{};
+    // The checked form tells us whether the centre actually committed light:
+    // only then are the center chunk's logged edits superseded by the
+    // whole-chunk result and may be removed. Edits belonging to the dirty
+    // neighbours stay in the log for their own fallback, and a failed relight
+    // leaves every edit intact.
+    if (!mc::world::relight_world_chunk_checked(cx, cz, *world, changes[i]))
+      return;
+    light->take_edits_in_chunk(cx, cz);
     // The relight wrote through the recorder's inner world, so the cached body
     // for this chunk — if there is one — is now the wrong light, packet or no
     // packet. `note_relight` moves the token as well as dropping the body: a
@@ -29530,8 +29497,11 @@ void tick_world(int64_t delta_ticks) {
   // `ServerChunkCache.tickChunks` collects the ticking chunks once and calls
   // `tickChunk` on each, so the precipitation half and the block half of one
   // tick see the *same* set.
-  const std::vector<std::pair<int, int>> view_chunks =
-      world ? player_view_chunks() : std::vector<std::pair<int, int>>{};
+  const std::shared_ptr<const mc::server::ViewChunks> view_chunks_ptr =
+      world ? player_view_chunks_shared() : nullptr;
+  const std::vector<std::pair<int, int>> empty_view_chunks;
+  const std::vector<std::pair<int, int>>& view_chunks =
+      view_chunks_ptr ? *view_chunks_ptr : empty_view_chunks;
   // Experience orbs first, and *before* the world check: an orb is an entity,
   // not a container, and the void world has nothing to land on but still has to
   // let them fall, merge and expire. Passed as a shared_ptr so the tick holds

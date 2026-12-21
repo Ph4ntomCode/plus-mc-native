@@ -33,7 +33,9 @@ struct WindowOptions {
   bool menu_input_smoke = false;
   // Scripted local-container window-input smoke (`--local-container-input-smoke`):
   // creates a chest, opens it and drives hover, left/right clicks, Shift quick
-  // move, number-key swap and Escape through the real SDL event queue.
+  // move, number-key swap and Escape through the real SDL event queue. Its HUD
+  // rendered-frame probe requires the solid-colour HUD probe sprites supplied
+  // by tests/local_container_input_test.py.
   bool local_container_input_smoke = false;
   int width = 960;
   int height = 540;
@@ -144,10 +146,20 @@ struct WindowSummary {
   std::string local_container_input_error;
   int local_container_input_checks = 0;
   int local_container_input_checks_passed = 0;
-  // Regression coverage for the screen_open guard: true when a window frame
-  // rendered with a local/server container open and suppressed the HUD.
+  // Rendered-frame HUD coverage: true when every checked open-container frame
+  // had no crosshair or hotbar probe pixels. The server flag records the
+  // screen_open guard path for server containers.
   bool local_container_hud_hidden = false;
   bool server_container_hud_hidden = false;
+  // Actual rendered-frame HUD probe for the local-container smoke. The test
+  // install gives the HUD solid sentinel sprites, so these count exact pixels
+  // in the final frame: open-container frames must have none, and a closed
+  // container frame must have both to prove the probe can see them.
+  int local_container_hud_frames_checked = 0;
+  int local_container_hud_open_crosshair_pixels = 0;
+  int local_container_hud_open_hotbar_pixels = 0;
+  int local_container_hud_closed_crosshair_pixels = 0;
+  int local_container_hud_closed_hotbar_pixels = 0;
   int settings_gui_scale = 0;
   bool settings_hide_splash = false;
   bool settings_reduce_motion = false;

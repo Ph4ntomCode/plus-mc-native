@@ -333,7 +333,7 @@ bool read_asset_cache(const std::string& cache_dir, const std::string& where,
     }
   }
   out.source = std::make_shared<AssetSource>();
-  if (!out.source->jar.open(jar, error))
+  if (!out.source->jar.open(jar, error, {}, true))
     return false;
   std::vector<fs::path> faces;
   std::string index_id;
@@ -491,7 +491,8 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
 
   ZipFile zip;
   std::string error;
-  if (!zip.open(jar, &error)) {
+  std::vector<std::string> skipped_unsafe;
+  if (!zip.open(jar, &error, {}, true, &skipped_unsafe)) {
     out.error = error;
     *summary = std::move(out);
     return false;
@@ -554,6 +555,8 @@ bool prepare_asset_cache(const PrepareAssetsOptions& options, PrepareAssetsSumma
     return false;
   }
 
+  for (const std::string& name : skipped_unsafe)
+    out.warnings.push_back("skipped unsafe jar entry " + name);
   // The jar's own assets: textures, block/item models, blockstates, language
   // files, fonts, shaders. Sorted so the manifest is byte-identical across runs.
   std::map<std::string, AssetCacheFile> files;
